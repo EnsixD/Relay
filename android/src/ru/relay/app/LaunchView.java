@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.*;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebView;
 import android.view.animation.LinearInterpolator;
 
 /** Draw the three strokes in the same 64-unit coordinate system as relay.svg. */
@@ -18,15 +19,17 @@ final class LaunchView extends View {
     private final float dp=getResources().getDisplayMetrics().density;
     private final ValueAnimator assembly=ValueAnimator.ofFloat(0,1);
     private final ValueAnimator transition=ValueAnimator.ofFloat(0,1);
-    private final View content;
+    private final WebView content;
+    private float targetX,targetY,targetSize;
     private final int background;
     private boolean ready,assembled,started;
     private float time,exit;
     private final Runnable timeout=this::contentReady;
 
-    LaunchView(Context context,View content,boolean light){
+    LaunchView(Context context,WebView content,boolean light){
         super(context);
         this.content=content;
+        targetX=29.5f*dp;targetY=28*dp;targetSize=27*dp;
         background=light?0xfff0f5f2:0xff202629;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setClickable(true);
@@ -58,6 +61,7 @@ final class LaunchView extends View {
         transition.addListener(new AnimatorListenerAdapter(){
             @Override public void onAnimationEnd(Animator a){
                 content.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+                content.evaluateJavascript("document.documentElement.classList.remove('landing')",null);
                 if(getParent()!=null)((ViewGroup)getParent()).removeView(LaunchView.this);
             }
         });
@@ -67,6 +71,11 @@ final class LaunchView extends View {
         started=true;
         postDelayed(timeout,3500);
         assembly.start();
+    }
+    void setDestination(float x,float y,float size,float viewportWidth){
+        if(viewportWidth<=0||size<=0||transition.isStarted())return;
+        float scale=content.getWidth()/viewportWidth;
+        targetX=x*scale;targetY=y*scale;targetSize=size*scale;
     }
     void contentReady(){ready=true;reveal();}
     private void reveal(){
@@ -96,11 +105,11 @@ final class LaunchView extends View {
         type.setAlpha(Math.round(255*title*(1-smooth(exit*2.7f))));
         canvas.drawText("Relay",x,y+(95+12*(1-title))*dp,type);
 
-        // Align the landing with the 27 dp header mark and its 16 dp inset.
+        // The WebView leaves this slot empty throughout the flight.
         float size=(96+5*smooth((time-.46f)/.19f)-5*smooth((time-.65f)/.18f))*dp;
-        float scale=(size+(27*dp-size)*exit)/64;
+        float scale=(size+(targetSize-size)*exit)/64;
         canvas.save();
-        canvas.translate(x+(29.5f*dp-x)*exit+18*dp*exit*(1-exit),y+(28*dp-y)*exit);
+        canvas.translate(x+(targetX-x)*exit+18*dp*exit*(1-exit),y+(targetY-y)*exit);
         canvas.scale(scale,scale);
         canvas.translate(-32,-32);
         ink.setStyle(Paint.Style.FILL);

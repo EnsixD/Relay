@@ -84,3 +84,7 @@ button{transition:transform .13s var(--ease),color .14s,background-color .14s}
  #items>div{overflow:visible}
 }
 @media(prefers-reduced-motion:reduce){dialog[open],nav:before{animation:none;transition:none}}
+
+header img{height:27px}
+.landing header img{visibility:hidden}
+.landing .relay-art *{animation-play-state:paused!important}

@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private WebView ui;
     private boolean ready;
     private LaunchView intro;
+    private volatile boolean landing;
     private int fileRequest=-1;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){refresh();}
@@ -67,11 +68,12 @@ public class MainActivity extends Activity {
         root.addView(ui);
         if(b==null&&ValueAnimator.areAnimatorsEnabled()){
             ui.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            landing=true;
             intro=new LaunchView(this,ui,getPreferences(MODE_PRIVATE).getBoolean("light",false));
             root.addView(intro);
             intro.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
                 public void onViewAttachedToWindow(View v){}
-                public void onViewDetachedFromWindow(View v){intro=null;}
+                public void onViewDetachedFromWindow(View v){intro=null;landing=false;}
             });
         }
         setContentView(root);
@@ -102,6 +104,10 @@ public class MainActivity extends Activity {
         js("window.progressRelay({progress:"+JSONObject.quote(label)+",done:"+done+",total:"+Math.max(0,total)+"})");
     }
     class Bridge {
+        @JavascriptInterface public boolean landing(){return landing;}
+        @JavascriptInterface public void destination(float x,float y,float size,float width){
+            runOnUiThread(()->{if(intro!=null)intro.setDestination(x,y,size,width);});
+        }
         @JavascriptInterface public void send(int id,String payload){queue.execute(()->handle(id,payload));}
         @JavascriptInterface public void background(){runOnUiThread(()->moveTaskToBack(true));}
         @JavascriptInterface public void appearance(boolean light){

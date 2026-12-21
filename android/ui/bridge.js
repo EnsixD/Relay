@@ -1,3 +1,20 @@
+if(Native.landing()){
+ document.documentElement.classList.add('landing')
+ const mark=document.querySelector('header img')
+ const align=()=>{
+   const r=mark.getBoundingClientRect()
+   Native.destination(r.left+r.width/2,r.top+r.height/2,r.width,window.innerWidth)
+ }
+ requestAnimationFrame(align)
+ const observer=new MutationObserver(()=>{
+   if(!document.documentElement.classList.contains('landing')){
+     observer.disconnect()
+     window.removeEventListener('resize',align)
+   }
+ })
+ observer.observe(document.documentElement,{attributes:true,attributeFilter:['class']})
+ window.addEventListener('resize',align)
+}
 const pendingRPC=new Map()
 let seq=0,refreshCallback,progressCallback
 function request(params){
