@@ -270,3 +270,10 @@ dialog:has(#feedback:not([hidden])) .bottom{position:static;margin-bottom:4px}
 @media(prefers-reduced-motion:no-preference){
  #items>div{scroll-behavior:smooth}
 }
+#connection:not(.primary){background:#ffffff12;border:1px solid #d5f7df65;color:#f3fff5}
+#connection:not(.primary):hover{background:#ffffff22}
+[data-theme=light] #connection:not(.primary){background:#fff9;border-color:#48745570;color:#284e36}
+.configured .actions :is(#server,#edit){width:36px;padding:0;gap:0;font-size:0;background:#ffffff0b;border-color:#ffffff30}
+[data-theme=light] .configured .actions :is(#server,#edit){color:#204630;border-color:#accebc;background:#ffffff87}
+.configured .actions :is(#server,#edit):hover{background:#ffffff26}
+@media(max-width:465px){.configured .actions{gap:5px}}

@@ -67,17 +67,26 @@ function toast(message){
 function update(){
  const p=data.proxy
  const pref=data.prefs
- if(pref)$('#route span').textContent=pref.profile?'HAPP · '+pref.profile.name:pref.selective?t('PAC · Только выбранные сервисы'):t('Все сайты, кроме исключений')
- const state=p?status:'idle'
+ if(pref)$('#route span').textContent=pref.profile?'HAPP · '+pref.profile.name:pref.selective?t('Только выбранные сервисы'):t('Все сайты, кроме исключений')
+ const state=p&&!data.paused?status:'idle'
  panel.className=state
- $('#status strong').textContent={idle:p?t('Сохранён'):t('Нет подключения'),busy:t('Проверяем соединение'),bad:t('Ошибка проверки'),ok:t('Прокси работает')}[state]
+ panel.classList.toggle('configured',!!p)
+ const connection=$('#connection')
+ connection.hidden=!p
+ connection.disabled=busy
+ connection.textContent=data.paused?t('Подключиться'):t('Отключиться')
+ connection.classList.toggle('primary',!!data.paused)
+ $('#status strong').textContent={idle:p&&!data.paused?t('Сохранён'):t('Нет подключения'),busy:t('Проверяем соединение'),bad:t('Ошибка проверки'),ok:t('Прокси работает')}[state]
  $('h1').textContent=p?(p.server.includes(':')?'['+p.server+']':p.server)+':'+p.server_port:t('Прокси не настроен')
  $('h1').title=$('h1').textContent
  $('h1').classList.toggle('long',!!p&&$('h1').textContent.length>18)
- $('#subtitle').textContent=p?p.scheme.toUpperCase()+'   ·   '+details:t('HTTP, HTTPS или SOCKS5')
- $('#check').hidden=!p
+ $('#subtitle').textContent=p?p.scheme.toUpperCase()+(data.paused?' · '+t('Отключено'):details?' · '+details:''):t('HTTP, HTTPS или SOCKS5')
+ $('#check').hidden=!p||data.paused
  $('#check').disabled=status==='busy'||busy
  $('#edit').replaceChildren(icon(p?'edit':'plus'),p?t('Изменить'):t('Добавить прокси'))
+ $('#edit').title=$('#edit').textContent
+ $('#edit').setAttribute('aria-label',$('#edit').title)
+ $('#edit').classList.toggle('primary',!p)
 }
 const panes={apps:document.createElement('div'),web:document.createElement('div'),cli:document.createElement('div')}
 items.append(...Object.values(panes))
@@ -85,7 +94,7 @@ function showTab(){
  const web=tab==='web', cli=tab==='cli'
  $('#auto').hidden=web
  $('#category').textContent=web?t('Сервисы в Firefox'):cli?t('Команды Fish'):t('Приложения')
- $('#hint').textContent=web?t('Для каждого сервиса используется отдельный профиль Firefox.'):cli?t('Автопрокси действует в новых окнах Fish.'):t('Автопрокси работает при запуске из меню приложений.')
+ $('#hint').textContent=web?t('Сайты открываются в новых вкладках вашего Firefox.'):cli?t('Автопрокси действует в новых окнах Fish.'):t('Автопрокси работает при запуске из меню приложений.')
  for(const [section,pane] of Object.entries(panes))pane.hidden=section!==tab
 }
 function render(){
@@ -153,7 +162,7 @@ function edit(req){
 }
 let revision=0
 async function check(changed){
- if(status==='busy'||!data.proxy)return
+ if(status==='busy'||!data.proxy||data.paused)return
  const id=++revision
  status='busy';details=t('Запрос к ipify…');update()
  try{
@@ -172,10 +181,15 @@ async function check(changed){
 async function run(req,sw){
  if(busy){toast(t('Дождитесь завершения проверки'));return}
  const action=req.action
+ if(data.paused&&(action==='open'||req.on))return toast(t('Прокси отключён. Нажмите «Подключиться» в Relay.'))
  if(!data.proxy&&(action==='open'||req.on))return edit(req)
  busy=true
  if(action==='save')$('#save').textContent=t('Проверяем…')
- if(action==='save'||action==='forget'){revision++;status='idle'}
+ if(['save','forget','disconnect','connect'].includes(action)){revision++;status='idle'}
+ if(action==='connect'||action==='disconnect'){
+   $('#connection').disabled=true
+   $('#connection').textContent=action==='connect'?t('Подключение…'):t('Отключение…')
+ }
  $('#error').hidden=true
  $('#save').disabled=$('#check').disabled=$('#edit').disabled=busy
  let next
@@ -183,6 +197,10 @@ async function run(req,sw){
    const res=await window.relay.request(req)
    if(res.error)throw Error(message(res.error))
    data=res
+   if(action==='disconnect'){
+     status='idle';details=''
+     toast(t('Прокси отключён. В Telegram отключите SOCKS5 в настройках сети.'))
+   }
    if(action==='forget'){
      status='idle';details='';editor.close();$('#confirm').close();toast(t('Прокси удалён'))
    }
@@ -195,9 +213,10 @@ async function run(req,sw){
      if(changed)changed.setAttribute('aria-checked',req.on)
      toast((req.on?t('Автопрокси включён. '):t('Автопрокси выключен. '))+(['claude','codex'].includes(req.key)?t('Откройте новый терминал Fish.'):t('Перезапустите приложение из меню.')))
    }
-   if(action==='open')toast(req.key==='telegram'?t('Подтвердите SOCKS5 в Telegram. Для отключения откройте настройки Telegram.'):t('Команда запуска отправлена'))
+   if(action==='open'&&res.externalBrowser)toast(t('Открыто в текущем Firefox. Чтобы применить прокси, один раз закройте Firefox полностью и запустите через Relay.'))
+   else if(action==='open')toast(req.key==='telegram'?t('Подтвердите SOCKS5 в Telegram. Для отключения откройте настройки Telegram.'):t('Команда запуска отправлена'))
    if(action==='state'||action==='forget')render()
-   if(action==='state'&&data.proxy)check(false)
+   if(action==='state'&&data.proxy&&!data.paused)check(false)
  }catch(err){
    if($('#confirm').open)$('#confirm').close()
    if(editor.open){$('#error').textContent=err.message;$('#error').hidden=false}
@@ -219,6 +238,7 @@ $('nav').onclick=e=>{
  showTab()
 }
 $('#edit').onclick=()=>edit()
+$('#connection').onclick=()=>run({action:data.paused?'connect':'disconnect'})
 $('#check').onclick=()=>check(false)
 $('#help').onclick=()=>$('#guide').showModal()
 $('#close').onclick=()=>{if(!busy)window.relay.window('close');else toast(t('Операция ещё выполняется'))}
@@ -252,7 +272,15 @@ async function refreshApps(){
  refreshPending=false
  try{
    const res=await window.relay.request({action:'state'})
-   if(!res.items||busy||JSON.stringify(res.items)===JSON.stringify(data.items))return
+   if(!res.items||busy)return
+   if(res.paused!==data.paused||res.running!==data.running){
+     revision++
+     data.paused=res.paused;data.running=res.running
+     data.proxy=res.proxy;status='idle';details=''
+     update()
+     if(res.running&&!res.paused)check(false)
+   }
+   if(JSON.stringify(res.items)===JSON.stringify(data.items))return
    data.items=res.items
    render()
  }catch{}

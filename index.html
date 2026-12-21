@@ -61,8 +61,9 @@
   <h1>Прокси не настроен</h1>
   <p id="subtitle">HTTP, HTTPS или SOCKS5</p>
   <div class="actions">
+    <button id="connection" hidden>Отключиться</button>
     <button class="primary" id="edit" data-icon="plus">Добавить прокси</button>
-    <button id="server" data-icon="server">Свой VPS</button>
+    <button id="server" title="Свой VPS" aria-label="Свой VPS" data-icon="server">Свой VPS</button>
     <button id="check" title="Проверить подключение" aria-label="Проверить подключение" data-icon="refresh" hidden>Проверить</button>
   </div>
 </section>
@@ -100,7 +101,7 @@
   <h3>1. Добавьте прокси</h3>
   <p>Вставьте адрес провайдера и выберите протокол. Для URL с префиксом протокол определится автоматически.</p>
   <h3>2. Запустите приложение</h3>
-  <p>Сначала полностью закройте уже работающий клиент. Кнопка «Открыть» запускает его через прокси один раз. Веб-сервисы открываются в отдельных профилях Firefox.</p>
+  <p>Сначала полностью закройте уже работающий клиент. Кнопка «Открыть» запускает его через прокси один раз. Сайты открываются в обычном Firefox. При первом подключении перезапустите его через Relay.</p>
   <h3>3. Настройте автопрокси</h3>
   <p>Переключатель включает прокси для обычного ярлыка в меню или команды в новом терминале Fish. Relay можно закрыть. Чтобы отключить автопрокси, выключите переключатель и перезапустите клиент.</p>
   <p>Telegram попросит подтвердить SOCKS5. Чтобы отключить его, зайдите в настройки Telegram. Для произвольных сайтов откройте Firefox в разделе программ.</p><p>Проверка IP подтверждает связь с прокси. Отдельные клиенты и их расширения могут игнорировать настройки. При смене прокси перезапустите приложения.</p>
@@ -119,7 +120,7 @@
  <label class="tick"><input id="bypass" type="checkbox"><span>Российские сайты напрямую<small>Зоны .ru, .рф, .su и популярные сервисы</small></span></label>
  <label class="block" for="mode">Маршрутизация</label>
  <select id="mode"><button type="button"><selectedcontent></selectedcontent></button>
-   <option data-icon="route" value="selected">Только выбранные сервисы · PAC</option>
+   <option data-icon="route" value="selected">Только выбранные сервисы</option>
    <option data-icon="globe" value="all">Все сайты, кроме исключений</option>
    <option data-icon="layers" value="profile">Правила HAPP</option>
  </select>

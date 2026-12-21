@@ -153,3 +153,7 @@ button{transition:transform .13s var(--ease),color .14s,background-color .14s}
 .wavefront.edge::before{background:radial-gradient(circle at 66.53% 52%,transparent 78px,currentColor 112px,transparent 154px)}
 @keyframes light-pass{0%,100%{opacity:.82}42%,58%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.wavefront{will-change:auto;opacity:.14}}
+.configured .actions{gap:5px}
+.configured .actions :is(#edit,#check){width:36px;height:40px;padding:0}
+.configured .actions #connection{padding:0 10px}
+@media(max-width:365px){.configured .actions :is(#check,#edit){width:32px}.configured .actions #connection{padding:0 8px}}
