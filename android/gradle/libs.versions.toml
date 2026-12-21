@@ -1,0 +1,21 @@
+[versions]
+agp = "8.13.2"
+kotlin = "2.2.21"
+lifecycle = "2.9.4"
+coroutines = "1.10.2"
+
+[plugins]
+application = { id = "com.android.application", version.ref = "agp" }
+library = { id = "com.android.library", version.ref = "agp" }
+android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+
+[libraries]
+bom = { module = "androidx.compose:compose-bom", version = "2025.10.01" }
+ui = { module = "androidx.compose.ui:ui" }
+animation = { module = "androidx.compose.animation:animation" }
+material = { module = "androidx.compose.material3:material3" }
+activity = { module = "androidx.activity:activity-compose", version = "1.11.0" }
+lifecycle = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }

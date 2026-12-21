@@ -11,6 +11,9 @@ __pycache__/
 *.pkg.tar.*
 *.log
 android/build/
+android/*/build/
+android/.kotlin/
+**/local.properties
 android/libs/
 android/assets/
 android/*.aar

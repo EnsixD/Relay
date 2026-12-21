@@ -1,0 +1,203 @@
+package ru.relay.app;
+
+import android.content.*;
+import android.security.keystore.*;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import java.net.*;
+import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import org.json.*;
+
+final class Engine {
+    static final Engine instance=new Engine();
+    static final String ALIAS="relay.connection";
+    private volatile SharedPreferences disk;
+    private volatile JSONObject proxy,prefs;
+    private volatile String profile;
+    private volatile Routes routes;
+    private volatile LocalProxy local;
+    private volatile int port;
+    private String secret;
+    static JSONObject parse(String input,String scheme)throws Exception{
+        String raw=ProxyLink.expand(input.trim());
+        if(raw.length()>2048||raw.matches("(?s).*\\p{Cntrl}.*"))throw new IllegalArgumentException();
+        int prefix=raw.indexOf("://");
+        if(prefix>=0){scheme=raw.substring(0,prefix).toLowerCase(Locale.ROOT);raw=raw.substring(prefix+3);}
+        if(scheme.equals("socks5h"))scheme="socks5";
+        if(!Arrays.asList("http","https","socks5").contains(scheme))throw new IllegalArgumentException();
+        String cert=null,pin=null;
+        int pinPos=raw.lastIndexOf("#pin=");
+        if(pinPos>=0){
+            pin=raw.substring(pinPos+5);
+            if(!"https".equals(scheme)||!pin.matches("[A-Za-z0-9_-]{43}"))throw new IllegalArgumentException();
+            raw=raw.substring(0,pinPos);
+        }
+        int split=raw.lastIndexOf("#relay-cert=");
+        if(split>=0){
+            if(!"https".equals(scheme))throw new IllegalArgumentException();
+            cert=raw.substring(split+"#relay-cert=".length());
+            if(!cert.matches("[A-Za-z0-9_-]+"))throw new IllegalArgumentException();
+            raw=raw.substring(0,split);
+        }
+        String user="",password="";
+        String[] parts=raw.split(":",4);
+        if(parts.length==4&&parts[1].matches("[0-9]+")&&!raw.startsWith("[")&&!parts[2].contains("@")){
+            raw=parts[0]+":"+parts[1];user=parts[2];password=parts[3];
+        }else if(raw.contains("@")){
+            int at=raw.lastIndexOf('@');
+            String[] auth=raw.substring(0,at).replace("+","%2B").split(":",2);
+            user=URLDecoder.decode(auth[0],"UTF-8");
+            if(auth.length==2)password=URLDecoder.decode(auth[1],"UTF-8");
+            raw=raw.substring(at+1);
+        }
+        URI u=new URI("http://"+raw);
+        String host=u.getHost();
+        if(host==null||u.getPort()<1||u.getPort()>65535||u.getUserInfo()!=null||u.getQuery()!=null||u.getFragment()!=null||
+            !(u.getPath().isEmpty()||u.getPath().equals("/"))||user.isEmpty()&&!password.isEmpty())throw new IllegalArgumentException();
+        if((user+password).matches("(?s).*\\p{Cntrl}.*")||
+                ("socks5".equals(scheme)&&(user.getBytes(StandardCharsets.UTF_8).length>255||password.getBytes(StandardCharsets.UTF_8).length>255)))
+            throw new IllegalArgumentException();
+        if(host.startsWith("["))host=host.substring(1,host.length()-1);
+        return new JSONObject().put("server",host).put("server_port",u.getPort()).put("scheme",scheme).put("username",user).put("password",password).put("cert",cert).put("pin",pin);
+    }
+    private SecretKey key()throws Exception{
+        KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);
+        if(store.containsAlias(ALIAS))return (SecretKey)store.getKey(ALIAS,null);
+        KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+        g.init(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+        return g.generateKey();
+    }
+    synchronized void load(Context c)throws Exception{
+        if(disk!=null)return;
+        SharedPreferences store=c.getSharedPreferences("relay",Context.MODE_PRIVATE);
+        prefs=new JSONObject(store.getString("prefs","{\"auto\":true,\"system\":true,\"priority\":true,\"bypass\":true,\"selective\":false,\"direct\":\"\",\"force\":\"\"}"));
+        if(!prefs.has("system"))prefs.put("system",true);
+        profile=store.getString("profile","");
+        secret=UUID.randomUUID().toString();
+        if(store.contains("encrypted")){
+            try{
+                Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.getDecoder().decode(store.getString("iv",""))));
+                JSONObject data=new JSONObject(new String(cipher.doFinal(Base64.getDecoder().decode(store.getString("encrypted",""))),StandardCharsets.UTF_8));
+                proxy=data.getJSONObject("proxy");port=data.getInt("port");secret=data.getString("secret");
+            }catch(Exception e){proxy=null;port=0;}
+        }
+        disk=store;
+    }
+    private void save(JSONObject p,int socketPort)throws Exception{
+        JSONObject data=new JSONObject().put("proxy",p).put("port",socketPort).put("secret",secret);
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE,key());
+        byte[] encrypted=cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
+        if(!disk.edit().putString("iv",Base64.getEncoder().encodeToString(cipher.getIV())).putString("encrypted",Base64.getEncoder().encodeToString(encrypted)).commit())throw new IllegalStateException();
+    }
+    void configure(Context c,JSONObject req,Routes.Progress progress)throws Exception{
+        String next=req.optString("profile","");
+        if(next.equals("remove"))next="";
+        else if(next.isEmpty())next=profile;
+        JSONObject candidate=new JSONObject();
+        for(String k:new String[]{"auto","priority","bypass","selective","direct","force"})candidate.put(k,req.get(k));
+        candidate.put("system",req.optBoolean("system",prefs.optBoolean("system",true)));
+        Routes parsed=new Routes(c,candidate,next,progress);
+        candidate.put("profile",parsed.summary);
+        if(!disk.edit().putString("prefs",candidate.toString()).putString("profile",next).commit())throw new IllegalStateException();
+        routes=parsed;profile=next;prefs=candidate;
+        if(local!=null)local.configure(proxy,routes);
+        syncService(c);
+    }
+    boolean wantsService(){return proxy!=null&&!paused()&&(telegram()||prefs.optBoolean("system"));}
+    synchronized void syncSystem(Context c){
+        if(local!=null&&wantsService()&&prefs.optBoolean("system"))SystemProxy.apply(c,local.port());
+        else SystemProxy.release(c);
+    }
+    void syncService(Context c){
+        if(wantsService()){
+            ProxyService.start(c);
+            if(local!=null)syncSystem(c);
+        }else{
+            SystemProxy.release(c);
+            c.stopService(new Intent(c,ProxyService.class));
+        }
+    }
+    String link(boolean compact)throws Exception{
+        JSONObject p=proxy;
+        if(p==null)throw new IllegalStateException();
+        return ProxyLink.export(p.getString("scheme"),p.getString("server"),p.getInt("server_port"),
+                p.optString("username"),p.optString("password"),p.optString("cert"),p.optString("pin"),compact);
+    }
+    boolean telegram(){return prefs.optBoolean("auto");}
+    String telegramUrl(){return "tg://socks?server=127.0.0.1&port="+port+"&user=relay&pass="+secret;}
+    boolean paused(){return disk!=null&&disk.getBoolean("paused",false);}
+    synchronized int ensure(Context c,Routes.Progress progress)throws Exception{
+        if(proxy==null||paused())throw new IllegalStateException();
+        if(routes==null)routes=new Routes(c,prefs,profile,progress);
+        if(local==null){
+            try{local=new LocalProxy(proxy,routes,port,secret);}
+            catch(BindException occupied){
+                SystemProxy.release(c);
+                LocalProxy fresh=new LocalProxy(proxy,routes,0,secret);
+                try{save(proxy,fresh.port());}catch(Exception failure){fresh.close();throw failure;}
+                local=fresh;port=fresh.port();
+            }
+        }
+        return local.port();
+    }
+    JSONObject check(Context c,JSONObject proposed,Routes.Progress progress)throws Exception{
+        if(routes==null)routes=new Routes(c,prefs,profile,progress);
+        long now=android.os.SystemClock.elapsedRealtime();
+        String ip;
+        if(proposed!=null){
+            try(LocalProxy trial=new LocalProxy(proposed,routes,0,secret)){
+                ip=trial.check();
+                int nextPort=port==0?trial.port():port;
+                save(proposed,nextPort);
+                port=nextPort;
+                disk.edit().putBoolean("paused",false).apply();
+                proxy=proposed;
+                if(local!=null)local.configure(proxy,routes);
+            }
+            ensure(c,progress);
+        }else{
+            ensure(c,progress);
+            syncService(c);
+            ip=local.check();
+        }
+        if(proposed!=null)syncService(c);
+        return new JSONObject().put("ip",ip).put("ms",android.os.SystemClock.elapsedRealtime()-now);
+    }
+    JSONObject reconnect(Context c,Routes.Progress progress)throws Exception{
+        if(proxy==null)throw new IllegalStateException();
+        disk.edit().putBoolean("paused",false).apply();
+        try{return check(c,null,progress);}
+        catch(Exception e){disconnect(c);throw e;}
+    }
+    synchronized void disconnect(Context c){
+        if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
+        c.getSharedPreferences("relay",Context.MODE_PRIVATE).edit().putBoolean("paused",true).apply();
+        stop();
+        c.stopService(new Intent(c,ProxyService.class));
+    }
+    void networkChanged(){
+        LocalProxy current=local;
+        if(current!=null)current.resetConnections();
+    }
+    synchronized void stop(){
+        if(local!=null)local.close();
+        local=null;
+    }
+    synchronized void forget(Context c){
+        if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
+        c.stopService(new Intent(c,ProxyService.class));stop();
+        disk.edit().remove("encrypted").remove("iv").remove("paused").commit();
+        secret=UUID.randomUUID().toString();proxy=null;port=0;
+    }
+    JSONObject state(Context c,JSONObject result)throws Exception{
+        result.put("permitted",SystemProxy.permitted(c)).put("systemActive",local!=null&&SystemProxy.active(c,port))
+              .put("packageName",c.getPackageName());
+        if(proxy!=null)result.put("proxy",new JSONObject(proxy,new String[]{"scheme","server","server_port"}));
+        return result.put("prefs",prefs).put("port",port).put("paused",paused()).put("running",local!=null);
+    }
+}
