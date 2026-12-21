@@ -1,4 +1,4 @@
-<resources>
+<resources><color name="background">#202629</color>
 <style name="Relay" parent="android:style/Theme.Material.NoActionBar">
  <item name="android:colorAccent">#BEFB9A</item>
  <item name="android:windowBackground">#202629</item>
@@ -6,4 +6,5 @@
  <item name="android:statusBarColor">#202629</item>
  <item name="android:fontFamily">sans</item>
 </style>
+<style name="RelayLaunch" parent="@style/Relay"><item name="android:windowBackground">@drawable/start_window</item></style>
 </resources>

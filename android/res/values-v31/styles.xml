@@ -1,0 +1,8 @@
+<resources>
+<style name="RelayLaunch" parent="@style/Relay">
+ <item name="android:windowSplashScreenBackground">#202629</item>
+ <item name="android:windowSplashScreenAnimatedIcon">@drawable/start_motion</item>
+ <item name="android:windowSplashScreenAnimationDuration">280</item>
+ <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+</style>
+</resources>

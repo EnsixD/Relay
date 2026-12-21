@@ -41,6 +41,9 @@ public class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        if(Build.VERSION.SDK_INT>=31)getSplashScreen().setOnExitAnimationListener(splash->
+            splash.animate().alpha(0f).setDuration(100).withEndAction(splash::remove).start());
+        getWindow().getDecorView().setBackgroundColor(Color.rgb(32,38,41));
         ui=new WebView(this);ui.setBackgroundColor(Color.rgb(32,38,41));
         WebSettings settings=ui.getSettings();
         settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
@@ -48,10 +51,19 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccessFromFileURLs(false);settings.setAllowUniversalAccessFromFileURLs(false);
         ui.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest req){return true;}
-            @Override public void onPageFinished(WebView w,String url){ready=HOME.equals(url);}
+            @Override public void onPageFinished(WebView w,String url){ready=HOME.equals(url);ui.invalidate();}
         });
         ui.addJavascriptInterface(new Bridge(),"Native");
         setContentView(ui);
+        // Hand the first frame directly to WebView. Never wait for proxy checks.
+        long until=SystemClock.uptimeMillis()+1400;
+        ui.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+            @Override public boolean onPreDraw(){
+                if(!ready&&SystemClock.uptimeMillis()<until)return false;
+                ui.getViewTreeObserver().removeOnPreDrawListener(this);
+                return true;
+            }
+        });
         ui.loadUrl(HOME);
         IntentFilter filter=new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);filter.addAction(Intent.ACTION_PACKAGE_REPLACED);filter.addDataScheme("package");
