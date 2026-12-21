@@ -1,57 +1,38 @@
-.choice{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;font-size:14px}
-.choice b{font-weight:550}
-.choice div{display:flex;padding:3px;background:#111719;border-radius:12px}
-.choice button{padding:0 10px;min-width:78px;font-size:13px;border-radius:9px;height:34px;color:var(--muted)}
-.choice button[aria-pressed=true]{color:var(--accent);background:#303e38;box-shadow:0 1px 3px #0002}
-:root[data-theme=light]{color-scheme:light;--bg:#eff4f1;--fg:#192b25;--surface:#fff;--line:#e1e9e5;--muted:#52645e;--accent:#217442}
-[data-theme=light] body{background:linear-gradient(145deg,#e1f1e7,#f1f5f3 50%);border-color:#d6e0db}
-[data-theme=light] button:hover:enabled{color:#193d2d;background:#183c2610}
-[data-theme=light] #panel{border-color:#b9daca;background:linear-gradient(103deg,#eefbf0,#d4f1dd 56%,#9cd9b4)}
-[data-theme=light] #status,[data-theme=light] #subtitle{color:#415e50}
-[data-theme=light] #panel.ok #status{color:#186636}
-[data-theme=light] .primary,[data-theme=light] #panel .primary{background:#216740;color:#fff}
-[data-theme=light] .primary:hover:enabled{background:#195036}
-[data-theme=light] #server,[data-theme=light] #check,[data-theme=light] .tools button,[data-theme=light] #retry,[data-theme=light] .bottom .dismiss{background:#ffffff87;color:#254631;border-color:#accdbb}
-[data-theme=light] #route{color:#345340}
-[data-theme=light] nav,[data-theme=light] .choice div{background:#dde7e0;border-color:#ceddd3}
-[data-theme=light] nav:before,[data-theme=light] .choice button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #29423626}
-[data-theme=light] nav button[aria-pressed=true]{color:#1b3325}
-[data-theme=light] #items{border-color:#d5e0d9}
-[data-theme=light] .row:hover{background:#edf6f1}
-[data-theme=light] .appicon:is([data-brand=openai],[data-brand=chatgpt],[data-brand=x],[data-brand=grok],[data-brand=codex],[data-brand=codex-desktop],[data-brand=cursor]){filter:brightness(.15)}
-[data-theme=light] .go,[data-theme=light] .webGo{color:#30463b}
-[data-theme=light] .go{background:#f5f8f6;border-color:#d9e3dd}
-[data-theme=light] .go.install{color:#195e38;background:#e8f7ec;border-color:#bfdaca}
-[data-theme=light] .go svg,[data-theme=light] .name small{color:#5c7067}
-[data-theme=light] .switch::before,[data-theme=light] #settings .tick input{background:#bac7bf}
-[data-theme=light] .switch[aria-checked=true]::before,[data-theme=light] #settings .tick input:checked{background:#237349}
-[data-theme=light] .switch::after,[data-theme=light] .switch[aria-checked=true]::after,[data-theme=light] #settings .tick input::before{background:white}
-[data-theme=light] dialog,[data-theme=light] #settings .bottom,[data-theme=light] #vps .bottom,[data-theme=light] #feedback,[data-theme=light] #toast{color:#192b25;background:#f9fcfa;border-color:#d2dfd7}
-[data-theme=light] dialog::backdrop{background:#13271966}
-[data-theme=light] dialog input:not([type=checkbox],[type=radio]),[data-theme=light] .field,[data-theme=light] select,[data-theme=light] textarea,[data-theme=light] #urlForm{color:var(--fg);background-color:#fff;border-color:#c3d2c9}
-[data-theme=light] fieldset label{border-color:#c8d6cc}
-[data-theme=light] fieldset label:has(:checked){background:#e2f5e8;border-color:#327b53}
-[data-theme=light] #urlForm input{color:var(--fg)}
-[data-theme=light] #forget,[data-theme=light] #remove,[data-theme=light] #error,[data-theme=light] #panel.bad #status,[data-theme=light] #feedback.error{color:#ac342a}
-[data-theme=light] #accept:checked{background:#9be6ad}
-[data-theme=light] select::picker-icon{border-color:#587365}
-[data-theme=light] ::picker(select){background:#fff;color:#192b25;border-color:#c8d6ce}
-[data-theme=light] option:hover,[data-theme=light] option:checked{background:#e7f4eb}
-[data-theme=light] selectedcontent svg,[data-theme=light] option svg{color:#486154}
-[data-theme=light] .tick+.tick{border-color:#d9e5de}
-[data-theme=light] #close:hover{background:#a33f42;color:white}
-@media(max-width:380px){.choice button{min-width:65px;padding:0 7px}}
-[data-theme=light] dialog input:not([type=checkbox],[type=radio],#address),
-[data-theme=light] #address,[data-theme=light] #urlForm input{background:#fff;color:#192b25;border-color:#bacdc1}
-[data-theme=light] dialog input::placeholder,[data-theme=light] textarea::placeholder{color:#66776d}
-[data-theme=light] #bypass:checked{box-shadow:none}
+:root[data-theme=light]{
+  color-scheme:light;
+  --bg:#f2f4f9;
+  --surface:#ffffff;
+  --line:#d8dfeb;
+  --fg:#141a25;
+  --muted:#536179;
+  --accent:#245bc1;
+  --on-accent:#ffffff;
+  --action:#e9eef6;
+  --secondary:#e4e9f2;
+  --tab-track:#e9eef6;
+  --tab-active:#ffffff;
+  --panel-start:#e6ecf8;
+  --panel-end:#cfdef6;
+}
+[data-theme=light] *::-webkit-scrollbar-thumb{background:#245bc140}
+[data-theme=light] *::-webkit-scrollbar-thumb:hover{background:#245bc178}
+[data-theme=light] .circuits{background:#5275ae38;color:#386bd0}
+[data-theme=light] .row:hover{background:#245bc108}
+[data-theme=light] .appicon:is([data-brand=openai],[data-brand=chatgpt],[data-brand=x],[data-brand=grok],[data-brand=codex],[data-brand=codex-desktop],[data-brand=cursor]){filter:brightness(.12)}
+[data-theme=light] .go.install{background:#dbe7fd;color:#245bc1}
+[data-theme=light] .switch:before,[data-theme=light] .tick input[type=checkbox]{background:#cdd6e6}
+[data-theme=light] .switch:after,[data-theme=light] .tick input[type=checkbox]::before{background:#ffffff}
+[data-theme=light] #panel.bad #status,[data-theme=light] #error,[data-theme=light] #forget,[data-theme=light] #remove,[data-theme=light] #feedback.error{color:#b91c1c}
+[data-theme=light] #feedback.error{background:#fee2e2}
+[data-theme=light] dialog::backdrop{background:#141a2566}
+[data-theme=light] #close:hover:enabled{background:#c62828;color:#fff}
 
-/* Crossfade two composited frames instead of animating every color separately. */
+/* Smooth crossfade theme transition */
 .changing-theme *{transition:none!important}
-::view-transition-group(root){animation-duration:.32s}
+::view-transition-group(root){animation-duration:.3s}
 ::view-transition-old(root){animation:none;mix-blend-mode:normal}
-::view-transition-new(root){animation:theme-in .32s cubic-bezier(.27,0,.2,1) both;mix-blend-mode:normal}
+::view-transition-new(root){animation:theme-in .3s cubic-bezier(.27,0,.2,1) both;mix-blend-mode:normal}
 @keyframes theme-in{from{opacity:0}to{opacity:1}}
-.theme-fallback :is(body,dialog,.row,#items,#settings .bottom,.choice div,button){
- transition:background-color .26s,color .26s,border-color .26s
+.theme-fallback :is(body,dialog,.row,#items,.group-card,button){
+  transition:background-color .24s,color .24s,border-color .24s;
 }

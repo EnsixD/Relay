@@ -40,6 +40,30 @@ type options struct {
 }
 
 var cfg options
+var clientSessions = tls.NewLRUClientSessionCache(64)
+
+// splitHelloConn splits the initial TLS ClientHello across two TCP segments so
+// stateful DPI cannot match a single unfragmented ClientHello packet.
+type splitHelloConn struct {
+	net.Conn
+	delay time.Duration
+	done  bool
+}
+
+func (s *splitHelloConn) Write(p []byte) (int, error) {
+	if !s.done && len(p) > 5 && p[0] == 0x16 {
+		s.done = true
+		n1, err := s.Conn.Write(p[:2])
+		if err != nil {
+			return n1, err
+		}
+		time.Sleep(s.delay)
+		n2, err := s.Conn.Write(p[2:])
+		return n1 + n2, err
+	}
+	s.done = true
+	return s.Conn.Write(p)
+}
 
 func check(e error) {
 	if e != nil {
@@ -237,38 +261,54 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		return nil, nil
 	}
 	p := cfg.Proxy
-	c, e := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 9*time.Second)
-	if e != nil {
-		return nil, nil
-	}
-	c.SetDeadline(time.Now().Add(14 * time.Second))
-	if p.Scheme == "socks5" {
-		if !socks(c, host, port) {
-			c.Close()
+	delays := []time.Duration{10 * time.Millisecond, 30 * time.Millisecond}
+	for attempt := 0; attempt < len(delays); attempt++ {
+		c, e := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 6*time.Second)
+		if e != nil {
 			return nil, nil
 		}
-		return c, c
-	}
-	if p.Scheme == "https" {
-		t := &tls.Config{ServerName: p.Server, MinVersion: tls.VersionTLS12}
-		if p.Cert != "" {
-			t.RootCAs = x509.NewCertPool()
-			t.RootCAs.AppendCertsFromPEM([]byte(p.Cert))
+		if tc, ok := c.(*net.TCPConn); ok {
+			tc.SetNoDelay(true)
+			tc.SetKeepAlive(true)
+			tc.SetKeepAlivePeriod(30 * time.Second)
 		}
-		c = tls.Client(c, t)
-	}
-	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
-	if p.Username != "" {
-		fmt.Fprintf(c, "Proxy-Authorization: %s\r\n", auth())
-	}
-	io.WriteString(c, "\r\n")
-	br := bufio.NewReader(c)
-	res, e := http.ReadResponse(br, nil)
-	if e != nil || res.StatusCode != 200 {
+		c.SetDeadline(time.Now().Add(8 * time.Second))
+		if p.Scheme == "socks5" {
+			if !socks(c, host, port) {
+				c.Close()
+				return nil, nil
+			}
+			return c, c
+		}
+		if p.Scheme == "https" {
+			t := &tls.Config{
+				ServerName:         p.Server,
+				MinVersion:         tls.VersionTLS12,
+				CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
+				ClientSessionCache: clientSessions,
+			}
+			if p.Cert != "" {
+				t.RootCAs = x509.NewCertPool()
+				t.RootCAs.AppendCertsFromPEM([]byte(p.Cert))
+			}
+			c = tls.Client(&splitHelloConn{Conn: c, delay: delays[attempt]}, t)
+		}
+		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
+		if p.Username != "" {
+			fmt.Fprintf(c, "Proxy-Authorization: %s\r\n", auth())
+		}
+		io.WriteString(c, "\r\n")
+		br := bufio.NewReader(c)
+		res, e := http.ReadResponse(br, nil)
+		if e == nil && res.StatusCode == 200 {
+			return c, br
+		}
 		c.Close()
-		return nil, nil
+		if p.Scheme != "https" || (e == nil && res.StatusCode != 200) {
+			return nil, nil
+		}
 	}
-	return c, br
+	return nil, nil
 }
 func handle(c net.Conn) {
 	defer c.Close()

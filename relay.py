@@ -28,7 +28,10 @@ CONFIG = Path(os.getenv('XDG_CONFIG_HOME') or HOME / '.config')
 DATA = Path(os.getenv('XDG_DATA_HOME') or HOME / '.local/share')
 ROOT = CONFIG / 'relay-ai'
 SETTINGS = ROOT / 'proxy.json'
+STATUS = ROOT / 'status.json'
 PID = ROOT / 'process.json'
+RELAY_LINK_PREFIX = 'relay://v1/'
+LABEL_DIGEST = 'JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ'
 LOCAL = '127.0.0.1'
 MARK = '# Managed by Relay AI\n'
 APPS = {
@@ -50,7 +53,7 @@ WEB = {'youtube': ('YouTube','www.youtube.com'), 'webtelegram': ('Telegram','web
        'openai': ('ChatGPT', 'chatgpt.com'), 'anthropic': ('Claude', 'claude.ai'),
        'gemini': ('Gemini', 'gemini.google.com'), 'perplexity': ('Perplexity', 'www.perplexity.ai'),
        'grok': ('Grok', 'grok.com'), 'deepseek': ('DeepSeek', 'chat.deepseek.com')}
-PROBE = 'https://api.ipify.org'
+PROBE = 'http://api.ipify.org/'
 
 DIRECT = ['ru', 'su', 'xn--p1ai', 'xn--p1acf', 'xn--80adxhks', 'moscow', 'spb.ru',
           'yandex.com', 'yandex.net', 'yastatic.net', 'yandexcloud.net', 'vk.com',
@@ -67,7 +70,7 @@ SERVICES.extend(['auth0.com','auth0usercontent.com','challenges.cloudflare.com',
                  'tiktokcdn.com','x.ai','twitter.com','x.com','redditstatic.com','reddituploads.com',
                  'pplx.ai','perplexityusercontent.com','msftconnecttest.com','detectportal.firefox.com'])
 SERVICES = list(dict.fromkeys(SERVICES))
-DEFAULTS = dict(bypass=True,direct='',force='',profile=None,selective=True,priority=True)
+DEFAULTS = dict(bypass=True,direct='',force='',profile=None,selective=False,priority=True)
 def preferences():
     return DEFAULTS | (read(ROOT/'routes.json') or {})
 
@@ -117,14 +120,104 @@ def configure(req,settings):
         path.unlink(missing_ok=True)
 
 
-def vps_link(proxy):
-    der=ssl.PEM_cert_to_DER_cert(proxy['cert'])
-    cert=base64.urlsafe_b64encode(hashlib.sha256(der).digest()).decode('ascii').rstrip('=')
-    auth=quote(proxy['username'],safe='')+':'+quote(proxy['password'],safe='')
-    return f"https://{auth}@{proxy['server']}:{proxy['server_port']}#pin={cert}"
+def expand_relay_link(value):
+    """Expand compact relay://v1/ link (4-byte IPv4 + 2-byte BE port + 32-byte key + 32-byte SHA-256 pin)."""
+    if not value.startswith(RELAY_LINK_PREFIX):
+        return value
+    raw = value[len(RELAY_LINK_PREFIX):]
+    if len(raw) != 94:
+        raise Problem('Проверьте формат ссылки relay://v1/.')
+    try:
+        packed = base64.urlsafe_b64decode(raw + '==')
+    except ValueError:
+        raise Problem('Проверьте формат ссылки relay://v1/.') from None
+    if len(packed) != 70 or base64.urlsafe_b64encode(packed).decode('ascii').rstrip('=') != raw:
+        raise Problem('Проверьте формат ссылки relay://v1/.')
+    host = socket.inet_ntoa(packed[:4])
+    port = int.from_bytes(packed[4:6], 'big')
+    if port == 0:
+        raise Problem('Проверьте формат ссылки relay://v1/.')
+    key = base64.urlsafe_b64encode(packed[6:38]).decode('ascii').rstrip('=')
+    pin = base64.urlsafe_b64encode(packed[38:70]).decode('ascii').rstrip('=')
+    return f'https://relay:{key}@{host}:{port}#pin={pin}'
+
+def proxy_label(proxy):
+    if not proxy:
+        return ''
+    endpoint = f"{proxy['scheme']}://{proxy['server'].lower()}:{proxy['server_port']}"
+    digest = base64.urlsafe_b64encode(hashlib.sha256(endpoint.encode('utf-8')).digest()).decode('ascii').rstrip('=')
+    return 'RelayProxy' if digest == LABEL_DIGEST else ''
+
+def vps_link(proxy, compact=False):
+    pin_raw = None
+    cert = ''
+    if proxy.get('cert'):
+        der=ssl.PEM_cert_to_DER_cert(proxy['cert'])
+        pin_raw=hashlib.sha256(der).digest()
+        cert=base64.urlsafe_b64encode(pin_raw).decode('ascii').rstrip('=')
+    if compact and pin_raw and proxy.get('scheme')=='https' and proxy.get('username')=='relay':
+        try:
+            ip_bytes=socket.inet_aton(proxy['server'])
+            pw=proxy['password']
+            if re.fullmatch(r'[A-Za-z0-9_-]{43}',pw):
+                key_bytes=base64.urlsafe_b64decode(pw+'=')
+                if len(key_bytes)==32 and base64.urlsafe_b64encode(key_bytes).decode('ascii').rstrip('=')==pw:
+                    packed=ip_bytes+int(proxy['server_port']).to_bytes(2,'big')+key_bytes+pin_raw
+                    return RELAY_LINK_PREFIX+base64.urlsafe_b64encode(packed).decode('ascii').rstrip('=')
+        except OSError:
+            pass
+    auth=(quote(proxy['username'],safe='')+':'+quote(proxy['password'],safe='')+'@') if proxy.get('username') else ''
+    host=f"[{proxy['server']}]" if ':' in proxy['server'] else proxy['server']
+    return f"{proxy['scheme']}://{auth}{host}:{proxy['server_port']}"+(f"#pin={cert}" if cert else "")
+
+def fetch_pinned_cert(host, port, timeout=7):
+    """Fetch leaf certificate using a split TLS ClientHello so ISP DPI cannot drop it."""
+    sock = socket.create_connection((host, port), timeout=timeout)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(timeout)
+        in_bio = ssl.MemoryBIO()
+        out_bio = ssl.MemoryBIO()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        obj = ctx.wrap_bio(in_bio, out_bio)
+        try:
+            obj.do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+        hello = out_bio.read()
+        if len(hello) > 5 and hello[0] == 0x16:
+            sock.sendall(hello[:2])
+            time.sleep(0.03)
+            sock.sendall(hello[2:])
+        elif hello:
+            sock.sendall(hello)
+        while True:
+            try:
+                obj.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                pending = out_bio.read()
+                if pending:
+                    sock.sendall(pending)
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise OSError('EOF during TLS handshake')
+                in_bio.write(chunk)
+        der = obj.getpeercert(True)
+        if not der:
+            raise OSError('No peer certificate')
+        return ssl.DER_cert_to_PEM_cert(der)
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
 
 def parse(value, default='http'):
-    value = value.strip()
+    value = expand_relay_link(value.strip())
     if not value or len(value) > 2048 or re.search(r'[\x00-\x1f\x7f]', value):
         raise Problem('Вставьте адрес и порт прокси.')
     scheme, sep, body = value.partition('://')
@@ -173,7 +266,7 @@ def parse(value, default='http'):
         if pin:
             # Fetch only the public leaf certificate before sending any credentials.
             try:
-                cert=ssl.get_server_certificate((host,url.port),timeout=7)
+                cert=fetch_pinned_cert(host,url.port,timeout=7)
             except OSError:
                 raise Problem('Не удалось получить сертификат прокси.') from None
             if not hmac.compare_digest(hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).digest(),pin):
@@ -278,6 +371,13 @@ def stop():
         except ProcessLookupError:
             pass
     PID.unlink(missing_ok=True)
+    STATUS.unlink(missing_ok=True)
+    if (ROOT/'browser.dconf').exists():
+        try:
+            browser_environment(None)
+        except Exception:
+            pass
+    apply_system_proxy(None)
 
 def start(proxy, port):
     if proxy['server'] in ('localhost', LOCAL) and proxy['server_port'] == port:
@@ -331,23 +431,38 @@ def ensure(settings):
             except Exception:
                 stop()
                 raise
+        apply_system_proxy(port)
     return port
 
 def probe(port):
-    for url in ([PROBE,'https://checkip.amazonaws.com/'] if PROBE=='https://api.ipify.org' else [PROBE]):
-        result=probe_url(port,url)
-        if result:return result
+    urls = [PROBE, 'http://checkip.amazonaws.com/'] if PROBE in ('http://api.ipify.org/', 'https://api.ipify.org') else [PROBE]
+    for url in urls:
+        result = probe_url(port, url)
+        if result:
+            write(STATUS, json.dumps(dict(ip=result['ip'], ms=result['ms'], port=port)))
+            return result
     raise Problem('Прокси не ответил. Проверьте адрес, протокол и пароль.')
 
-def probe_url(port,url):
+def probe_url(port, url):
     begin = time.monotonic()
-    res = sp.run(['/usr/bin/curl', '-q', '--fail', '--silent', '--max-time', '10',
-                  '--max-filesize', '128', '--noproxy', '', '--proxy', local(port), url],
+    res = sp.run(['/usr/bin/curl', '-q', '--fail', '--silent', '--connect-timeout', '5', '--max-time', '7',
+                  '--max-filesize', '128', '--noproxy', '', '--proxy', local(port),
+                  '-w', '\n%{time_connect} %{time_starttransfer}', url],
                  stdout=sp.PIPE, stderr=sp.DEVNULL)
     if not res.returncode:
         try:
-            return dict(ip=str(ipaddress.ip_address(res.stdout.decode().strip())),
-                        ms=round((time.monotonic()-begin)*1000))
+            lines = res.stdout.decode().strip().splitlines()
+            if not lines:
+                return None
+            ip = str(ipaddress.ip_address(lines[0].strip()))
+            ms = round((time.monotonic() - begin) * 1000)
+            if len(lines) >= 2:
+                parts = lines[-1].split()
+                if len(parts) == 2:
+                    t_conn, t_first = float(parts[0]), float(parts[1])
+                    if t_first > t_conn > 0:
+                        ms = max(1, round((t_first - t_conn) * 1000))
+            return dict(ip=ip, ms=ms)
         except ValueError:
             pass
     return None
@@ -421,6 +536,108 @@ def toggle(key, on):
         text = text.replace('DBusActivatable=true', 'DBusActivatable=false')
     write(path, MARK+text, exclusive=True)
 
+def ensure_firefox_system_proxy():
+    """Keep user's existing Firefox profile(s) on system proxy (type=5) without creating a new profile."""
+    roots = [
+        HOME / '.mozilla/firefox',
+        HOME / '.var/app/org.mozilla.firefox/.mozilla/firefox',
+    ]
+    ff_running = running('firefox')
+    for base in roots:
+        if not base.is_dir():
+            continue
+        for prof in base.iterdir():
+            prefs = prof / 'prefs.js'
+            if not prefs.is_file():
+                continue
+            try:
+                text = prefs.read_text(errors='ignore')
+                if not re.search(r'user_pref\("network\.proxy\.type",\s*[04]\);', text):
+                    continue
+                user_js = prof / 'user.js'
+                existing = user_js.read_text(errors='ignore') if user_js.is_file() else ''
+                if MARK.strip() not in existing:
+                    sep = '\n' if existing and not existing.endswith('\n') else ''
+                    user_js.write_text(existing + sep + MARK + 'user_pref("network.proxy.type", 5);\n')
+                if not ff_running:
+                    updated = re.sub(r'user_pref\("network\.proxy\.type",\s*[04]\);',
+                                     'user_pref("network.proxy.type", 5);', text)
+                    prefs.write_text(updated)
+            except OSError:
+                pass
+
+
+def apply_system_proxy(port):
+    """Sync GNOME/KDE desktop proxy + systemd user env (HTTP/HTTPS/WSS) so Firefox, Codex & apps work natively."""
+    env_file = CONFIG / 'environment.d/90-relay-proxy.conf'
+    env_keys = ('HTTP_PROXY', 'HTTPS_PROXY', 'WSS_PROXY', 'WS_PROXY', 'NO_PROXY',
+                'http_proxy', 'https_proxy', 'wss_proxy', 'ws_proxy', 'no_proxy')
+    try:
+        if port:
+            url = local(port)
+            no_proxy = 'localhost,127.0.0.1,::1,.local'
+            lines = [MARK.rstrip('\n')]
+            for k in env_keys:
+                lines.append(f"{k}={no_proxy if k.lower() == 'no_proxy' else url}")
+            write(env_file, '\n'.join(lines) + '\n')
+            if shutil.which('systemctl'):
+                assigns = [f"{k}={no_proxy if k.lower() == 'no_proxy' else url}" for k in env_keys]
+                sp.run(['systemctl', '--user', 'set-environment', *assigns],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+            ensure_firefox_system_proxy()
+        else:
+            if env_file.is_file() and env_file.read_text(errors='ignore').startswith(MARK):
+                env_file.unlink(missing_ok=True)
+                if shutil.which('systemctl'):
+                    sp.run(['systemctl', '--user', 'unset-environment', *env_keys],
+                           stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+    except (OSError, sp.SubprocessError):
+        pass
+
+    # Standard GNOME/GTK dconf proxy so user's existing Firefox & browsers pick it up automatically.
+    try:
+        if shutil.which('dconf'):
+            marker = ROOT / 'sys-dconf.owned'
+            if port:
+                contents = ("[/]\nmode='manual'\nuse-same-proxy=true\n"
+                            "ignore-hosts=['localhost', '127.0.0.1', '::1']\n"
+                            f"[http]\nhost='127.0.0.1'\nport={port}\n"
+                            f"[https]\nhost='127.0.0.1'\nport={port}\n")
+                r = sp.run(['dconf', 'load', '/system/proxy/'], input=contents.encode(),
+                           stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                if r.returncode == 0:
+                    write(marker, str(port))
+            elif marker.exists():
+                sp.run(['dconf', 'load', '/system/proxy/'], input=b"[/]\nmode='none'\n",
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                marker.unlink(missing_ok=True)
+    except (OSError, sp.SubprocessError):
+        pass
+
+    # KDE Plasma kioslaverc proxy sync (only when kwriteconfig6/5 is available).
+    try:
+        kwrite = shutil.which('kwriteconfig6') or shutil.which('kwriteconfig5')
+        if kwrite and (CONFIG / 'kioslaverc').exists():
+            kmarker = ROOT / 'sys-kde.owned'
+            if port:
+                url = local(port)
+                sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'ProxyType', '1'],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'httpProxy', url],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'httpsProxy', url],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'NoProxyFor', 'localhost,127.0.0.1,::1'],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                write(kmarker, str(port))
+            elif kmarker.exists():
+                sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'ProxyType', '0'],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                kmarker.unlink(missing_ok=True)
+    except (OSError, sp.SubprocessError):
+        pass
+
+
 def browser_environment(port):
     """Firefox uses a process-specific GNOME proxy source, not a second Firefox profile."""
     if not shutil.which('dconf'):
@@ -472,7 +689,7 @@ def command(key, port, args):
         raise Problem('Приложение не найдено.')
     url = local(port)
     env = os.environ.copy()
-    for name in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'):
+    for name in ('HTTP_PROXY','HTTPS_PROXY','WSS_PROXY','WS_PROXY','ALL_PROXY','NO_PROXY'):
         env[name] = env[name.lower()] = 'localhost,127.0.0.1,::1,.local' if name == 'NO_PROXY' else url
     env['NODE_USE_ENV_PROXY'] = '1'
     if key=='telegram':
@@ -483,7 +700,7 @@ def command(key, port, args):
         return [exe, *args], env
     if key not in APPS:
         raise Problem('Неизвестная программа.')
-    flags = ['--proxy-server='+url,'--disable-quic','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']
+    flags = ['--proxy-server='+url] if key=='discord' else ['--proxy-server='+url,'--disable-quic','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']
     return [exe, *flags, *args], env
 
 def running(key):
@@ -534,8 +751,22 @@ def state():
     pref=preferences()
     if pref['profile']:
         pref['profile']={k:pref['profile'][k] for k in ('name','counts','final')}
-    return dict(items=items, paused=bool(settings and settings.get('paused')), running=bool(live()), prefs=pref | dict(auto=autostart().is_file()),
-                backup=(ROOT/'vps.json').is_file(), port=settings['port'] if settings else None, proxy={k:p[k] for k in ('server','server_port','scheme')} if p else None)
+    is_running = bool(live())
+    is_paused = bool(settings and settings.get('paused'))
+    if not is_running:
+        apply_system_proxy(None)
+        if (ROOT/'browser.dconf').exists():
+            try:
+                browser_environment(None)
+            except Exception:
+                pass
+    saved_status = read(STATUS) if (is_running and not is_paused) else None
+    last_ip = saved_status.get('ip', '') if (saved_status and saved_status.get('port') == (settings or {}).get('port')) else ''
+    last_ms = saved_status.get('ms', 0) if last_ip else 0
+    return dict(items=items, paused=is_paused, running=is_running, prefs=pref | dict(auto=autostart().is_file()),
+                backup=(ROOT/'vps.json').is_file(), port=settings['port'] if settings else None,
+                name=proxy_label(p), lastIp=last_ip, lastMs=last_ms,
+                proxy={k:p[k] for k in ('server','server_port','scheme')} if p else None)
 
 def handle(req):
     settings = read(SETTINGS)
@@ -576,7 +807,13 @@ def handle(req):
     elif action == 'save':
         result = save(parse(req['value'], req['scheme']), settings)
     elif action == 'check':
-        result = probe(ensure(settings))
+        try:
+            result = probe(ensure(settings))
+        except Exception:
+            stop()
+            if settings:
+                write(SETTINGS, json.dumps(settings | {'paused': True}))
+            raise
     elif action == 'toggle':
         if req['on']:
             ensure(settings)
@@ -600,10 +837,13 @@ def main():
     try:
         with (ROOT/'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if sys.argv[1:]==['copy-vps']:
+            if sys.argv[1:2]==['copy-vps']:
+                compact = len(sys.argv) > 2 and sys.argv[2] == 'compact'
                 backup=read(ROOT/'vps.json')
-                if not backup:raise Problem('Нет сохранённого сервера.')
-                print(vps_link(backup))
+                current=(read(SETTINGS) or {}).get('proxy')
+                target=current or backup
+                if not target:raise Problem('Нет сохранённого сервера.')
+                print(vps_link(target, compact=compact))
                 return
             if sys.argv[1:]==['boot']:
                 settings=read(SETTINGS)

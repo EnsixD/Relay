@@ -2,9 +2,12 @@ const {app, BrowserWindow, ipcMain, nativeTheme, dialog, screen, shell, clipboar
 const {spawn} = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
+const IS_WIN = process.platform === 'win32'
+const PYTHON_BIN = IS_WIN ? 'python' : '/usr/bin/python3'
+const BACKEND = IS_WIN ? path.join(__dirname, 'windows', 'relay_win.py') : path.join(__dirname, 'relay.py')
 app.setName('Relay')
 app.setPath('userData',path.join(app.getPath('appData'),'relay-ai','ui'))
-app.setDesktopName('relay-ai.desktop')
+if(!IS_WIN) app.setDesktopName('relay-ai.desktop')
 let win
 const quitUI=process.argv.includes('--relay-quit')
 if (!app.requestSingleInstanceLock({quitUI})||quitUI) app.quit()
@@ -17,9 +20,9 @@ else {
     nativeTheme.themeSource='dark'
     win = new BrowserWindow({
       // A dialog opens floating on Hyprland, retaining normal resize and drag controls.
-      type:'dialog',width:492,height:Math.min(774,screen.getPrimaryDisplay().workArea.height-32),
-      minWidth:432,minHeight:520,frame:false,show:false,maximizable:false,fullscreenable:false,
-      title:'Relay',backgroundColor:'#202629',icon:path.join(__dirname,'relay.svg'),
+      ...(IS_WIN ? {} : {type:'dialog'}),width:452,height:Math.min(784,screen.getPrimaryDisplay().workArea.height-32),
+      minWidth:416,minHeight:540,frame:false,show:false,maximizable:false,fullscreenable:false,
+      title:'Relay',backgroundColor:'#0d0f13',icon:path.join(__dirname,'relay.svg'),
       webPreferences:{preload:path.join(__dirname,'preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false}
     })
     win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
@@ -49,7 +52,7 @@ else {
       pending=setTimeout(()=>{if(!win.isDestroyed())win.webContents.send('refresh')},350)
     }
     const watchers=[]
-    for(const dir of ['/usr/bin','/usr/local/bin',path.join(app.getPath('home'),'.local/bin'),'/opt']){
+    if(!IS_WIN) for(const dir of ['/usr/bin','/usr/local/bin',path.join(app.getPath('home'),'.local/bin'),'/opt']){
       if(!fs.existsSync(dir))continue
       try{
         const watcher=fs.watch(dir,(_,file)=>{if(downloads.has(file)||file==='Telegram'||/claude/i.test(file||''))refresh()})
@@ -79,20 +82,24 @@ else {
       if(mode==='profile')return fs.statSync(file).isFile()&&fs.statSync(file).size<=1000000?fs.readFileSync(file,'utf8'):''
       return file
     })
-    ipcMain.handle('copy-vps',()=>new Promise(resolve=>{
-      const child=spawn('/usr/bin/python3',[path.join(__dirname,'relay.py'),'copy-vps'],{timeout:5000})
+    ipcMain.handle('copy-vps',(_,compact)=>new Promise(resolve=>{
+      if(IS_WIN)return resolve(false)
+      const args=[BACKEND,'copy-vps']
+      if(compact)args.push('compact')
+      const child=spawn(PYTHON_BIN,args,{timeout:5000})
       let link=''
       child.stdout.setEncoding('utf8').on('data',part=>link+=part)
       child.on('error',()=>resolve(false))
       child.on('close',code=>{
-        if(code!==0||!link.startsWith('https://'))return resolve(false)
-        clipboard.writeText(link.trim())
+        const trimmed=link.trim()
+        if(code!==0||!(trimmed.startsWith('https://')||trimmed.startsWith('http://')||trimmed.startsWith('socks5://')||trimmed.startsWith('relay://v1/')))return resolve(false)
+        clipboard.writeText(trimmed)
         resolve(true)
       })
     }))
     ipcMain.handle('relay',(_,request)=>new Promise(resolve=>{
       const fail=()=>resolve({error:'Не удалось запустить Relay. Проверьте Python и relay-net.'})
-      const child=spawn('/usr/bin/python3',[path.join(__dirname,'relay.py'),'rpc'],{timeout:180000})
+      const child=spawn(PYTHON_BIN,IS_WIN?[BACKEND]:[BACKEND,'rpc'],{timeout:180000,windowsHide:true})
       child.stdin.on('error',fail)
       child.on('error',fail)
       let data=''
