@@ -1,4 +1,7 @@
 const english={
+  "ИИ и соцсети через прокси, остальные сайты напрямую":"Use the proxy for AI and social sites. Connect directly elsewhere.",
+  "Прокси по умолчанию для сайтов в Relay":"Use the proxy by default in Relay’s browser.",
+  "Маршруты и блокировки из профиля":"Use routes and block lists from a profile.",
   "Настройки": "Settings",
   "Как пользоваться": "Help",
   "Свернуть": "Minimize",

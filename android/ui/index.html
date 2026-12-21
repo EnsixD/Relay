@@ -128,11 +128,7 @@
  <label class="tick"><input id="autoStart" type="checkbox"><span>Прокси для Telegram<small>Оставлять Relay в фоне после запуска Telegram</small></span></label>
  <label class="tick"><input id="bypass" type="checkbox"><span>Российские сайты напрямую<small>Зоны .ru, .рф, .su и популярные сервисы</small></span></label>
  <label class="block" for="mode">Маршрутизация</label>
- <select id="mode">
-   <option data-icon="route" value="selected">Только выбранные сервисы</option>
-   <option data-icon="globe" value="all">Все сайты, кроме исключений</option>
-   <option data-icon="layers" value="profile">Правила HAPP</option>
- </select>
+ <button id="mode" value="all" aria-haspopup="dialog" aria-expanded="false" aria-controls="routePicker" aria-describedby="modeHint"></button>
  <p id="modeHint"></p>
  <div id="importBox" hidden>
    <label class="tick"><input id="priority" type="checkbox"><span>ИИ и соцсети через прокси<small>В приоритете перед правилами HAPP</small></span></label>
@@ -151,6 +147,21 @@
  <div class="bottom"><button class="primary" id="apply">Применить</button></div>
 </dialog>
 
+<dialog id="routePicker" aria-labelledby="pickerTitle">
+  <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>
+  <h2 id="pickerTitle">Маршрутизация</h2>
+  <div class="routes">
+    <button data-mode="selected" data-icon="route">
+      <span><b>Только выбранные сервисы</b><small>ИИ и соцсети через прокси, остальные сайты напрямую</small></span>
+    </button>
+    <button data-mode="all" data-icon="globe">
+      <span><b>Все сайты, кроме исключений</b><small>Прокси по умолчанию для сайтов в Relay</small></span>
+    </button>
+    <button data-mode="profile" data-icon="layers">
+      <span><b>Правила HAPP</b><small>Маршруты и блокировки из профиля</small></span>
+    </button>
+  </div>
+</dialog>
 <div id="feedback" role="status" hidden><span></span><progress hidden></progress></div>
 <div id="toast" role="status" hidden></div>
 </body>

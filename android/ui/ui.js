@@ -334,7 +334,32 @@ function openSettings(){
  settings.scrollTop=0
 }
 $('#prefs').onclick=$('#route').onclick=openSettings
+const picker=$('#routePicker')
+const choices=[...picker.querySelectorAll('[data-mode]')]
+for(const choice of choices){
+ choice.append(icon('check'))
+ choice.onclick=()=>{
+   mode.value=choice.dataset.mode
+   mode.onchange()
+   picker.close()
+ }
+}
+mode.onclick=()=>{
+ mode.setAttribute('aria-expanded','true')
+ picker.showModal()
+}
+picker.onclose=()=>mode.setAttribute('aria-expanded','false')
+picker.onclick=e=>{
+ if(e.target!==picker)return
+ const bounds=picker.getBoundingClientRect()
+ if(e.clientY<bounds.top||e.clientX<bounds.left||e.clientX>bounds.right||e.clientY>bounds.bottom)picker.close()
+}
 mode.onchange=()=>{
+ for(const option of choices){
+   const selected=option.dataset.mode===mode.value
+   option.setAttribute('aria-pressed',selected)
+   if(selected)mode.replaceChildren(icon(option.dataset.icon),option.querySelector('b').textContent)
+ }
  $('#importBox').hidden=mode.value!=='profile'
  $('#modeHint').textContent={profile:t('Импорт списков Direct, Proxy и Block из HAPP.'),selected:t('ИИ, Telegram, Discord, YouTube, Instagram и другие сервисы через прокси. Остальные домены напрямую.'),all:t('Прокси для всех адресов в запущенных через Relay приложениях, с учётом исключений.')}[mode.value]
 }

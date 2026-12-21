@@ -44,7 +44,6 @@ dialog textarea{padding:10px}
 #settings .tick input{width:42px;height:26px}
 #settings .tick input::before{width:20px;height:20px}
 #settings #apply{height:45px}
-select{appearance:none;display:block;padding-right:32px;background-image:linear-gradient(45deg,transparent 50%,#bac9c6 50%),linear-gradient(135deg,#bac9c6 50%,transparent 50%);background-position:calc(100% - 19px) 50%,calc(100% - 13px) 50%;background-size:6px 6px;background-repeat:no-repeat}
 form p{font-size:13px}
 #feedback{bottom:-14px}
 #save{font-size:13px;white-space:normal;padding:0 10px}
@@ -75,10 +74,8 @@ form p{font-size:13px}
 #items>div{overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:auto;contain:layout paint}
 #items .row{animation:none}
 nav:before{transition:transform .19s var(--ease)}
-dialog[open]{animation:show-sheet .16s var(--ease) both;box-shadow:0 6px 18px #0003}
 dialog::backdrop{backdrop-filter:none}
 button{transition:transform .13s var(--ease),color .14s,background-color .14s}
-@keyframes show-sheet{from{transform:translateY(6px);opacity:.5}}
 @media(max-height:560px){
  #items{display:block;overflow:hidden}
  #items>div{overflow:visible}
@@ -88,3 +85,29 @@ button{transition:transform .13s var(--ease),color .14s,background-color .14s}
 header img{height:27px}
 .landing header img{visibility:hidden}
 .landing .relay-art *{animation-play-state:paused!important}
+#mode{margin:8px 0;width:100%;min-height:50px;height:auto;padding:12px 14px;gap:12px;text-align:left;white-space:normal;line-height:1.35;background:#ffffff06;border:1px solid var(--line);border-radius:14px}
+#mode svg{color:var(--accent)}
+#mode::after{content:"";width:7px;height:7px;border:solid var(--muted);border-width:0 1.8px 1.8px 0;transform:rotate(45deg);margin:-4px 3px 0 auto;flex:none;transition:transform .2s}
+#mode[aria-expanded=true]::after{transform:translateY(4px) rotate(225deg)}
+#routePicker{width:min(100%,520px);max-width:100%;max-height:92vh;margin:auto auto 0;padding:24px 16px 20px;border-radius:26px 26px 0 0;border:1px solid var(--line);background:#22292b;color:var(--fg);box-shadow:none}
+#routePicker::before{content:"";position:absolute;top:9px;left:calc(50% - 18px);width:36px;height:4px;background:var(--muted);opacity:.4;border-radius:3px}
+#routePicker h2{margin:5px 0 17px 5px}
+#routePicker .dismiss{top:18px}
+#routePicker[open]{animation:rise .26s cubic-bezier(.16,.83,.3,1)}
+#routePicker::backdrop{background:#0710109e}
+.routes{display:grid;gap:6px}
+.routes button{height:auto;min-height:78px;text-align:left;justify-content:flex-start;white-space:normal;gap:12px;padding:13px 10px;border-radius:17px;font-weight:500;line-height:1.28}
+.routes button>svg:first-child{width:37px;height:37px;padding:9px;border-radius:12px;background:#ffffff0b}
+.routes b{display:block;font-size:14px;font-weight:600;letter-spacing:-.15px}
+.routes small{font-size:12px;margin-top:4px;line-height:1.35}
+.routes button>svg:last-child{margin-left:auto;opacity:0}
+.routes button[aria-pressed=true]{color:var(--accent);background:#b4ff9b0e;border-color:#bcff962c}
+.routes button[aria-pressed=true]>svg:last-child{opacity:1}
+.routes button[aria-pressed=true]>svg:first-child{background:var(--accent);color:#163d28}
+[data-theme=light] #routePicker{background:#f9fcfa}
+[data-theme=light] #mode{color:#20382c;background:#fff}
+[data-theme=light] .routes button>svg:first-child{background:#e6eeea}
+[data-theme=light] .routes button[aria-pressed=true]{background:#e5f4e8;border-color:#b1d6b7}
+[data-theme=light] .routes button[aria-pressed=true]>svg:first-child{background:#277748;color:#fff}
+@keyframes rise{from{transform:translate3d(0,40%,0);opacity:0}}
+@media(prefers-reduced-motion:reduce){#routePicker[open]{animation:none}}
