@@ -22,3 +22,8 @@ android/local.properties
 .gradle/
 *.env
 /dist/
+/relay-net.exe
+windows/publish/
+windows/winws/
+windows/native/bin/
+windows/native/obj/

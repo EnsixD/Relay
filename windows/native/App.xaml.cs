@@ -1,0 +1,49 @@
+using System.Threading;
+using System.Windows;
+
+namespace Relay;
+
+public partial class App : System.Windows.Application
+{
+    private static Mutex? _singleInstance;
+    private bool _isMainInstance;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        if (e.Args.Length >= 3 && e.Args[0].Equals("--winws-host", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(e.Args[1], out int parentPid))
+        {
+            ProxyEngine.RunWinwsHost(parentPid, e.Args[2]);
+            Environment.Exit(0);
+            return;
+        }
+
+        bool createdNew;
+        _singleInstance = new Mutex(true, @"Local\RelayDesktopSingleInstance", out createdNew);
+        if (!createdNew)
+        {
+            Shutdown();
+            return;
+        }
+        _isMainInstance = true;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { ProxyEngine.Instance.ReleaseOnExit(); } catch { } };
+        SessionEnding += (_, _) => { try { ProxyEngine.Instance.ReleaseOnExit(); } catch { } };
+        DispatcherUnhandledException += (_, _) => { try { ProxyEngine.Instance.ReleaseOnExit(); } catch { } };
+        base.OnStartup(e);
+        bool startInTray = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+        var window = new MainWindow(startInTray);
+        MainWindow = window;
+        if (!startInTray) window.Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (_isMainInstance)
+        {
+            try { ProxyEngine.Instance.ReleaseOnExit(); } catch { }
+            _singleInstance?.ReleaseMutex();
+            _singleInstance?.Dispose();
+        }
+        base.OnExit(e);
+    }
+}

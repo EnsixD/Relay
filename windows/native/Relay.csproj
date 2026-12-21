@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Relay</AssemblyName>
+    <RootNamespace>Relay</RootNamespace>
+    <Version>1.1.0</Version>
+    <Product>Relay</Product>
+    <Company>Relay</Company>
+    <ApplicationIcon>relay.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="relay.ico" />
+    <Resource Include="assets\*.png" />
+  </ItemGroup>
+</Project>
