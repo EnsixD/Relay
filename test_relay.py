@@ -51,6 +51,7 @@ class Test(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/'.config'),
                                      XDG_DATA_HOME=str(home/'.local/share')))
         self.addCleanup(r.stop)
+        self.enterContext(patch.object(r,'browser_environment',lambda port:dict(DCONF_PROFILE=str(r.ROOT/'browser.dconf'))))
 
     def test_parse(self):
         for v in ['host:3128:u:p','u:p@host:3128','http://u:p@host:3128/']:
@@ -66,7 +67,10 @@ class Test(unittest.TestCase):
         proxy=r.parse('https://user:p%40ss@proxy.example.org:18443')
         proxy['cert']=ssl.DER_cert_to_PEM_cert(der)
         link=r.vps_link(proxy)
-        self.assertEqual(r.parse(link),proxy)
+        with patch.object(ssl,'get_server_certificate',return_value=proxy['cert']):
+            self.assertEqual(r.parse(link),proxy)
+            with self.assertRaises(r.Problem):r.parse(link.split('#')[0]+'#pin='+'A'*43)
+        self.assertLess(len(link),150)
         for bad in [link.replace('https://','http://'),link.split('#')[0]+'#relay-cert=abcd']:
             with self.assertRaises(r.Problem):r.parse(bad)
 
@@ -90,6 +94,42 @@ class Test(unittest.TestCase):
         r.handle({'action':'forget'})
         self.assertFalse(r.live() or r.SETTINGS.exists())
 
+    def test_disconnect(self):
+        server=self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL,0),Endpoint))
+        server.socks=False
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.shutdown)
+        r.write(r.ROOT/'routes.json',json.dumps(dict(force='relay.invalid')))
+        proxy=r.parse(f'http://u:p@127.0.0.1:{server.server_address[1]}')
+        r.save(proxy,None)
+        for action in ['stop','disconnect']:
+            before=r.read(r.SETTINGS)
+            state=r.handle(dict(action=action))
+            self.assertTrue(state['paused'])
+            self.assertFalse(state['running'])
+            self.assertEqual(r.read(r.SETTINGS)['proxy'],before['proxy'])
+            with self.assertRaises(r.Problem):r.handle(dict(action='check'))
+            sp.run(['/usr/bin/python3',r.HERE/'relay.py','boot'],check=True)
+            self.assertFalse(r.live())
+            after=r.handle(dict(action='connect'))
+            self.assertFalse(after['paused'])
+            self.assertTrue(after['running'])
+            self.assertEqual(after['port'],before['port'])
+            self.assertEqual(after['ip'],'192.0.2.1')
+
+    def test_launch_routing(self):
+        cmd,_=r.command('openai',34321,[])
+        self.assertIn('-new-tab',cmd)
+        self.assertNotIn('-new-instance',cmd)
+        self.assertNotIn('-profile',cmd)
+        self.assertEqual(cmd[-1],'https://chatgpt.com/')
+        self.assertFalse((r.DATA/'relay-ai/firefox').exists())
+        for key in ['chatgpt','antigravity','discord']:
+            if r.binary(key):
+                cmd,env=r.command(key,34321,[])
+                self.assertIn('--proxy-server=http://127.0.0.1:34321',cmd)
+                self.assertEqual(env['https_proxy'],r.local(34321))
+
     def test_hooks(self):
         for k in ['codex','claude','chatgpt','antigravity','antigravity-ide','telegram','discord','firefox']:
             if not r.binary(k): continue
@@ -101,7 +141,10 @@ class Test(unittest.TestCase):
                 sp.run(['fish','-n',path],check=True)
             cmd, env = r.command(k,34567,['file name'])
             self.assertEqual(cmd[-1],'file name')
-            self.assertEqual(env['HTTPS_PROXY'],r.local(34567))
+            if k=='firefox':
+                self.assertEqual(env['DCONF_PROFILE'],str(r.ROOT/'browser.dconf'))
+            else:
+                self.assertEqual(env['HTTPS_PROXY'],r.local(34567))
             r.toggle(k,False)
             self.assertFalse(path.exists())
             path.write_text('custom')
@@ -110,7 +153,7 @@ class Test(unittest.TestCase):
             r.toggle(k,False)
             self.assertEqual(path.read_text(),'custom')
         cmd,_ = r.command('gemini',34567,[])
-        self.assertIn('34567',(Path(cmd[2])/'user.js').read_text())
+        self.assertNotIn('-profile',cmd)
         self.assertEqual(cmd[-1],'https://gemini.google.com/')
 
 if __name__ == '__main__':

@@ -6,9 +6,13 @@ app.setName('Relay')
 app.setPath('userData',path.join(app.getPath('appData'),'relay-ai','ui'))
 app.setDesktopName('relay-ai.desktop')
 let win
-if (!app.requestSingleInstanceLock()) app.quit()
+const quitUI=process.argv.includes('--relay-quit')
+if (!app.requestSingleInstanceLock({quitUI})||quitUI) app.quit()
 else {
-  app.on('second-instance',()=>{win?.restore();win?.show();win?.focus()})
+  app.on('second-instance',(_event,_argv,_cwd,extra)=>{
+    if(extra?.quitUI){app.quit();return}
+    win?.restore();win?.show();win?.focus()
+  })
   app.whenReady().then(()=>{
     nativeTheme.themeSource='dark'
     win = new BrowserWindow({
@@ -52,6 +56,12 @@ else {
         watcher.on('error',()=>watcher.close())
         watchers.push(watcher)
       }catch{}
+    }
+    const config=path.dirname(app.getPath('userData'))
+    if(fs.existsSync(config)){
+      const watcher=fs.watch(config,(_,file)=>{if(['process.json','proxy.json'].includes(file))refresh()})
+      watcher.on('error',()=>watcher.close())
+      watchers.push(watcher)
     }
     win.on('focus',refresh)
     win.once('closed',()=>{clearTimeout(pending);watchers.forEach(w=>w.close())})

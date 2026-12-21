@@ -2,6 +2,8 @@
 """Per-application proxy launcher for Linux. All secrets stay in the backend."""
 import fcntl
 import base64
+import hashlib
+import hmac
 import ssl
 import vps
 import routing
@@ -56,6 +58,15 @@ DIRECT = ['ru', 'su', 'xn--p1ai', 'xn--p1acf', 'xn--80adxhks', 'moscow', 'spb.ru
           'avito.st', 'wildberries.com', 'wbbasket.net', 'ozonusercontent.com',
           'tbank.com', 'sberbank.com', 'mailru.com', 'rutube.video', 'ya.cc', 'dzeninfra.ru']
 SERVICES = ['chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com', 'openaiapi-site.azureedge.net', 'anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com', 'openrouter.ai', 'ollama.com', 'huggingface.co', 'hf.co', 'antigravity.google', 'googleapis.com', 'google.com', 'gstatic.com', 'googleusercontent.com', 'googlevideo.com', 'youtube.com', 'youtu.be', 'youtube-nocookie.com', 'ytimg.com', 'ggpht.com', 'googleadservices.com', 'doubleclick.net', 'telegram.org', 't.me', 'telegram.me', 'telegra.ph', 'telegram-cdn.org', 'discord.com', 'discordapp.com', 'discord.gg', 'discord.media', 'discordapp.net', 'discordcdn.com', 'discordstatus.com', 'instagram.com', 'cdninstagram.com', 'instagr.am', 'fbcdn.net', 'facebook.com', 'fbsbx.com', 'threads.net', 'whatsapp.com', 'whatsapp.net', 'grok.com', 'x.ai', 'x.com', 'twitter.com', 'twimg.com', 't.co', 'reddit.com', 'redd.it', 'redditmedia.com', 'redditstatic.com', 'perplexity.ai', 'deepseek.com', 'gemini.com', 'github.com', 'githubusercontent.com', 'githubassets.com']
+SERVICES.extend(['auth0.com','auth0usercontent.com','challenges.cloudflare.com','hcaptcha.com',
+                 'recaptcha.net','arkoselabs.com','funcaptcha.com','intercom.io','intercomcdn.com',
+                 'googleapis.cn','googleusercontent.com','gvt1.com','gvt2.com','googlevideo.com',
+                 'youtubei.googleapis.com','yt.be','googleweblight.com','accounts.google.com',
+                 'discordapp.net','discord.co','discord.gift','discord.new','discordassets.com',
+                 'cdninstagram.com','cdninstagram.net','instagram.net','threads.com','meta.com',
+                 'tiktokcdn.com','x.ai','twitter.com','x.com','redditstatic.com','reddituploads.com',
+                 'pplx.ai','perplexityusercontent.com','msftconnecttest.com','detectportal.firefox.com'])
+SERVICES = list(dict.fromkeys(SERVICES))
 DEFAULTS = dict(bypass=True,direct='',force='',profile=None,selective=True,priority=True)
 def preferences():
     return DEFAULTS | (read(ROOT/'routes.json') or {})
@@ -92,7 +103,7 @@ def configure(req,settings):
     new['profile']=profile
     if new!=old:
         write(ROOT/'routes.json',json.dumps(new))
-        if settings:
+        if settings and not settings.get('paused'):
             stop()
             try:
                 ensure(settings)
@@ -108,9 +119,9 @@ def configure(req,settings):
 
 def vps_link(proxy):
     der=ssl.PEM_cert_to_DER_cert(proxy['cert'])
-    cert=base64.urlsafe_b64encode(der).decode('ascii').rstrip('=')
+    cert=base64.urlsafe_b64encode(hashlib.sha256(der).digest()).decode('ascii').rstrip('=')
     auth=quote(proxy['username'],safe='')+':'+quote(proxy['password'],safe='')
-    return f"https://{auth}@{proxy['server']}:{proxy['server_port']}#relay-cert={cert}"
+    return f"https://{auth}@{proxy['server']}:{proxy['server_port']}#pin={cert}"
 
 def parse(value, default='http'):
     value = value.strip()
@@ -124,6 +135,12 @@ def parse(value, default='http'):
         raise Problem('Поддерживаются HTTP, HTTPS и SOCKS5.')
     try:
         cert=None
+        pin=None
+        if '#pin=' in body:
+            body,encoded=body.rsplit('#pin=',1)
+            if scheme!='https' or not re.fullmatch(r'[A-Za-z0-9_-]{43}',encoded):
+                raise ValueError
+            pin=base64.urlsafe_b64decode(encoded+'=')
         if '#relay-cert=' in body:
             body,encoded=body.rsplit('#relay-cert=',1)
             if scheme!='https' or not re.fullmatch(r'[A-Za-z0-9_-]+',encoded):
@@ -153,6 +170,14 @@ def parse(value, default='http'):
         if scheme == 'socks5' and max(len(user.encode()), len(password.encode())) > 255:
             raise ValueError
         result=dict(scheme=scheme, server=host, server_port=url.port, username=user, password=password)
+        if pin:
+            # Fetch only the public leaf certificate before sending any credentials.
+            try:
+                cert=ssl.get_server_certificate((host,url.port),timeout=7)
+            except OSError:
+                raise Problem('Не удалось получить сертификат прокси.') from None
+            if not hmac.compare_digest(hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).digest(),pin):
+                raise Problem('Отпечаток сертификата прокси не совпал.')
         if cert:
             result['cert']=cert
         return result
@@ -201,7 +226,7 @@ def config(proxy,port):
         rules.extend(cached['rules'])
     rules.append(dict(suffix=bypass,action='direct'))
     selective=pref['selective'] and not profile
-    # PAC handles the browser's early DIRECT decision. Geo groups run in the proxy.
+    # Keep the optional PAC endpoint for older clients. Current clients route locally.
     pac="""function FindProxyForURL(url,host) {
       host=host.toLowerCase();
       function has(a) {
@@ -212,7 +237,7 @@ def config(proxy,port):
       if(has(FORCED))return via;
       if(has(BYPASS))return "DIRECT";
       return has(SITES)?via:"DIRECT";
-    }""".replace('PORT',str(port)).replace('FORCED',json.dumps(force+['api.ipify.org'])).replace('BYPASS',json.dumps(direct+bypass)).replace('SITES',json.dumps(SERVICES))
+    }""".replace('PORT',str(port)).replace('FORCED',json.dumps(force+['api.ipify.org','checkip.amazonaws.com'])).replace('BYPASS',json.dumps(direct+bypass)).replace('SITES',json.dumps(SERVICES))
     if selective:
         rules.append(dict(suffix=SERVICES,action='proxy'))
         rules.append(dict(ip=['0.0.0.0/0','::/0'],action='proxy'))
@@ -287,6 +312,8 @@ def start(proxy, port):
 def ensure(settings):
     if not settings:
         raise Problem('Сначала добавьте прокси.')
+    if settings.get('paused'):
+        raise Problem('Прокси отключён. Нажмите «Подключиться» в Relay.')
     port = settings['port']
     current = live()
     if not current or current['port'] != port:
@@ -298,12 +325,24 @@ def ensure(settings):
             for proc in children:
                 proc.terminate()
             raise
+        if (ROOT/'browser.dconf').exists():
+            try:
+                browser_environment(port)
+            except Exception:
+                stop()
+                raise
     return port
 
 def probe(port):
+    for url in ([PROBE,'https://checkip.amazonaws.com/'] if PROBE=='https://api.ipify.org' else [PROBE]):
+        result=probe_url(port,url)
+        if result:return result
+    raise Problem('Прокси не ответил. Проверьте адрес, протокол и пароль.')
+
+def probe_url(port,url):
     begin = time.monotonic()
     res = sp.run(['/usr/bin/curl', '-q', '--fail', '--silent', '--max-time', '10',
-                  '--max-filesize', '128', '--noproxy', '', '--proxy', local(port), PROBE],
+                  '--max-filesize', '128', '--noproxy', '', '--proxy', local(port), url],
                  stdout=sp.PIPE, stderr=sp.DEVNULL)
     if not res.returncode:
         try:
@@ -311,7 +350,7 @@ def probe(port):
                         ms=round((time.monotonic()-begin)*1000))
         except ValueError:
             pass
-    raise Problem('Нет ответа от ipify. Проверьте тип прокси, адрес, логин и пароль.')
+    return None
 
 def save(proxy, old):
     port = free_port()
@@ -329,8 +368,10 @@ def save(proxy, old):
         write(SETTINGS, json.dumps(new))
     except Exception:
         stop()
-        if old:
+        if old and not old.get('paused'):
             ensure(old)
+        elif (ROOT/'browser.dconf').exists():
+            browser_environment(None)
         raise
     return result
 
@@ -380,7 +421,52 @@ def toggle(key, on):
         text = text.replace('DBusActivatable=true', 'DBusActivatable=false')
     write(path, MARK+text, exclusive=True)
 
+def browser_environment(port):
+    """Firefox uses a process-specific GNOME proxy source, not a second Firefox profile."""
+    if not shutil.which('dconf'):
+        raise Problem('Установите dconf для управления прокси браузера.')
+    private=ROOT/'browser.dconf'
+    if not private.exists():
+        write(private,'user-db:relay_ai_browser\n')
+    if private.is_symlink() or private.read_text()!='user-db:relay_ai_browser\n':
+        raise Problem('Не удалось применить сетевые настройки Firefox. Проверьте dconf.')
+    env=dict(os.environ,DCONF_PROFILE=str(private),GSETTINGS_BACKEND='dconf')
+    for key in ('http_proxy','https_proxy','all_proxy','no_proxy'):
+        env.pop(key,None)
+        env.pop(key.upper(),None)
+    contents="[/]\nmode='none'\n"
+    if port:
+        contents=("[/]\nmode='manual'\nuse-same-proxy=true\n"
+                  "ignore-hosts=['localhost', '127.0.0.1', '::1']\n"
+                  f"[http]\nhost='127.0.0.1'\nport={port}\n"
+                  f"[https]\nhost='127.0.0.1'\nport={port}\n")
+    result=sp.run(['dconf','load','/system/proxy/'],env=env,input=contents.encode(),
+                  stderr=sp.PIPE,stdout=sp.DEVNULL,timeout=5)
+    if result.returncode:
+        raise Problem('Не удалось применить сетевые настройки Firefox. Проверьте dconf.')
+    return env
+
+def browser_command(key,port,args):
+    exe=binary('firefox')
+    if not exe:raise Problem('Приложение не установлено.')
+    target=args if key=='firefox' else ['-new-tab','https://'+WEB[key][1]+'/']
+    if not target and running('firefox'):target=['-new-tab','about:newtab']
+    return [exe,*target],browser_environment(port)
+
+def session_browser():
+    for path in Path('/proc').glob('[0-9]*/exe'):
+        try:
+            if path.readlink().name not in ('firefox','firefox-bin'):continue
+            if b'-contentproc' in (path.parent/'cmdline').read_bytes():continue
+            if path.parent.stat().st_uid!=os.getuid():continue
+            if b'DCONF_PROFILE='+os.fsencode(ROOT/'browser.dconf') in (path.parent/'environ').read_bytes().split(b'\0'):
+                return 'managed'
+        except OSError:pass
+    return 'external' if running('firefox') else 'closed'
+
 def command(key, port, args):
+    if key in WEB or key=='firefox':
+        return browser_command(key,port,args)
     exe = binary(key)
     if not exe:
         raise Problem('Приложение не найдено.')
@@ -393,32 +479,15 @@ def command(key, port, args):
         if args and args!=['--']:
             return [exe,*args],env
         return [exe,'--',f'tg://socks?server={LOCAL}&port={port}'],env
-    if key in WEB or key=='firefox':
-        folder = DATA / 'relay-ai/firefox' / key
-        prefs = {'network.proxy.type': 1, 'network.proxy.http': LOCAL, 'network.proxy.http_port': port,
-                 'network.proxy.ssl': LOCAL, 'network.proxy.ssl_port': port,
-                 'network.proxy.failover_direct': False, 'network.proxy.no_proxies_on': 'localhost, 127.0.0.1, ::1',
-                 'network.trr.mode': 5, 'network.dns.disablePrefetch': True, 'network.prefetch-next': False,
-                 'media.peerconnection.ice.proxy_only': True, 'browser.shell.checkDefaultBrowser': False,
-                 'browser.aboutwelcome.enabled': False, 'browser.startup.page': 0}
-        pref=preferences()
-        if pref['selective'] and not pref['profile']:
-            prefs.update({'network.proxy.type':2,'network.proxy.autoconfig_url':url+'/proxy.pac'})
-        write(folder/'user.js', ''.join(f'user_pref("{k}", {json.dumps(v)});\n' for k,v in prefs.items()))
-        target=args or ['about:blank'] if key=='firefox' else ['-new-window','https://'+WEB[key][1]+'/']
-        return [exe, '-profile', str(folder), *target], env
     if key in CLI:
         return [exe, *args], env
     if key not in APPS:
         raise Problem('Неизвестная программа.')
     flags = ['--proxy-server='+url,'--disable-quic','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']
-    pref=preferences()
-    if pref['selective'] and not pref['profile']:
-        flags[0]='--proxy-pac-url='+url+'/proxy.pac'
     return [exe, *flags, *args], env
 
 def running(key):
-    if key not in APPS or key in ('telegram','firefox'):
+    if key not in APPS or key=='telegram':
         return False
     names = {APPS[key][1].lower(), APPS[key][0].lower()}
     for path in Path('/proc').glob('[0-9]*/exe'):
@@ -432,8 +501,9 @@ def running(key):
 def launch(key, settings):
     if key not in APPS | CLI | WEB:
         raise Problem('Неизвестная программа.')
-    if running(key):
+    if key!='firefox' and running(key):
         raise Problem('Приложение уже запущено. Полностью закройте его, включая трей, и откройте снова.')
+    external=(key in WEB or key=='firefox') and session_browser()=='external'
     port = ensure(settings)
     cmd, env = command(key, port, [])
     if key in CLI:
@@ -446,6 +516,7 @@ def launch(key, settings):
     time.sleep(.35)
     if child.poll() not in (None, 0):
         raise Problem('Программа завершилась с ошибкой. Проверьте её установку.')
+    return bool(external)
 
 def state():
     settings = read(SETTINGS)
@@ -463,7 +534,7 @@ def state():
     pref=preferences()
     if pref['profile']:
         pref['profile']={k:pref['profile'][k] for k in ('name','counts','final')}
-    return dict(items=items, prefs=pref | dict(auto=autostart().is_file()),
+    return dict(items=items, paused=bool(settings and settings.get('paused')), running=bool(live()), prefs=pref | dict(auto=autostart().is_file()),
                 backup=(ROOT/'vps.json').is_file(), port=settings['port'] if settings else None, proxy={k:p[k] for k in ('server','server_port','scheme')} if p else None)
 
 def handle(req):
@@ -471,9 +542,25 @@ def handle(req):
     action = req['action']
     key = req.get('key')
     result = {}
-    if action=='stop':
+    if action in ('stop','disconnect'):
+        if settings:
+            write(SETTINGS,json.dumps(settings | {'paused':True}))
         stop()
+        if (ROOT/'browser.dconf').exists():browser_environment(None)
         return state()
+    if action=='connect':
+        if not settings:
+            raise Problem('Сначала добавьте прокси.')
+        active=settings | {'paused':False}
+        try:
+            result=probe(ensure(active))
+            write(SETTINGS,json.dumps(active))
+        except Exception:
+            if settings.get('paused'):
+                stop()
+                if (ROOT/'browser.dconf').exists():browser_environment(None)
+            raise
+        return state() | result
     if action=='scan':
         return vps.scan(vps.server(req))
     if action=='retry':
@@ -495,11 +582,12 @@ def handle(req):
             ensure(settings)
         toggle(key, req['on'])
     elif action == 'open':
-        launch(key, settings)
+        result['externalBrowser']=launch(key, settings)
     elif action == 'forget':
         for k in APPS | CLI:
             toggle(k, False)
         stop()
+        if (ROOT/'browser.dconf').exists():browser_environment(None)
         SETTINGS.unlink(missing_ok=True)
         (ROOT/'vps.json').unlink(missing_ok=True)
     elif action != 'state':
@@ -519,7 +607,7 @@ def main():
                 return
             if sys.argv[1:]==['boot']:
                 settings=read(SETTINGS)
-                if settings:
+                if settings and not settings.get('paused'):
                     for delay in (0,3,7,15):
                         try:
                             time.sleep(delay)
@@ -535,7 +623,17 @@ def main():
             if sys.argv[1:2] != ['run'] or len(sys.argv)<3 or sys.argv[2] not in APPS | CLI | WEB:
                 raise Problem('Использование: relay.py run <программа>')
             key = sys.argv[2]
-            cmd, env = command(key, ensure(read(SETTINGS)), sys.argv[3:])
+            settings=read(SETTINGS)
+            if settings and settings.get('paused') and key in APPS | CLI:
+                # A normal launcher must not wake Relay after a manual disconnect.
+                exe=binary(key)
+                if not exe:raise Problem('Приложение не найдено.')
+                if key=='firefox':
+                    cmd,env=browser_command(key,None,sys.argv[3:])
+                else:
+                    cmd,env=[exe,*sys.argv[3:]],os.environ.copy()
+            else:
+                cmd,env=command(key,ensure(settings),sys.argv[3:])
         os.execvpe(cmd[0], cmd, env)
     except (Problem, OSError, KeyError, ValueError, TypeError, sp.SubprocessError) as exc:
         msg = str(exc) if isinstance(exc, Problem) else 'Ошибка запуска или доступа к файлу. Проверьте зависимости и права.'

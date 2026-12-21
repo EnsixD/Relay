@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import fcntl,sys,subprocess as sp
+import fcntl,json,sys,subprocess as sp
 from pathlib import Path
 import os
 
@@ -20,9 +20,19 @@ from gi.repository import Gio,Gtk,AyatanaAppIndicator3 as Indicator
 def launch(*args):
     sp.Popen(args,start_new_session=True,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
 
-def quit_app(*_):
-    sp.run(['/usr/bin/python3',here/'relay.py','rpc'],input=b'{"action":"stop"}',stdout=sp.DEVNULL)
-    Gtk.main_quit()
+def control(action,quit_ui=False):
+    request=json.dumps({'action':action}).encode()
+    result=sp.run(['/usr/bin/python3',here/'relay.py','rpc'],input=request,stdout=sp.PIPE)
+    try:
+        answer=json.loads(result.stdout.splitlines()[-1])
+        if 'error' in answer:raise ValueError()
+    except (ValueError,IndexError):
+        launch('notify-send','Relay','Open Relay to check the connection.')
+        return
+    if quit_ui:
+        indicator.set_status(Indicator.IndicatorStatus.PASSIVE)
+        launch('/usr/bin/electron43',here/'main.js','--relay-quit')
+        Gtk.main_quit()
 
 indicator=Indicator.Indicator.new('relay-ai',str(here/'relay.svg'),Indicator.IndicatorCategory.APPLICATION_STATUS)
 indicator.set_status(Indicator.IndicatorStatus.ACTIVE)
@@ -31,8 +41,9 @@ menu=Gtk.Menu()
 buttons=[]
 for label,callback in [
     ('Открыть Relay',lambda *_:launch(here/'Relay')),
-    ('Запустить прокси',lambda *_:launch('/usr/bin/python3',here/'relay.py','boot')),
-    ('Остановить прокси и выйти',quit_app)]:
+    ('Подключиться',lambda *_:control('connect')),
+    ('Отключиться',lambda *_:control('disconnect')),
+    ('Отключиться и выйти',lambda *_:control('disconnect',True))]:
     button=Gtk.MenuItem(label=label)
     button.connect('activate',callback)
     menu.append(button)
@@ -42,7 +53,7 @@ def translate(*args):
         lang=(root/'language').read_text()
     except OSError:
         lang='en'
-    for (button,label),english in zip(buttons,['Open Relay','Start proxy','Stop proxy and quit']):
+    for (button,label),english in zip(buttons,['Open Relay','Connect','Disconnect','Disconnect and quit']):
         button.set_label(label if lang=='ru' else english)
 monitor=Gio.File.new_for_path(str(root/'language')).monitor_file(Gio.FileMonitorFlags.NONE,None)
 monitor.connect('changed',translate)

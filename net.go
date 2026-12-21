@@ -116,7 +116,7 @@ func lookup(host string) []netip.Addr {
 }
 func route(host string) string {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if host == "api.ipify.org" {
+	if host == "api.ipify.org" || host == "checkip.amazonaws.com" {
 		return "proxy"
 	}
 	var ips []netip.Addr
