@@ -60,6 +60,16 @@ class Test(unittest.TestCase):
             with self.assertRaises(r.Problem):
                 r.parse(v)
 
+    def test_vps_link(self):
+        import ssl
+        der=min(ssl.create_default_context().get_ca_certs(binary_form=True),key=len)
+        proxy=r.parse('https://user:p%40ss@proxy.example.org:18443')
+        proxy['cert']=ssl.DER_cert_to_PEM_cert(der)
+        link=r.vps_link(proxy)
+        self.assertEqual(r.parse(link),proxy)
+        for bad in [link.replace('https://','http://'),link.split('#')[0]+'#relay-cert=abcd']:
+            with self.assertRaises(r.Problem):r.parse(bad)
+
     def test_proxy(self):
         r.write(r.ROOT/'routes.json',json.dumps(dict(force='relay.invalid')))
         server = self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL,0),Endpoint))

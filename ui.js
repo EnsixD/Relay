@@ -335,6 +335,7 @@ function openSettings(){
  $('#force').value=p.force
  mode.value=p.profile?'profile':p.selective?'selected':'all'
  $('#profileInfo').textContent=p.profile?p.profile.name+t('  ·  напрямую ')+p.profile.counts.direct+t('  ·  прокси ')+p.profile.counts.proxy+t('  ·  блок ')+p.profile.counts.block:''
+ $('#copyVps').hidden=!data.backup
  $('#localPort').textContent=data.port?'HTTP / SOCKS5 · 127.0.0.1:'+data.port:''
  folder='';$('#folderLabel').textContent=''
  mode.onchange()
@@ -385,4 +386,12 @@ $('#install').onclick=()=>{
  if(auth==='pass'&&!$('#sshPassword').value)return notice(t('Введите пароль SSH.'),true)
  task(vps,{...info,action:'vps',install:true,fingerprint:$('#fingerprint').textContent,
   identity:auth==='key'?$('#identity').value:'',password:auth==='pass'?$('#sshPassword').value:''})
+}
+
+$('#copyVps').onclick=async()=>{
+ if(busy)return
+ try{
+   if(!await window.relay.copyVps())throw Error()
+   notice(t('Ссылка скопирована. Она содержит пароль. Храните её в секрете.'))
+ }catch{notice(t('Нет сохранённого сервера.'),true)}
 }

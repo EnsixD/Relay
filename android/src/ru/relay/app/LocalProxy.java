@@ -6,6 +6,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.*;
+import java.security.KeyStore;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import org.json.JSONObject;
 
 /** HTTP CONNECT and SOCKS5 on loopback. Never changes the device proxy. */
@@ -119,14 +122,30 @@ final class LocalProxy implements Closeable {
             to.shutdownOutput();
         }catch(IOException e){try{to.close();}catch(IOException ignored){}}
     }
-    static SSLSocket tls(Socket s,String host,int port)throws IOException{
-        SSLSocket ssl=(SSLSocket)((SSLSocketFactory)SSLSocketFactory.getDefault()).createSocket(s,host,port,true);
+    private static SSLSocketFactory proxyFactory(JSONObject config)throws Exception{
+        if(!config.has("cert"))return (SSLSocketFactory)SSLSocketFactory.getDefault();
+        byte[] der=Base64.getUrlDecoder().decode(config.getString("cert"));
+        X509Certificate cert=(X509Certificate)CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(der));
+        cert.checkValidity();
+        KeyStore trust=KeyStore.getInstance(KeyStore.getDefaultType());
+        trust.load(null,null);
+        trust.setCertificateEntry("relay",cert);
+        TrustManagerFactory factory=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        factory.init(trust);
+        SSLContext context=SSLContext.getInstance("TLS");
+        context.init(null,factory.getTrustManagers(),null);
+        return context.getSocketFactory();
+    }
+    static SSLSocket tls(Socket s,String host,int port,SSLSocketFactory factory)throws IOException{
+        SSLSocket ssl=(SSLSocket)factory.createSocket(s,host,port,true);
         SSLParameters params=ssl.getSSLParameters();
         params.setEndpointIdentificationAlgorithm("HTTPS");ssl.setSSLParameters(params);
         ssl.setSoTimeout(12000);ssl.startHandshake();
         return ssl;
     }
     private Socket connect(String target,int port)throws Exception{
+        JSONObject proxy=this.proxy;
         String route=routes.choose(target);
         if("block".equals(route))throw new IOException();
         boolean direct="direct".equals(route);
@@ -139,7 +158,7 @@ final class LocalProxy implements Closeable {
             if(direct)return s;
             String scheme=proxy.getString("scheme");
             if(scheme.equals("https")){
-                Socket ssl=tls(s,host,remote);
+                Socket ssl=tls(s,host,remote,proxyFactory(proxy));
                 sockets.remove(s);s=ssl;sockets.add(s);
             }
             DataInputStream in=new DataInputStream(s.getInputStream());
@@ -177,7 +196,7 @@ final class LocalProxy implements Closeable {
     }
     String check()throws Exception{
         try(Socket plain=connect("api.ipify.org",443)){
-            try(SSLSocket ssl=tls(plain,"api.ipify.org",443)){
+            try(SSLSocket ssl=tls(plain,"api.ipify.org",443,(SSLSocketFactory)SSLSocketFactory.getDefault())){
                 send(ssl.getOutputStream(),"GET / HTTP/1.0\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n");
                 InputStream in=ssl.getInputStream();
                 if(!line(in).matches("HTTP/1\\.[01] 200.*"))throw new IOException();

@@ -1,4 +1,4 @@
-const {app, BrowserWindow, ipcMain, nativeTheme, dialog, screen, shell} = require('electron')
+const {app, BrowserWindow, ipcMain, nativeTheme, dialog, screen, shell, clipboard} = require('electron')
 const {spawn} = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -69,6 +69,17 @@ else {
       if(mode==='profile')return fs.statSync(file).isFile()&&fs.statSync(file).size<=1000000?fs.readFileSync(file,'utf8'):''
       return file
     })
+    ipcMain.handle('copy-vps',()=>new Promise(resolve=>{
+      const child=spawn('/usr/bin/python3',[path.join(__dirname,'relay.py'),'copy-vps'],{timeout:5000})
+      let link=''
+      child.stdout.setEncoding('utf8').on('data',part=>link+=part)
+      child.on('error',()=>resolve(false))
+      child.on('close',code=>{
+        if(code!==0||!link.startsWith('https://'))return resolve(false)
+        clipboard.writeText(link.trim())
+        resolve(true)
+      })
+    }))
     ipcMain.handle('relay',(_,request)=>new Promise(resolve=>{
       const fail=()=>resolve({error:'Не удалось запустить Relay. Проверьте Python и relay-net.'})
       const child=spawn('/usr/bin/python3',[path.join(__dirname,'relay.py'),'rpc'],{timeout:180000})

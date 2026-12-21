@@ -1,4 +1,6 @@
 const english={
+  "Скопировать ссылку VPS":"Copy VPS link",
+  "Ссылка скопирована. Она содержит пароль. Храните её в секрете.":"Link copied. It contains your password. Keep it private.",
   "Выберите закрытый ключ без расширения .pub.": "Select the private key file without the .pub extension.",
   "Выберите собственный файл закрытого ключа без ссылок.": "Select a private key file you own, without links.",
   "Не удалось ограничить права ключа. Перенесите его в ~/.ssh и задайте 0600.": "Cannot restrict key access. Move it to ~/.ssh and set permissions to 0600.",

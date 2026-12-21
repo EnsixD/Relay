@@ -27,6 +27,14 @@ final class Engine {
         if(prefix>=0){scheme=raw.substring(0,prefix).toLowerCase(Locale.ROOT);raw=raw.substring(prefix+3);}
         if(scheme.equals("socks5h"))scheme="socks5";
         if(!Arrays.asList("http","https","socks5").contains(scheme))throw new IllegalArgumentException();
+        String cert=null;
+        int split=raw.lastIndexOf("#relay-cert=");
+        if(split>=0){
+            if(!"https".equals(scheme))throw new IllegalArgumentException();
+            cert=raw.substring(split+"#relay-cert=".length());
+            if(!cert.matches("[A-Za-z0-9_-]+"))throw new IllegalArgumentException();
+            raw=raw.substring(0,split);
+        }
         String user="",password="";
         String[] parts=raw.split(":",4);
         if(parts.length==4&&parts[1].matches("[0-9]+")&&!raw.startsWith("[")&&!parts[2].contains("@")){
@@ -43,7 +51,7 @@ final class Engine {
         if(host==null||u.getPort()<1||u.getPort()>65535||u.getUserInfo()!=null||u.getQuery()!=null||u.getFragment()!=null||
             !(u.getPath().isEmpty()||u.getPath().equals("/"))||user.isEmpty()&&!password.isEmpty())throw new IllegalArgumentException();
         if(host.startsWith("["))host=host.substring(1,host.length()-1);
-        return new JSONObject().put("server",host).put("server_port",u.getPort()).put("scheme",scheme).put("username",user).put("password",password);
+        return new JSONObject().put("server",host).put("server_port",u.getPort()).put("scheme",scheme).put("username",user).put("password",password).put("cert",cert);
     }
     private SecretKey key()throws Exception{
         KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);

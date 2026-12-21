@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 """Per-application proxy launcher for Linux. All secrets stay in the backend."""
 import fcntl
+import base64
+import ssl
 import vps
 import routing
 from vps import Problem
@@ -16,7 +18,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit, unquote, quote
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -104,6 +106,12 @@ def configure(req,settings):
         path.unlink(missing_ok=True)
 
 
+def vps_link(proxy):
+    der=ssl.PEM_cert_to_DER_cert(proxy['cert'])
+    cert=base64.urlsafe_b64encode(der).decode('ascii').rstrip('=')
+    auth=quote(proxy['username'],safe='')+':'+quote(proxy['password'],safe='')
+    return f"https://{auth}@{proxy['server']}:{proxy['server_port']}#relay-cert={cert}"
+
 def parse(value, default='http'):
     value = value.strip()
     if not value or len(value) > 2048 or re.search(r'[\x00-\x1f\x7f]', value):
@@ -115,6 +123,14 @@ def parse(value, default='http'):
     if scheme not in ('http', 'https', 'socks5'):
         raise Problem('Поддерживаются HTTP, HTTPS и SOCKS5.')
     try:
+        cert=None
+        if '#relay-cert=' in body:
+            body,encoded=body.rsplit('#relay-cert=',1)
+            if scheme!='https' or not re.fullmatch(r'[A-Za-z0-9_-]+',encoded):
+                raise ValueError
+            der=base64.urlsafe_b64decode(encoded+'='*(-len(encoded)%4))
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
+            cert=ssl.DER_cert_to_PEM_cert(der)
         # Provider exports also use host:port:user:password.
         parts = body.split(':', 3)
         if len(parts) == 4 and parts[1].isdigit() and not body.startswith('[') and '@' not in parts[2]:
@@ -136,8 +152,11 @@ def parse(value, default='http'):
             raise ValueError
         if scheme == 'socks5' and max(len(user.encode()), len(password.encode())) > 255:
             raise ValueError
-        return dict(scheme=scheme, server=host, server_port=url.port, username=user, password=password)
-    except (ValueError, UnicodeError):
+        result=dict(scheme=scheme, server=host, server_port=url.port, username=user, password=password)
+        if cert:
+            result['cert']=cert
+        return result
+    except (ValueError, UnicodeError, ssl.SSLError):
         raise Problem('Проверьте адрес, порт (1–65535) и данные входа.') from None
 
 def write(path, data, exclusive=False):
@@ -493,6 +512,11 @@ def main():
     try:
         with (ROOT/'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if sys.argv[1:]==['copy-vps']:
+                backup=read(ROOT/'vps.json')
+                if not backup:raise Problem('Нет сохранённого сервера.')
+                print(vps_link(backup))
+                return
             if sys.argv[1:]==['boot']:
                 settings=read(SETTINGS)
                 if settings:
