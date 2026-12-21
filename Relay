@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$(readlink -f "$0")")"
+/usr/bin/python3 "$PWD/tray.py" </dev/null >/dev/null 2>&1 &
+exec /usr/bin/electron43 "$PWD/main.js"
