@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="mobile.css"><script src="bridge.js" defer></script><script src="ui.js" defer></script>
+</head>
+<body>
+<header>
+  <img src="relay.svg" width="31" alt=""><b>Relay</b>
+  <button id="prefs" aria-label="Настройки" title="Настройки" data-icon="prefs"></button>
+  <button id="help" aria-label="Как пользоваться" title="Как пользоваться" data-icon="help"></button>
+
+  <button hidden id="min" aria-label="Свернуть" data-icon="minus"></button>
+  <button hidden id="close" aria-label="Закрыть" data-icon="close"></button>
+</header>
+<main>
+<section id="panel">
+  <svg class="relay-art" viewBox="0 0 196 168" fill="none" aria-hidden="true">
+    <defs>
+      <pattern id="grid" width="48" height="24" patternUnits="userSpaceOnUse">
+        <path d="M0 0 48 24M48 0 0 24" stroke="#beffdc" stroke-opacity=".14" stroke-width=".7"/>
+        <path d="m22 12 2-1 2 1-2 1Z" fill="#c2ffd9" opacity=".45"/>
+      </pattern>
+      <linearGradient id="glass" x2=".95" y2=".38">
+        <stop stop-color="#487566"/><stop offset=".52" stop-color="#639276"/><stop offset="1" stop-color="#386e61"/>
+      </linearGradient>
+      <linearGradient id="edges">
+        <stop stop-color="#79cd9e"/><stop offset=".08" stop-color="#326c5f"/><stop offset=".45" stop-color="#51997b"/>
+        <stop offset=".5" stop-color="#b2f6b8"/><stop offset=".57" stop-color="#397562"/><stop offset=".97" stop-color="#21493f"/><stop offset="1" stop-color="#489578"/>
+      </linearGradient>
+      <linearGradient id="lid" x1=".2" y1="0" x2=".84" y2="1">
+        <stop stop-color="#d9ffd1"/><stop offset=".58" stop-color="#a7ed9a"/><stop offset="1" stop-color="#6ad9a9"/>
+      </linearGradient>
+      <path id="face" d="M-51 -4 -9 -25 Q0 -29 9 -25 L51 -4 Q59 0 51 4 L9 25 Q0 29 -9 25 L-51 4 Q-59 0 -51 -4Z"/>
+      <g id="blade">
+        <path d="M-55 0v8q0 2 4 4l42 21q9 4 18 0l42-21q4-2 4-4V0" fill="url(#edges)" stroke="#82ddb0" stroke-width=".85"/>
+        <use href="#face" fill="url(#glass)" stroke="#a2eabb"/>
+        <path d="M-43 12 -23 22M14 25l4-2m4-2 4-2m4-2 4-2" stroke="#d3ffce" stroke-width="1.6" stroke-linecap="round"/>
+      </g>
+    </defs>
+    <path d="M0 0h196v168H0z" fill="url(#grid)"/>
+    <g stroke="#9cf9bc" stroke-width="1.2">
+      <path d="M-8 48 105 104 214 50 M-8 160 105 104 221 162 M105 -8v95m0 8v89" opacity=".37"/>
+      <path class="packet pa" d="M-2 51 18 61"/>
+      <path class="packet pb" d="M139 87 159 77"/>
+      <path class="packet pc" d="M159 131 139 121"/>
+      <path class="packet pd" d="M55 129 35 139"/>
+    </g>
+    <g transform="translate(105 112)">
+      <use href="#face" fill="#142e2b" stroke="#73cc9e" stroke-opacity=".55" transform="translate(0 10) scale(1.13)"/>
+      <g class="tier base"><use href="#blade"/></g>
+      <g transform="translate(0 -25)"><g class="tier middle"><use href="#blade"/><use href="#face" fill="#aafdb4" class="signal"/></g></g>
+      <g transform="translate(0 -50)">
+        <g class="tier top">
+          <use href="#blade"/>
+          <use href="#face" fill="url(#lid)" stroke="#ddffdf" stroke-width="1.3"/>
+          <use href="#face" transform="scale(.86)" stroke="#efffe7" stroke-opacity=".6"/>
+          <path transform="matrix(.74 .37 -.74 .37 0 -24)" d="M13 44 26 21c3-5 8-6 13-6h10M24 49l13-23h13M38 49l12-21" stroke="#214c3b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
+    </g>
+  </svg>
+  <div id="status" role="status"><span></span><strong>Нет подключения</strong></div>
+  <h1>Прокси не настроен</h1>
+  <p id="subtitle">HTTP, HTTPS или SOCKS5</p>
+  <div class="actions">
+    <button class="primary" id="edit" data-icon="plus">Добавить прокси</button>
+  
+    <button id="check" title="Проверить подключение" aria-label="Проверить подключение" data-icon="refresh" hidden>Проверить</button>
+  </div>
+</section>
+<button id="route" data-icon="route"><span>Правила</span></button>
+<nav aria-label="Категории">
+  <button data-tab="apps" data-icon="grid" aria-pressed="true">Приложения</button>
+  <button data-tab="web" data-icon="globe" aria-pressed="false">Сайты</button>
+  <button hidden data-tab="cli" data-icon="terminal" aria-pressed="false">Терминал</button>
+</nav>
+<div id="urlForm" hidden><input type="text" inputmode="url" aria-label="Адрес сайта" placeholder="https://example.org" required><button data-icon="arrow" aria-label="Открыть сайт"></button></div><div class="caption"><span id="category">Приложения</span><span id="auto" title="Запускать через прокси из обычного меню">Автопрокси</span></div>
+<div id="items"></div>
+<footer><span data-icon="info"></span><span id="hint"></span></footer>
+</main>
+<dialog id="editor" aria-labelledby="editTitle">
+  <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>
+  <h2 id="editTitle">Добавить прокси</h2>
+  <form>
+    <label for="address">Адрес прокси</label>
+    <div class="field"><input autofocus autocomplete="off" type="password" id="address" spellcheck="false" maxlength="2048" placeholder="логин:пароль@сервер:порт" required>
+    <button type="button" id="eye" data-icon="eye" aria-label="Показать адрес" aria-pressed="false"></button></div>
+    <p>Также можно вставить сервер:порт:логин:пароль или URL.</p>
+    <fieldset><legend>Протокол</legend>
+      <label><input type="radio" name="scheme" value="http" checked>HTTP</label>
+      <label><input type="radio" name="scheme" value="https">HTTPS</label>
+      <label><input type="radio" name="scheme" value="socks5">SOCKS5</label>
+    </fieldset>
+    <p>Проверим внешний IP через ipify. После успешной проверки данные сохранятся на телефоне в зашифрованном виде.</p>
+    <div id="error" role="alert" hidden></div>
+    <div class="bottom"><button type="button" id="forget">Удалить</button><button class="primary" id="save">Проверить и сохранить</button></div>
+  </form>
+</dialog>
+<dialog id="guide" aria-labelledby="guideTitle">
+  <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>
+  <h2 id="guideTitle">Как пользоваться Relay</h2>
+  <h3>Сайты через прокси</h3>
+  <p>Добавьте HTTP, HTTPS или SOCKS5 прокси. Проверка внешнего IP идёт через ipify. Откройте вкладку «Сайты» и выберите сервис или введите HTTPS-адрес. Вход через некоторые аккаунты может требовать внешнего браузера.</p>
+  <h3>Приложения Android</h3>
+  <p>«Установить» открывает страницу в Google Play. «Открыть» запускает установленный клиент с его обычной сетью. Android не передаёт настройки прокси сторонним приложениям при запуске. Для работы через Relay нажмите «Сайт».</p>
+  <h3>Telegram</h3>
+  <p>Включите «Прокси для Telegram» и подтвердите подключение в Telegram. Для фоновой работы Relay показывает уведомление. При отключении удалите прокси также в Telegram. Звонки через UDP не поддерживаются.</p>
+  <h3>Конфиденциальность</h3>
+  <p>Сайты используют общее хранилище WebView этого приложения. Порт прокси доступен другим приложениям на телефоне. Системные настройки сети Relay не меняет.</p>
+</dialog>
+<dialog id="confirm" aria-labelledby="removeTitle">
+  <h2 id="removeTitle">Удалить прокси?</h2>
+  <p>Локальный сервер остановится. Данные прокси будут удалены с телефона.</p>
+  <div class="bottom"><button class="dismiss">Отмена</button><button id="remove">Удалить прокси</button></div>
+</dialog>
+<dialog id="settings" aria-labelledby="prefTitle">
+ <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>
+ <h2 id="prefTitle" data-icon="prefs">Настройки</h2>
+ <label class="tick"><input id="autoStart" type="checkbox"><span>Прокси для Telegram<small>Оставлять Relay в фоне после запуска Telegram</small></span></label>
+ <label class="tick"><input id="bypass" type="checkbox"><span>Российские сайты напрямую<small>Зоны .ru, .рф, .su и популярные сервисы</small></span></label>
+ <label class="block" for="mode">Маршрутизация</label>
+ <select id="mode">
+   <option data-icon="route" value="selected">Только выбранные сервисы</option>
+   <option data-icon="globe" value="all">Все сайты, кроме исключений</option>
+   <option data-icon="layers" value="profile">Правила HAPP</option>
+ </select>
+ <p id="modeHint"></p>
+ <div id="importBox" hidden>
+   <label class="tick"><input id="priority" type="checkbox"><span>ИИ и соцсети через прокси<small>В приоритете перед правилами HAPP</small></span></label>
+   <div id="profileInfo"></div>
+   <textarea id="raw" aria-label="Профиль HAPP" placeholder="Вставьте happ://routing/onadd/… или JSON" rows="2"></textarea>
+   <div class="tools"><button id="builtin">RoscomVPN</button><button id="jsonFile">Из файла</button><button hidden id="geoFolder">Папка Geo</button></div>
+   <p id="folderLabel"></p>
+   <p>Базы Geo загружаются по HTTPS из профиля. Используйте доверенные ссылки. Настройки DNS не импортируются.</p>
+ </div>
+ <label class="block" for="force">Всегда через прокси</label>
+ <input id="force" placeholder="example.com, site.ru">
+ <label class="block" for="direct">Всегда напрямую</label>
+ <input id="direct" placeholder="example.org, work.net">
+ <p>Укажите домены через запятую. Поддомены включены.</p>
+ <div id="localPort"></div>
+ <div class="bottom"><button class="primary" id="apply">Применить</button></div>
+</dialog>
+
+<div id="feedback" role="status" hidden><span></span><progress hidden></progress></div>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
