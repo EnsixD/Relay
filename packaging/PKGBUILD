@@ -1,0 +1,33 @@
+pkgname=relay-ai
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Relay — app-specific proxy launcher for Linux"
+arch=('x86_64')
+url="https://github.com/EnsixD/Relay"
+license=('PolyForm-Noncommercial-1.0.0')
+depends=('electron43' 'python' 'python-gobject' 'gtk3' 'libayatana-appindicator' 'python-requests' 'curl' 'openssh' 'sshpass')
+makedepends=('go')
+optdepends=('firefox: isolated web profiles' 'fish: CLI wrappers' 'foot: launch CLI tools in a terminal' 'libnotify: launcher errors')
+options=('!strip' '!debug')
+source=("relay-${pkgver}.tar")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/relay"
+  export CGO_ENABLED=0 GOOS=linux
+  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o relay-net net.go
+  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o relay-net-arm64 net.go
+}
+package() {
+  cd "$srcdir/relay"
+  local app="$pkgdir/usr/lib/relay-ai"
+  install -dm755 "$app" "$pkgdir/usr/bin"
+  install -m755 Relay relay-net relay-net-arm64 "$app/"
+  install -m644 *.js *.css relay.svg index.html RoscomVPN.json relay.py routing.py vps.py tray.py "$app/"
+  install -Dm644 icons/* -t "$app/icons/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md docs/linux-ru.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 packaging/relay-ai.desktop "$pkgdir/usr/share/applications/relay-ai.desktop"
+  install -Dm644 relay.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/relay-ai.svg"
+  ln -s /usr/lib/relay-ai/Relay "$pkgdir/usr/bin/relay-ai"
+}

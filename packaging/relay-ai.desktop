@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Relay
+Comment=Route selected apps through a proxy
+Comment[ru]=Прокси для приложений и сайтов
+Exec=/usr/bin/relay-ai
+Icon=relay-ai
+Terminal=false
+StartupWMClass=relay-ai
+Categories=Network;
+Keywords=Proxy;Telegram;ChatGPT;Claude;
