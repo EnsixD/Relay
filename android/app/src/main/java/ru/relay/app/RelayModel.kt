@@ -64,11 +64,18 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         state.update { it.copy(progress = name+" · "+if(size>0) "${done*100L/size}%" else "${done/1024} KB") }
     }
 
-    init { perform {
-        engine.load(app)
-        refreshInstalled()
-        if(snapshot().let { it.hasProxy && !it.paused }) engine.check(app,null,progress) else null
-    } }
+    init {
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                engine.load(app)
+                refreshInstalled()
+                snapshot()
+            }
+            if(snap.hasProxy && !snap.paused && !snap.running) {
+                perform(timeoutMs=18_000L) { engine.check(app,null,progress) }
+            }
+        }
+    }
 
     fun appearance(ru: Boolean = current.ru,light: Boolean = current.light) {
         ui.edit().putBoolean("ru",ru).putBoolean("light",light).apply()
@@ -86,16 +93,23 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         val p = result.getJSONObject("prefs")
         val proxy = result.optJSONObject("proxy")
         val profile = p.optJSONObject("profile")?.optString("name").orEmpty()
+        val lastIp = result.optString("lastIp")
+        val lastMs = result.optLong("lastMs")
+        val isRunning = result.optBoolean("running")
+        val isPaused = result.optBoolean("paused")
         return state.updateAndGet { old ->
+            val cachedDetails = if(isRunning && !isPaused && lastIp.isNotBlank())
+                lastIp+" · "+lastMs+old.t(" мс"," ms") else old.details
             old.copy(ready=true,address=proxy?.let {
                 val host = it.getString("server")
                 (if(host.contains(':')) "[$host]" else host)+":"+it.getInt("server_port")
             }.orEmpty(),name=proxy?.let {
                 ProxyLink.label(it.getString("scheme"),it.getString("server"),it.getInt("server_port"))
             }.orEmpty(),scheme=proxy?.getString("scheme")?:"http",
-                port=result.optInt("port"),running=result.optBoolean("running"),
-                paused=result.optBoolean("paused"),active=result.optBoolean("systemActive"),
+                port=result.optInt("port"),running=isRunning,
+                paused=isPaused,active=result.optBoolean("systemActive"),
                 permitted=result.optBoolean("permitted"),
+                details=if(isPaused || !isRunning) "" else if(old.details.isNotBlank()) old.details else cachedDetails,
                 rules=Rules(p.optBoolean("system",true),p.optBoolean("auto",true),
                     p.optBoolean("bypass",true),p.optBoolean("priority",true),
                     if(profile.isNotBlank()) 2 else if(p.optBoolean("selective")) 1 else 0,
@@ -125,10 +139,16 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             else -> t("Не удалось подключиться. Проверьте сеть и прокси.","Could not connect. Check the network and proxy.")
         }
     }
-    private fun perform(done: () -> Unit = {}, job: () -> JSONObject?) {
+    private fun perform(done: () -> Unit = {}, timeoutMs: Long = 0L, job: () -> JSONObject?) {
         if(current.busy) return
         state.update { it.copy(busy=true,error="",progress="") }
         viewModelScope.launch {
+            val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+            val watchdog = if(timeoutMs > 0L) launch(Dispatchers.IO) {
+                delay(timeoutMs)
+                timedOut.set(true)
+                engine.abortCheck()
+            } else null
             val result = runCatching { withContext(Dispatchers.IO) {
                 val data = try { job() } finally { snapshot() }
                 if(current.rules.system && current.permitted && current.running && !current.active) {
@@ -137,20 +157,29 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 data
             } }
+            watchdog?.cancel()
             val data = result.getOrNull()
             val failure = result.exceptionOrNull()
             if(failure is CancellationException) throw failure
+            val err = when {
+                timedOut.get() && failure != null -> current.t("Сервер не ответил вовремя.","Server timed out.")
+                failure is Exception -> reason(failure)
+                else -> ""
+            }
             state.update { s -> s.copy(busy=false,progress="",
                 details=when {
                     !s.running || failure!=null -> ""
                     data?.has("ip")==true -> data.optString("ip")+" · "+data.optLong("ms")+s.t(" мс"," ms")
                     else -> s.details
-                },error=if(failure is Exception) reason(failure) else "") }
+                },error=err) }
             if(failure==null) done()
         }
     }
-    fun check() = perform { engine.check(app,null,progress) }
-    fun toggle() = perform {
+    fun cancelCheck() {
+        viewModelScope.launch(Dispatchers.IO) { engine.abortCheck() }
+    }
+    fun check() = perform(timeoutMs=18_000L) { engine.check(app,null,progress) }
+    fun toggle() = perform(timeoutMs=if(current.paused) 18_000L else 0L) {
         if(current.paused) engine.reconnect(app,progress)
         else { engine.disconnect(app);null }
     }
@@ -174,7 +203,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             }
         } catch(e: Exception) {notice(reason(e))}
     }
-    fun save(value: String,scheme: String,done: ()->Unit) = perform(done) {
+    fun save(value: String,scheme: String,done: ()->Unit) = perform(done, timeoutMs=18_000L) {
         engine.check(app,Engine.parse(value,scheme),progress)
     }
     fun apply(rules: Rules,raw: String,done: ()->Unit) = perform(done) {

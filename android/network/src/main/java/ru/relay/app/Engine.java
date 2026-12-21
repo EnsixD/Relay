@@ -18,8 +18,16 @@ final class Engine {
     private volatile String profile;
     private volatile Routes routes;
     private volatile LocalProxy local;
+    private volatile LocalProxy checking;
     private volatile int port;
+    private volatile String lastIp="";
+    private volatile long lastMs;
     private String secret;
+    void abortCheck(){
+        LocalProxy c=checking;
+        checking=null;
+        if(c!=null)c.abortCheck();
+    }
     static JSONObject parse(String input,String scheme)throws Exception{
         String raw=ProxyLink.expand(input.trim());
         if(raw.length()>2048||raw.matches("(?s).*\\p{Cntrl}.*"))throw new IllegalArgumentException();
@@ -147,26 +155,45 @@ final class Engine {
     }
     JSONObject check(Context c,JSONObject proposed,Routes.Progress progress)throws Exception{
         if(routes==null)routes=new Routes(c,prefs,profile,progress);
-        long now=android.os.SystemClock.elapsedRealtime();
-        String ip;
+        LocalProxy.CheckResult res;
         if(proposed!=null){
-            try(LocalProxy trial=new LocalProxy(proposed,routes,0,secret)){
-                ip=trial.check();
+            LocalProxy trial=new LocalProxy(proposed,routes,0,secret);
+            boolean adopted=false;
+            try{
+                checking=trial;
+                try{res=trial.check();}
+                finally{checking=null;}
                 int nextPort=port==0?trial.port():port;
                 save(proposed,nextPort);
                 port=nextPort;
-                disk.edit().putBoolean("paused",false).apply();
+                disk.edit().putBoolean("paused",false).commit();
                 proxy=proposed;
-                if(local!=null)local.configure(proxy,routes);
+                if(local!=null){
+                    local.configure(proxy,routes);
+                }else if(nextPort==trial.port()){
+                    local=trial;
+                    adopted=true;
+                }
+            }finally{
+                if(!adopted)trial.close();
             }
-            ensure(c,progress);
+            if(!adopted)ensure(c,progress);
         }else{
             ensure(c,progress);
             syncService(c);
-            ip=local.check();
+            LocalProxy target=local;
+            checking=target;
+            try{res=target.check();}
+            catch(Exception e){
+                SystemProxy.release(c);
+                throw e;
+            }
+            finally{checking=null;}
         }
+        lastIp=res.ip;
+        lastMs=res.ms;
         if(proposed!=null)syncService(c);
-        return new JSONObject().put("ip",ip).put("ms",android.os.SystemClock.elapsedRealtime()-now);
+        return new JSONObject().put("ip",res.ip).put("ms",res.ms);
     }
     JSONObject reconnect(Context c,Routes.Progress progress)throws Exception{
         if(proxy==null)throw new IllegalStateException();
@@ -187,6 +214,8 @@ final class Engine {
     synchronized void stop(){
         if(local!=null)local.close();
         local=null;
+        lastIp="";
+        lastMs=0;
     }
     synchronized void forget(Context c){
         if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
@@ -196,7 +225,8 @@ final class Engine {
     }
     JSONObject state(Context c,JSONObject result)throws Exception{
         result.put("permitted",SystemProxy.permitted(c)).put("systemActive",local!=null&&SystemProxy.active(c,port))
-              .put("packageName",c.getPackageName());
+              .put("packageName",c.getPackageName())
+              .put("lastIp",lastIp).put("lastMs",lastMs);
         if(proxy!=null)result.put("proxy",new JSONObject(proxy,new String[]{"scheme","server","server_port"}));
         return result.put("prefs",prefs).put("port",port).put("paused",paused()).put("running",local!=null);
     }

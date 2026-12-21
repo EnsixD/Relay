@@ -16,6 +16,7 @@ import org.json.JSONObject;
 /** HTTP, CONNECT and authenticated SOCKS5 on loopback. */
 final class LocalProxy implements Closeable {
     private static final String LOCAL="127.0.0.1";
+    private static final ConcurrentHashMap<String,SSLSocketFactory> TLS_CACHE=new ConcurrentHashMap<>();
     private final ServerSocket server;
     private final Set<Socket> sockets=ConcurrentHashMap.newKeySet();
     private final ExecutorService pool=Executors.newCachedThreadPool();
@@ -24,14 +25,32 @@ final class LocalProxy implements Closeable {
     private SSLSocketFactory tlsFactory;
     private synchronized SSLSocketFactory factory(JSONObject config)throws Exception{
         if(tlsConfig!=config){
-            tlsFactory=proxyFactory(config);
+            String key=config.has("pin")?"pin:"+config.getString("pin"):config.has("cert")?"cert:"+config.getString("cert"):"default";
+            SSLSocketFactory cached=TLS_CACHE.get(key);
+            if(cached==null){
+                cached=proxyFactory(config);
+                if(TLS_CACHE.size()<8)TLS_CACHE.put(key,cached);
+            }
+            tlsFactory=cached;
             tlsConfig=config;
         }
         return tlsFactory;
     }
     private volatile JSONObject proxy;
     private volatile Routes routes;
+    private volatile Socket checkSocket;
+    private volatile long lastRttMs;
     private final String secret;
+    static final class CheckResult {
+        final String ip;
+        final long ms;
+        CheckResult(String ip,long ms){this.ip=ip;this.ms=ms;}
+    }
+    void abortCheck(){
+        Socket s=checkSocket;
+        checkSocket=null;
+        if(s!=null)drop(s);
+    }
     void configure(JSONObject p,Routes r){
         boolean changed=proxy!=p;
         proxy=p;routes=r;
@@ -190,6 +209,7 @@ final class LocalProxy implements Closeable {
                 }
             };
             context.init(null,new TrustManager[]{pinned},null);
+            configureSessions(context);
             return context.getSocketFactory();
         }
         if(!config.has("cert"))return (SSLSocketFactory)SSLSocketFactory.getDefault();
@@ -204,16 +224,30 @@ final class LocalProxy implements Closeable {
         factory.init(trust);
         SSLContext context=SSLContext.getInstance("TLS");
         context.init(null,factory.getTrustManagers(),null);
+        configureSessions(context);
         return context.getSocketFactory();
     }
+    private static void configureSessions(SSLContext context){
+        SSLSessionContext sc=context.getClientSessionContext();
+        if(sc!=null){
+            sc.setSessionCacheSize(64);
+            sc.setSessionTimeout(3600);
+        }
+    }
     static SSLSocket tls(Socket s,String host,int port,SSLSocketFactory factory)throws IOException{
+        return tls(s,host,port,factory,12000);
+    }
+    static SSLSocket tls(Socket s,String host,int port,SSLSocketFactory factory,int timeoutMs)throws IOException{
         SSLSocket ssl=(SSLSocket)factory.createSocket(s,host,port,true);
         SSLParameters params=ssl.getSSLParameters();
         params.setEndpointIdentificationAlgorithm("HTTPS");ssl.setSSLParameters(params);
-        ssl.setSoTimeout(12000);ssl.startHandshake();
+        ssl.setSoTimeout(timeoutMs);ssl.startHandshake();
         return ssl;
     }
     private Socket connect(String target,int port)throws Exception{
+        return connect(target,port,10000,12000,false);
+    }
+    private Socket connect(String target,int port,int connectMs,int readMs,boolean isCheck)throws Exception{
         JSONObject proxy=this.proxy;
         String route=routes.choose(target);
         if("block".equals(route))throw new IOException();
@@ -222,14 +256,16 @@ final class LocalProxy implements Closeable {
         int remote=direct?port:proxy.getInt("server_port");
         Socket s=new Socket(Proxy.NO_PROXY);
         sockets.add(s);
+        if(isCheck)checkSocket=s;
         try{
             s.setTcpNoDelay(true);s.setKeepAlive(true);
-            s.connect(new InetSocketAddress(host,remote),10000);s.setSoTimeout(12000);
+            s.connect(new InetSocketAddress(host,remote),connectMs);s.setSoTimeout(readMs);
             if(direct)return s;
             String scheme=proxy.getString("scheme");
             if(scheme.equals("https")){
-                Socket ssl=tls(s,host,remote,factory(proxy));
+                Socket ssl=tls(s,host,remote,factory(proxy),readMs);
                 sockets.remove(s);s=ssl;sockets.add(s);
+                if(isCheck)checkSocket=s;
             }
             DataInputStream in=new DataInputStream(s.getInputStream());
             DataOutputStream out=new DataOutputStream(s.getOutputStream());
@@ -246,6 +282,7 @@ final class LocalProxy implements Closeable {
                     }
                     if(in.read()!=1||in.read()!=0)throw new ProtocolException("407");
                 }
+                long rttStart=isCheck?System.nanoTime():0L;
                 out.write(new byte[]{5,1,0});
                 if(target.contains(":")||target.matches("[0-9.]+")){
                     byte[] ip=InetAddress.getByName(target).getAddress();
@@ -254,7 +291,9 @@ final class LocalProxy implements Closeable {
                 out.writeShort(port);
                 if(in.read()!=5||in.read()!=0||in.read()!=0)throw new IOException();
                 address(in,in.read());in.readUnsignedShort();
+                if(isCheck)lastRttMs=Math.max(1L,(System.nanoTime()-rttStart)/1_000_000L);
             }else{
+                long rttStart=isCheck?System.nanoTime():0L;
                 String hp=(target.contains(":")?"["+target+"]":target)+":"+port;
                 String auth=username.isEmpty()?"":"Proxy-Authorization: Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8))+"\r\n";
                 send(out,"CONNECT "+hp+" HTTP/1.1\r\nHost: "+hp+"\r\n"+auth+"\r\n");
@@ -262,29 +301,82 @@ final class LocalProxy implements Closeable {
                 if(status.contains(" 407 "))throw new java.net.ProtocolException("407");
                 if(!status.matches("HTTP/1\\.[01] 200.*"))throw new IOException();
                 headers(in);
+                if(isCheck)lastRttMs=Math.max(1L,(System.nanoTime()-rttStart)/1_000_000L);
             }
             return s;
-        }catch(Exception ex){drop(s);throw ex;}
+        }catch(Exception ex){
+            if(isCheck)checkSocket=null;
+            drop(s);
+            throw ex;
+        }
     }
-    String check()throws Exception{
+    private static final class CheckTargetException extends IOException {
+        CheckTargetException(Throwable cause){super(cause);}
+        CheckTargetException(){}
+    }
+    CheckResult check()throws Exception{
         try{return checkHost("api.ipify.org");}
-        catch(ProtocolException e){throw e;}
-        catch(IOException e){return checkHost("checkip.amazonaws.com");}
+        catch(CheckTargetException e){return checkHost("checkip.amazonaws.com");}
     }
-    private String checkHost(String host)throws Exception{
-        try(Socket plain=connect(host,443)){
-            try(SSLSocket ssl=tls(plain,host,443,(SSLSocketFactory)SSLSocketFactory.getDefault())){
-                send(ssl.getOutputStream(),"GET / HTTP/1.0\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
-                InputStream in=ssl.getInputStream();
+    private static String readIpBody(InputStream in)throws IOException{
+        headers(in);
+        StringBuilder body=new StringBuilder();
+        for(int b;(b=in.read())!=-1&&body.length()<64;){
+            if((b=='\n'||b=='\r')&&body.length()>0)break;
+            body.append((char)b);
+        }
+        String ip=body.toString().trim();
+        if(!ip.matches("[A-Fa-f0-9:.]{3,45}"))throw new CheckTargetException();
+        return InetAddress.getByName(ip).getHostAddress();
+    }
+    private CheckResult checkHost(String host)throws Exception{
+        JSONObject p=this.proxy;
+        String scheme=p.getString("scheme");
+        if("http".equals(scheme)||"https".equals(scheme)){
+            // Use single-layer HTTP inside the proxy connection (TLS-pinned for https://)
+            // to avoid nested SSLSocket deadlocks on Android Conscrypt and cut check latency.
+            String server=p.getString("server");
+            int remote=p.getInt("server_port");
+            String username=p.optString("username"),password=p.optString("password");
+            Socket s=new Socket(Proxy.NO_PROXY);
+            sockets.add(s);
+            checkSocket=s;
+            try{
+                s.setTcpNoDelay(true);s.setKeepAlive(true);
+                s.connect(new InetSocketAddress(server,remote),6000);
+                s.setSoTimeout(7000);
+                if("https".equals(scheme)){
+                    Socket ssl=tls(s,server,remote,factory(p),7000);
+                    sockets.remove(s);s=ssl;sockets.add(s);
+                    checkSocket=s;
+                }
+                String auth=username.isEmpty()?"":"Proxy-Authorization: Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8))+"\r\n";
+                OutputStream out=s.getOutputStream();
+                InputStream in=new BufferedInputStream(s.getInputStream(),8192);
+                long rttStart=System.nanoTime();
+                send(out,"GET http://"+host+"/ HTTP/1.1\r\nHost: "+host+"\r\n"+auth+"Connection: close\r\n\r\n");
                 String status=line(in);
+                long rttMs=Math.max(1L,(System.nanoTime()-rttStart)/1_000_000L);
                 if(status.contains(" 407 "))throw new java.net.ProtocolException("407");
-                if(!status.matches("HTTP/1\\.[01] 200.*"))throw new IOException();
-                headers(in);StringBuilder body=new StringBuilder();
-                for(int b;(b=in.read())!=-1&&body.length()<64;)body.append((char)b);
-                String ip=body.toString().trim();
-                if(!ip.matches("[A-Fa-f0-9:.]{3,45}"))throw new IOException();
-                return InetAddress.getByName(ip).getHostAddress();
-            }finally{sockets.remove(plain);}
+                if(status.matches("HTTP/1\\.[01] 200.*")){
+                    return new CheckResult(readIpBody(in),rttMs);
+                }
+                if(!status.matches("HTTP/1\\.[01] (400|405|501).*"))throw new CheckTargetException();
+            }finally{
+                checkSocket=null;
+                drop(s);
+            }
+        }
+        try(Socket plain=connect(host,80,6000,7000,true)){
+            OutputStream out=plain.getOutputStream();
+            InputStream in=new BufferedInputStream(plain.getInputStream(),8192);
+            send(out,"GET / HTTP/1.0\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
+            String status=line(in);
+            if(status.contains(" 407 "))throw new java.net.ProtocolException("407");
+            if(!status.matches("HTTP/1\\.[01] 200.*"))throw new CheckTargetException();
+            return new CheckResult(readIpBody(in),lastRttMs);
+        }finally{
+            checkSocket=null;
         }
     }
 }

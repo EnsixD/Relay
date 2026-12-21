@@ -21,7 +21,7 @@ import ru.relay.design.*
 private fun Panel(s: Screen,title: String,close: ()->Unit,secret: Boolean=false,
                   footer: @Composable ()->Unit = {}, body: @Composable ColumnScope.()->Unit) {
     val p=Colors.current
-    Dialog(onDismissRequest={if(!s.busy)close()},properties=DialogProperties(
+    Dialog(onDismissRequest=close,properties=DialogProperties(
         usePlatformDefaultWidth=false,securePolicy=if(secret)SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
         val enter=remember { Animatable(0f) }
         LaunchedEffect(Unit) { enter.animateTo(1f,tween(235,easing=LinearOutSlowInEasing)) }
@@ -33,7 +33,7 @@ private fun Panel(s: Screen,title: String,close: ()->Unit,secret: Boolean=false,
             Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(9.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f),fontSize=21.sp,fontWeight=FontWeight.Bold)
-                    IconButton(onClick=close,enabled=!s.busy) { Glyph(R.drawable.ic_close,s.t("Закрыть","Close")) }
+                    IconButton(onClick=close) { Glyph(R.drawable.ic_close,s.t("Закрыть","Close")) }
                 }
                 Column(Modifier.weight(1f,false).verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(8.dp),content=body)
@@ -74,7 +74,10 @@ fun Editor(s: Screen,m: RelayModel,close: ()->Unit,saved: ()->Unit) {
         }
         return
     }
-    Panel(s,if(s.hasProxy)s.t("Заменить прокси","Replace proxy") else s.t("Добавить прокси","Add proxy"),close,true,footer={
+    Panel(s,if(s.hasProxy)s.t("Заменить прокси","Replace proxy") else s.t("Добавить прокси","Add proxy"),{
+        if(s.busy) m.cancelCheck()
+        close()
+    },true,footer={
         Action(s.t("Проверить и сохранить","Check and save"),{m.save(value,scheme,saved)},
             Modifier.fillMaxWidth(),primary=true,enabled=value.isNotBlank()&&!s.busy)
     }) {
