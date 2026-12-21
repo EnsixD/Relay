@@ -8,7 +8,7 @@
 
 # Relay
 
-Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. On Linux, launch desktop apps, Firefox tabs and terminal tools. On Android, browse HTTPS sites through Relay or connect Telegram to the local SOCKS5 proxy. Your device keeps its regular network settings.
+Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. On Linux, launch desktop apps, Firefox tabs and terminal tools. On Android, use the system HTTP proxy with compatible apps and Firefox, or connect Telegram to the local SOCKS5 proxy.
 
 <p align="center">
   <img src="docs/dark.png" width="46%" alt="Apps tab on Arch Linux in dark mode">
@@ -22,11 +22,11 @@ Both screenshots show the **Apps** tab on Arch Linux. English and dark mode are 
 
 | Feature | Arch Linux | Android |
 | --- | --- | --- |
-| Proxy browsing | Your regular Firefox window | In-app HTTPS browser |
-| Installed apps | Launcher and supported client settings | Normal app launch, plus Telegram SOCKS5 |
+| Proxy browsing | Your regular Firefox window | Firefox or the default browser |
+| Installed apps | Launcher and supported client settings | Android system proxy and Telegram SOCKS5 |
 | Missing apps | Official download pages | Google Play |
 | Routes | Domain exclusions and HAPP rules | Domain exclusions and HAPP rules |
-| Background operation | Tray and optional login startup | Telegram foreground service |
+| Background operation | Tray and optional login startup | Foreground proxy service |
 | Provision a VPS | SSH installer | Use an existing proxy |
 | Terminal tools | Codex CLI and Claude Code in Fish | — |
 
@@ -44,9 +44,20 @@ Open **Relay** from your application menu or run `relay-ai`. Tested on **Arch Li
 
 ### Android · 9 and newer
 
-Download **Relay-Android.apk** from the same release. Open it and allow installation from the browser or file manager you used. If you prefer ADB, run `adb install -r Relay-Android.apk`. Keep Android System WebView up to date.
+Relay 1.1 uses native Kotlin and Compose. Install the signed APK and grant the system proxy permission from an authorized computer. Earlier builds require the original signing key to update in place. Save your proxy link before switching signing keys.
 
-**Web** opens a site in Relay. **Open** starts the installed Android app with its own network settings. Relay cannot force another app to use its proxy by launching it. For Telegram, enable **Settings → Telegram proxy**, open Telegram from Relay and confirm the SOCKS5 prompt. To disconnect, disable that proxy inside Telegram as well.
+```sh
+adb install -r Relay-Android.apk
+adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
+```
+
+This optional permission allows changes to secure settings. Relay uses it for the Android HTTP proxy. Some manufacturers block the grant command. You can also install with `adb install -r -g Relay-Android.apk` to grant all requested runtime and development permissions. Without ADB, use the displayed loopback HTTP address in Wi-Fi settings or use Telegram’s SOCKS5 integration.
+
+Open **Add proxy**, paste the link or import a text file and choose **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
+
+Disconnect before uninstalling or force-stopping the app. If the device still points to a stopped Relay instance, check the address with `adb shell settings get global http_proxy`. Only if that address belongs to Relay, clear it with `adb shell settings put global http_proxy :0`. Apps that ignore the Android proxy, including some UDP clients, keep their own networking.
+
+**Settings → Connection** lets you copy or share a link. The Relay format packs a compatible IPv4 HTTPS profile into 105 characters, including the full certificate fingerprint. Paste it into **Add proxy** on another Relay 1.1 Android device. The URL option works with previous versions. Other proxy types use their native URL. Both formats contain credentials and should be treated as passwords.
 
 ## First connection
 
@@ -101,7 +112,7 @@ Relay restricts the selected private SSH key to owner-only access if necessary. 
 - No VPN interface, root-level network routing or system DNS changes. Clients and extensions can ignore proxy flags. UDP calls and some sign-in flows may require separate support.
 - Only use trusted proxies. Ordinary HTTP and SOCKS5 do not encrypt the proxy connection. HTTPS site traffic still uses TLS.
 - Linux stores credentials in private files under `~/.config/relay-ai` with mode 0600. Android encrypts saved credentials with Android Keystore. Do not share configuration files.
-- Other processes on the same device can reach the loopback proxy. Android websites share WebView storage. Browser sessions can require a new sign-in.
+- Other processes on the same device can reach the loopback proxy. Android sites use the selected browser’s session.
 
 ## Build from source
 
@@ -113,17 +124,27 @@ cd Relay
 ./packaging/build.sh
 ```
 
-For Android, install JDK 17, Android SDK platform 34, Build Tools 34.0.0, curl and unzip. Set `ANDROID_HOME` and provide an existing signing key with alias `relay`. The build verifies the pinned AndroidX WebKit archive before compilation.
+For Android, install JDK 21, Android SDK platform 36 and Build Tools 36. Set ANDROID_HOME and provide a signing key with alias relay. The application, Compose components and networking code live in separate app, design and network modules.
 
 ```sh
 export RELAY_KEYSTORE=/absolute/path/to/your-keystore.p12
 read -rs -p "Keystore password " RELAY_STORE_PASSWORD
 export RELAY_STORE_PASSWORD
-./android/build.sh
+cd android
+./gradlew :app:assembleRelease
 unset RELAY_STORE_PASSWORD
 ```
 
-The build produces `android/build/Relay-Android.apk`. A locally signed APK cannot update an installation signed by a different key.
+The build produces `android/app/build/outputs/apk/release/app-release.apk`. A locally signed APK cannot update an installation signed by a different key.
+
+### Check Android link compatibility
+
+Run the standalone checks from the repository root with a JDK.
+
+~~~sh
+javac -d android/build/checks android/network/src/main/java/ru/relay/app/ProxyLink.java android/checks/LinkCheck.java
+java -cp android/build/checks ru.relay.app.LinkCheck
+~~~
 
 ## License and credits
 
