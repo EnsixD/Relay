@@ -39,12 +39,14 @@ public class MainActivity extends Activity {
     private volatile boolean landing;
     private final Runnable normalRate=()->setMotionRate(false);
     private float motionRate;
+    private int motionMode;
 
     private void setMotionRate(boolean active){
         WindowManager.LayoutParams layout=getWindow().getAttributes();
         float rate=active?motionRate:0;
         if(layout.preferredRefreshRate!=rate){
             layout.preferredRefreshRate=rate;
+            layout.preferredDisplayModeId=active?motionMode:0;
             getWindow().setAttributes(layout);
         }
     }
@@ -69,8 +71,10 @@ public class MainActivity extends Activity {
         Display display=getWindowManager().getDefaultDisplay();
         Display.Mode current=display.getMode();
         for(Display.Mode m:display.getSupportedModes()){
-            if(m.getPhysicalWidth()==current.getPhysicalWidth()&&m.getPhysicalHeight()==current.getPhysicalHeight())
-                motionRate=Math.max(motionRate,m.getRefreshRate());
+            if(m.getPhysicalWidth()==current.getPhysicalWidth()&&m.getPhysicalHeight()==current.getPhysicalHeight()&&m.getRefreshRate()>motionRate){
+                motionRate=m.getRefreshRate();
+                motionMode=m.getModeId();
+            }
         }
         landing=b==null && ValueAnimator.areAnimatorsEnabled();
         int background=getPreferences(MODE_PRIVATE).getBoolean("light",false)?0xfff0f5f2:0xff202629;

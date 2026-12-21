@@ -3,12 +3,12 @@ body{border:0;background:#202629;font-family:Roboto,system-ui,sans-serif}
 header{height:56px;padding:0 10px 0 16px}
 header b{font-weight:680;letter-spacing:-.4px}
 header button,button.dismiss[data-icon],#eye{height:44px;width:44px}
-main{padding:0 13px 10px;overflow:auto}
+main{padding:0 13px 8px;overflow:auto}
 #panel{padding:16px;border-radius:20px}
 h1{font-size:clamp(18px,5.3vw,24px);max-width:calc(100% - 104px);letter-spacing:-.6px}
 h1.long{font-size:17px}
 #subtitle{max-width:calc(100% - 87px);font-size:12px}
-.relay-art{height:138px;top:-2px;right:-19px}
+
 #status{font-size:12px}
 .actions{margin-top:14px;gap:8px}
 .actions button{height:40px;padding:0 12px;font-size:13px}
@@ -29,7 +29,6 @@ nav:before{width:calc((100% - 8px)/2)}
 .webGo{color:#d5e0dc;padding:0 4px;position:relative}
 .go::before,.webGo::before{content:"";position:absolute;inset:-4px -2px}
 .go{position:relative;min-width:85px}
-footer{line-height:1.38;font-size:12px;margin:10px 2px 0}
 #urlForm{display:flex;align-items:center;margin-bottom:12px;padding:0 4px 0 12px;background:#1a2021;border:1px solid #485052;border-radius:13px}
 #urlForm input{flex:1;min-width:0;background:none;color:white;border:0;outline:0}
 #urlForm button{color:var(--accent)}
@@ -55,7 +54,7 @@ form p{font-size:13px}
  .webGo{padding:0 2px}
  .go{min-width:77px}
  #panel{padding:13px}
- .relay-art{height:120px;right:-20px}
+
  .actions button{padding:0 10px;font-size:12px}
  h1{max-width:calc(100% - 88px)}
  #status strong{font-size:12px}
@@ -70,8 +69,8 @@ form p{font-size:13px}
 /* Only the two cached lists scroll. Keep their positions when switching tabs. */
 *{scrollbar-width:none;touch-action:manipulation}
 *::-webkit-scrollbar{display:none;width:0;height:0}
-#items{display:flex;flex-direction:column;overflow:hidden;isolation:isolate}
-#items>div{overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:auto;contain:layout paint}
+#items{display:flex;flex:1 1 auto;flex-direction:column;overflow:hidden;isolation:isolate}
+#items>div{scroll-behavior:auto;overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:auto;contain:layout paint}
 #items .row{animation:none}
 nav:before{transition:transform .19s var(--ease)}
 dialog::backdrop{backdrop-filter:none}
@@ -82,8 +81,6 @@ button{transition:transform .13s var(--ease),color .14s,background-color .14s}
 }
 @media(prefers-reduced-motion:reduce){dialog[open],nav:before{animation:none;transition:none}}
 
-header img{height:27px}
-.landing header img{visibility:hidden}
 .landing .relay-art *{animation-play-state:paused!important}
 #mode{margin:8px 0;width:100%;min-height:50px;height:auto;padding:12px 14px;gap:12px;text-align:left;white-space:normal;line-height:1.35;background:#ffffff06;border:1px solid var(--line);border-radius:14px}
 #mode svg{color:var(--accent)}
@@ -111,3 +108,31 @@ header img{height:27px}
 [data-theme=light] .routes button[aria-pressed=true]>svg:first-child{background:#277748;color:#fff}
 @keyframes rise{from{transform:translate3d(0,40%,0);opacity:0}}
 @media(prefers-reduced-motion:reduce){#routePicker[open]{animation:none}}
+
+#panel .relay-art{height:100%;width:auto;top:0;right:-2px}
+#panel{min-height:164px;display:flex;flex-direction:column;justify-content:center}
+#panel h1{max-width:calc(100% - 122px)}
+#panel #subtitle{max-width:calc(100% - 116px)}
+@media(max-width:385px){
+ #panel .relay-art{height:94%;top:3%;right:-3px}
+ #panel h1{max-width:calc(100% - 110px);font-size:18px}
+ #panel h1.long{font-size:16px}
+}
+@media(max-width:345px){
+ #panel .relay-art{height:85%;top:7.5%;right:-6px}
+ #panel h1{font-size:16px;max-width:calc(100% - 93px)}
+}
+
+#brandSlot{flex:none;position:relative;width:27px;height:27px;z-index:11}
+#brandMark{position:absolute;left:50%;top:50%;margin:-48px 0 0 -48px;width:96px;height:96px;border-radius:27px;background:#befb9a;transform:translate3d(0,0,0) scale(.28125);pointer-events:none}
+#brandMark svg{width:100%;height:100%}
+#curtain{display:none}
+.landing #curtain{display:grid;place-items:center;position:fixed;inset:0;z-index:10;background:var(--bg);touch-action:none}
+.landing #curtain span{position:absolute;top:calc(50% + 40px);font-size:32px;letter-spacing:-1.35px;font-weight:700;opacity:0}
+.landing #brandMark path{opacity:0}
+.landing #brandMark,.landing #brandMark path,.landing #curtain{will-change:transform,opacity}
+.landing main,.landing header{pointer-events:none}
+/* Avoid a translucent cover repainting the full list while the mark assembles. */
+.landing #curtain{isolation:isolate}
+#panel .relay-art{transform:translateZ(0)}
+#items>div{background:var(--surface)}

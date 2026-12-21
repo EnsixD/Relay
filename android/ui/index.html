@@ -11,8 +11,17 @@
 <script src="locale.js"></script>
 </head>
 <body>
+<div id="curtain" aria-hidden="true"><span>Relay</span></div>
 <header>
-  <img src="relay.svg" width="31" alt=""><b>Relay</b>
+  <div id="brandSlot" aria-hidden="true">
+    <div id="brandMark">
+      <svg viewBox="0 0 64 64" fill="none" stroke="#142016" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13 44 26 21c3-5 8-6 13-6h10"/>
+        <path d="M24 49l13-23h13"/>
+        <path d="M38 49l12-21"/>
+      </svg>
+    </div>
+  </div><b>Relay</b>
   <button id="prefs" aria-label="Настройки" title="Настройки" data-icon="prefs"></button>
   <button id="help" aria-label="Как пользоваться" title="Как пользоваться" data-icon="help"></button>
 
@@ -21,12 +30,18 @@
 </header>
 <main>
 <section id="panel">
-  <svg class="relay-art" viewBox="0 0 196 168" fill="none" aria-hidden="true">
+  <svg class="relay-art" viewBox="0 0 248 168" fill="none" aria-hidden="true">
     <defs>
-      <pattern id="grid" width="48" height="24" patternUnits="userSpaceOnUse">
-        <path d="M0 0 48 24M48 0 0 24" stroke="#beffdc" stroke-opacity=".14" stroke-width=".7"/>
-        <path d="m22 12 2-1 2 1-2 1Z" fill="#c2ffd9" opacity=".45"/>
-      </pattern>
+      <linearGradient id="track" x1="0" x2="1" gradientUnits="userSpaceOnUse" gradientTransform="scale(248 1)">
+        <stop stop-color="#bfffdc" stop-opacity="0"/>
+        <stop offset=".32" stop-color="#91d3b8" stop-opacity=".44"/>
+        <stop offset="1" stop-color="#acf7c8" stop-opacity=".62"/>
+      </linearGradient>
+      <linearGradient id="beam" x1="0" x2="1" gradientUnits="userSpaceOnUse" gradientTransform="scale(248 1)">
+        <stop offset=".15" stop-color="#ceffb6" stop-opacity="0"/>
+        <stop offset=".46" stop-color="#d6ffbb" stop-opacity=".82"/>
+        <stop offset="1" stop-color="#eaffce"/>
+      </linearGradient>
       <linearGradient id="glass" x2=".95" y2=".38">
         <stop stop-color="#487566"/><stop offset=".52" stop-color="#639276"/><stop offset="1" stop-color="#386e61"/>
       </linearGradient>
@@ -43,16 +58,25 @@
         <use href="#face" fill="url(#glass)" stroke="#a2eabb"/>
         <path d="M-43 12 -23 22M14 25l4-2m4-2 4-2m4-2 4-2" stroke="#d3ffce" stroke-width="1.6" stroke-linecap="round"/>
       </g>
+      <g id="traces">
+        <path d="M-18 -3H43Q49 -3 55 3L87 35H108L145 72 M12 -29L69 28H103L144 69 M67 -18L106 21H119L159 61"/>
+        <path d="M-8 68H80L132 94 M11 91H65L105 111H159 M-18 105H61L95 122H151 M-5 199L68 126H87L153 93"/>
+        <path d="M-3 215L75 137H94L146 111 M65 192L109 148H119L162 127 M85 204L134 155H151L178 128"/>
+        <path d="M124 -22L171 25V62 M158 -11L185 16V52 M198 58L228 28V12L262 -22 M208 65L237 36V23L276 -16"/>
+        <path d="M184 99L261 60H294 M200 101L254 74H286 M193 105L255 136H291 M179 109L231 135V149L269 187 M176 117L220 139V158L242 180 M182 129L206 153V192 M168 137V185"/>
+      </g>
     </defs>
-    <path d="M0 0h196v168H0z" fill="url(#grid)"/>
-    <g stroke="#9cf9bc" stroke-width="1.2">
-      <path d="M-8 48 105 104 214 50 M-8 160 105 104 221 162 M105 -8v95m0 8v89" opacity=".37"/>
-      <path class="packet pa" d="M-2 51 18 61"/>
-      <path class="packet pb" d="M139 87 159 77"/>
-      <path class="packet pc" d="M159 131 139 121"/>
-      <path class="packet pd" d="M55 129 35 139"/>
+    <g class="circuit" stroke-linecap="round" stroke-linejoin="round">
+      <use href="#traces" class="rails"/>
+      <use href="#traces" class="pulses"/>
+      <g class="pads">
+        <circle cx="87" cy="35" r="2"/><circle cx="106" cy="21" r="1.6"/>
+        <circle cx="80" cy="68" r="2"/><circle cx="75" cy="137" r="1.6"/>
+        <circle cx="109" cy="148" r="2"/><circle cx="171" cy="25" r="1.8"/>
+        <circle cx="228" cy="28" r="1.9"/><circle cx="220" cy="158" r="2"/>
+      </g>
     </g>
-    <g transform="translate(105 112)">
+    <g transform="translate(165 108)">
       <use href="#face" fill="#142e2b" stroke="#73cc9e" stroke-opacity=".55" transform="translate(0 10) scale(1.13)"/>
       <g class="tier base"><use href="#blade"/></g>
       <g transform="translate(0 -25)"><g class="tier middle"><use href="#blade"/><use href="#face" fill="#aafdb4" class="signal"/></g></g>
@@ -61,7 +85,7 @@
           <use href="#blade"/>
           <use href="#face" fill="url(#lid)" stroke="#ddffdf" stroke-width="1.3"/>
           <use href="#face" transform="scale(.86)" stroke="#efffe7" stroke-opacity=".6"/>
-          <path transform="matrix(.74 .37 -.74 .37 0 -24)" d="M13 44 26 21c3-5 8-6 13-6h10M24 49l13-23h13M38 49l12-21" stroke="#214c3b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path class="brand-stroke" transform="matrix(.79 .395 -.79 .395 0 -25.28)" d="M13 44 26 21c3-5 8-6 13-6h10M24 49l13-23h13M38 49l12-21" stroke="#214c3b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
         </g>
       </g>
     </g>
@@ -83,7 +107,7 @@
 </nav>
 <div id="urlForm" hidden><input type="text" inputmode="url" aria-label="Адрес сайта" placeholder="https://example.org" required><button data-icon="arrow" aria-label="Открыть сайт"></button></div><div class="caption"><span id="category">Приложения</span><span id="auto" title="Запускать через прокси из обычного меню">Автопрокси</span></div>
 <div id="items"></div>
-<footer><span data-icon="info"></span><span id="hint"></span></footer>
+
 </main>
 <dialog id="editor" aria-labelledby="editTitle">
   <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>

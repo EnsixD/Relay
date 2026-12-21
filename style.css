@@ -21,29 +21,25 @@ header img{width:27px}
 main{width:100%;max-width:760px;margin:0 auto;overflow:auto;padding:0 16px 13px;flex:1;min-height:0;display:flex;flex-direction:column}
 main>*{flex:none}
 #panel{position:relative;overflow:hidden;isolation:isolate;border:1px solid #446056;background:linear-gradient(107deg,#2c3f3a 20%,#28453e 63%,#355d50);border-radius:18px;padding:17px 18px}
-.relay-art{position:absolute;height:100%;width:auto;right:-2px;top:0;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 23%);pointer-events:none}
-#panel{--rate:5.8s}
-.signal{opacity:.08}
-.packet{opacity:0}
-#panel.busy{--rate:1.75s}
-#panel.ok{--rate:3.8s}
-#panel.bad .relay-art{filter:saturate(.25)}
-.tier{animation:stack var(--rate) cubic-bezier(.45,0,.4,1) infinite}
-.base{--lift:2px}
-.middle{--lift:-3px;animation-delay:-.22s}
-.top{--lift:-8px;animation-delay:-.44s}
-.signal{animation:signal var(--rate) ease-in-out infinite}
-.packet{stroke:#d1ffb7;stroke-width:2;stroke-linecap:round;animation:travel var(--rate) cubic-bezier(.36,0,.29,1) infinite both}
-.pa{--dx:72px;--dy:36px}
-.pb{--dx:64px;--dy:-32px;animation-delay:calc(var(--rate)*.38)}
-.pc{--dx:60px;--dy:30px;animation-delay:calc(var(--rate)*.5)}
-.pd{--dx:-70px;--dy:35px;animation-delay:calc(var(--rate)*.13)}
-#panel:not(.busy) .tier,#panel:not(.busy) .signal,#panel:not(.busy) .packet{animation-iteration-count:2}
-@keyframes stack{0%,100%{transform:translateY(0)}48%{transform:translateY(var(--lift))}}
-@keyframes travel{0%{opacity:0;transform:translate(0,0)}10%,26%{opacity:1}38%,100%{opacity:0;transform:translate(var(--dx),var(--dy))}}
-@keyframes signal{0%,100%{opacity:.08}45%{opacity:.72}}
-body.paused #panel *,body:has(dialog[open]) #panel *,#panel.bad .relay-art *{animation-play-state:paused!important}
-@media(prefers-reduced-motion:reduce){.packet{opacity:0}.signal{opacity:.35}}
+.relay-art{position:absolute;height:100%;width:auto;right:0;top:0;z-index:-1;overflow:visible;pointer-events:none}
+/* The static lines and moving dashes share the exact same path geometry. */
+.rails{stroke:url(#track);stroke-width:1}
+.pads{fill:#b9efc6;opacity:.72}
+.pulses{stroke:url(#beam);stroke-width:1.55;stroke-dasharray:12 65 4 87;animation:flow 1.65s linear infinite}
+#panel.ok .pulses{animation-duration:1.34s}
+#panel.busy .pulses{animation-duration:1s}
+[data-theme=light] .rails{stroke:#3a8569;opacity:.32}
+[data-theme=light] .pads{fill:#51836a}
+[data-theme=light] .pulses{stroke:#337858;opacity:.72}
+.brand-stroke{transition:stroke .38s var(--ease)}
+#panel.ok .brand-stroke{stroke:#ea2536}
+.top,.middle{animation:stack 3.8s ease-in-out infinite}
+.middle{--lift:-1.6px;animation-delay:-.21s}
+.top{--lift:-5px}
+.signal{opacity:.16}
+@keyframes stack{0%,100%{transform:translateY(0)}50%{transform:translateY(var(--lift))}}
+@keyframes flow{to{stroke-dashoffset:-168}}
+body.paused #panel *,body:has(dialog[open]) #panel *{animation-play-state:paused!important}
 #status{display:flex;align-items:center;gap:9px;color:#d2ded7;font-size:13px}
 #status strong{font-weight:550}
 #status span{margin-left:3px;width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 4px #ffffff10;transition:background .22s}
@@ -98,7 +94,14 @@ small{display:block;color:var(--muted);margin-top:2px;font-weight:400;font-size:
 footer{color:var(--muted);display:flex;align-items:flex-start;gap:9px;font-size:13px;line-height:1.45;margin:12px 4px 0}
 footer svg{width:17px;height:17px;margin-top:1px}
 dialog{background:#1b1e20;color:inherit;border:1px solid #383e40;padding:26px;width:min(460px,90vw);border-radius:21px;box-shadow:0 24px 80px #0008}
-dialog[open],#toast,.enter .row{animation:in .28s var(--ease) backwards}
+#toast{animation:in .22s var(--ease) backwards}
+dialog[open]{animation:sheet-in .235s cubic-bezier(.19,.86,.27,1) both;box-shadow:0 10px 24px #0003}
+dialog[open]::backdrop{animation:shade-in .19s ease-out both}
+@keyframes sheet-in{from{transform:translate3d(0,14px,0);opacity:0}}
+@keyframes shade-in{from{opacity:0}}
+#items{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#79898559 transparent}
+#items>div{contain:layout paint}
+@media(prefers-reduced-motion:no-preference){#items{scroll-behavior:smooth}}
 dialog::backdrop{background:#091012c7}
 button.dismiss[data-icon]{position:absolute;top:15px;right:15px}
 h2{font-size:22px;letter-spacing:-.6px;margin-bottom:20px}
@@ -119,9 +122,6 @@ form p{font-size:13px}
 #error{font-size:14px;margin-top:12px}
 #guide p+p{margin-top:16px}
 #toast{position:fixed;bottom:22px;left:50%;translate:-50%;width:max-content;max-width:85vw;padding:15px 20px;border:1px solid #4d5351;background:#272b2c;color:white;border-radius:15px;box-shadow:0 8px 36px #0009;line-height:1.5;font-size:14px}
-.enter .row:nth-child(2){animation-delay:35ms}
-.enter .row:nth-child(3){animation-delay:70ms}
-.enter .row:nth-child(n+4){animation-delay:105ms}
 @keyframes in{from{opacity:0;transform:translateY(7px)}}
 @keyframes pulse{to{opacity:.3}}
 @keyframes rotate{to{transform:rotate(360deg)}}
@@ -172,8 +172,8 @@ progress{accent-color:var(--accent);width:100%;height:8px}
   #panel{padding:16px 14px}
   .actions{gap:5px}
   .actions button{gap:5px;padding:0 9px}
-  .relay-art{height:92%;top:4%}
-  .relay-art{right:-16px}
+  .relay-art{height:94%;top:3%;right:-3px}
+
   h1{font-size:22px;max-width:calc(100% - 116px)}
   nav button{gap:5px}
   .row{padding:0 9px;gap:8px}
@@ -251,4 +251,9 @@ dialog:has(#feedback:not([hidden])) .bottom{position:static;margin-bottom:4px}
 }
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{transition:none!important;animation:none!important}
+}
+#items{display:flex;flex-direction:column;overflow:hidden}
+#items>div{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#79898559 transparent}
+@media(prefers-reduced-motion:no-preference){
+ #items>div{scroll-behavior:smooth}
 }

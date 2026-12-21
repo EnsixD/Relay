@@ -262,11 +262,9 @@ run({action:'state'})
 
 // Keep the decorative motion off while the window is hidden.
 function syncMotion(){
- document.body.classList.toggle('paused',document.hidden||!document.hasFocus())
+ document.body.classList.toggle('paused',document.hidden)
 }
 document.addEventListener('visibilitychange',syncMotion)
-window.addEventListener('focus',syncMotion)
-window.addEventListener('blur',syncMotion)
 syncMotion()
 const settings=$('#settings'),vps=$('#vps'),feedback=$('#feedback'),mode=$('#mode'),raw=$('#raw')
 let folder=''
