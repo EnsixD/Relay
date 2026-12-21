@@ -41,3 +41,7 @@
 [data-theme=light] .tick+.tick{border-color:#d9e5de}
 [data-theme=light] #close:hover{background:#a33f42;color:white}
 @media(max-width:380px){.choice button{min-width:65px;padding:0 7px}}
+[data-theme=light] dialog input:not([type=checkbox],[type=radio],#address),
+[data-theme=light] #address,[data-theme=light] #urlForm input{background:#fff;color:#192b25;border-color:#bacdc1}
+[data-theme=light] dialog input::placeholder,[data-theme=light] textarea::placeholder{color:#66776d}
+[data-theme=light] #bypass:checked{box-shadow:none}

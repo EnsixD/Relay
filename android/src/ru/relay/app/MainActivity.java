@@ -55,15 +55,6 @@ public class MainActivity extends Activity {
         });
         ui.addJavascriptInterface(new Bridge(),"Native");
         setContentView(ui);
-        // Hand the first frame directly to WebView. Never wait for proxy checks.
-        long until=SystemClock.uptimeMillis()+1400;
-        ui.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
-            @Override public boolean onPreDraw(){
-                if(!ready&&SystemClock.uptimeMillis()<until)return false;
-                ui.getViewTreeObserver().removeOnPreDrawListener(this);
-                return true;
-            }
-        });
         ui.loadUrl(HOME);
         IntentFilter filter=new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);filter.addAction(Intent.ACTION_PACKAGE_REPLACED);filter.addDataScheme("package");
