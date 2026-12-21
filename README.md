@@ -2,13 +2,13 @@
 
 <p align="center">
   <a href="https://github.com/EnsixD/Relay/releases/latest/download/Relay-Android.apk"><b>Download Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/latest/download/relay-ai-1.0.1-1-x86_64.pkg.tar.zst"><b>Download Arch Linux package</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/latest/download/relay-ai-1.0.2-1-x86_64.pkg.tar.zst"><b>Download Arch Linux package</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
 # Relay
 
-Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. On Linux, launch desktop apps, Firefox profiles and terminal tools. On Android, browse HTTPS sites through Relay or connect Telegram to the local SOCKS5 proxy. Your device keeps its regular network settings.
+Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. On Linux, launch desktop apps, Firefox tabs and terminal tools. On Android, browse HTTPS sites through Relay or connect Telegram to the local SOCKS5 proxy. Your device keeps its regular network settings.
 
 <p align="center">
   <img src="docs/dark.png" width="46%" alt="Apps tab on Arch Linux in dark mode">
@@ -22,10 +22,10 @@ Both screenshots show the **Apps** tab on Arch Linux. English and dark mode are 
 
 | Feature | Arch Linux | Android |
 | --- | --- | --- |
-| Proxy browsing | Separate Firefox profiles | In-app HTTPS browser |
+| Proxy browsing | Your regular Firefox window | In-app HTTPS browser |
 | Installed apps | Launcher and supported client settings | Normal app launch, plus Telegram SOCKS5 |
 | Missing apps | Official download pages | Google Play |
-| Routes | PAC, exclusions and HAPP rules | Domain exclusions and HAPP rules |
+| Routes | Domain exclusions and HAPP rules | Domain exclusions and HAPP rules |
 | Background operation | Tray and optional login startup | Telegram foreground service |
 | Provision a VPS | SSH installer | Use an existing proxy |
 | Terminal tools | Codex CLI and Claude Code in Fish | — |
@@ -37,10 +37,10 @@ Both screenshots show the **Apps** tab on Arch Linux. English and dark mode are 
 Download the package from [Releases](https://github.com/EnsixD/Relay/releases/latest). In the download directory, run
 
 ```sh
-sudo pacman -U ./relay-ai-1.0.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./relay-ai-1.0.2-1-x86_64.pkg.tar.zst
 ```
 
-Open **Relay** from your application menu or run `relay-ai`. Tested on **Arch Linux with Hyprland**. The package uses Electron 43, Python, GTK and Ayatana AppIndicator. Firefox and Fish are optional.
+Open **Relay** from your application menu or run `relay-ai`. Tested on **Arch Linux with Hyprland**. The package uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator. Firefox and Fish are optional.
 
 ### Android · 9 and newer
 
@@ -51,7 +51,7 @@ Download **Relay-Android.apk** from the same release. Open it and allow installa
 ## First connection
 
 1. Choose **Add proxy**, paste the address and select the protocol. A URL prefix selects the protocol automatically.
-2. Choose **Check and save**. Relay requests your public IP from ipify through the new proxy. If the check fails, the previous connection stays saved.
+2. Choose **Check and save**. Relay checks your public IP through the new proxy using ipify, with AWS Check IP as a fallback. If the check fails, the previous connection stays saved.
 3. Pick a service. **Install** opens the official download page or store listing. Relay checks again after installation and changes the button to **Open** when it finds a compatible client.
 
 | Accepted format | Example |
@@ -66,7 +66,11 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 - **Open** runs the selected app once with proxy settings. Fully quit an existing instance first, including its tray process.
 - **Auto proxy** creates a user launcher or Fish command. Reopen the app from the menu or start a new Fish shell. Existing custom launchers and functions are preserved.
-- **Web** uses dedicated Firefox profiles. **Terminal** supports Codex CLI and Claude Code. Closing the window leaves the proxy and tray running.
+- **Web** opens new tabs in your regular Firefox session. Quit Firefox once before first use, then start it through Relay. Keep Firefox set to **Use system proxy settings**. On Arch, Relay gives the browser a private dconf proxy configuration without changing your desktop proxy or Firefox profile. **Terminal** supports Codex CLI and Claude Code. Closing the window leaves the proxy and tray running.
+
+### Disconnect and reconnect
+
+**Disconnect** stops the local proxy and keeps your saved connection. The app remembers this choice after restart. **Connect** checks the saved proxy and resumes routing. In the Linux tray, **Disconnect and quit** also exits the window and tray. Firefox launched by Relay returns to a direct connection. Restart other clients to discard old proxy flags and disable SOCKS5 inside Telegram if needed. Other VPN clients can still route traffic independently.
 
 ### Routing
 
@@ -88,7 +92,7 @@ The remote service is named `relay-ai-proxy.service`. A user service may need li
 
 ### Move a VPS connection to Android
 
-On Linux, open **Settings → Copy VPS link** after installing a proxy. The link contains your proxy password and the public certificate used to verify this server. Keep it private. On Android, paste the complete line into **Add proxy → Check and save**. The certificate applies only to the proxy connection. HTTPS sites still use the Android system trust store.
+On Linux, open **Settings → Copy VPS link** after installing a proxy. The link contains your proxy password and the SHA-256 fingerprint of the server certificate. Keep it private. On Android, paste the complete line into **Add proxy → Check and save**. Relay verifies the server certificate against this fingerprint before sending credentials. Older links containing the full certificate are still accepted. HTTPS sites still use the Android system trust store.
 
 Relay restricts the selected private SSH key to owner-only access if necessary. Select a regular file you own, without the .pub suffix. Verify the SSH fingerprint independently before deployment.
 

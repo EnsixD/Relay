@@ -1,11 +1,11 @@
 pkgname=relay-ai
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="Relay — app-specific proxy launcher for Linux"
 arch=('x86_64')
 url="https://github.com/EnsixD/Relay"
 license=('PolyForm-Noncommercial-1.0.0')
-depends=('electron43' 'python' 'python-gobject' 'gtk3' 'libayatana-appindicator' 'python-requests' 'curl' 'openssh' 'sshpass')
+depends=('dconf' 'electron43' 'python' 'python-gobject' 'gtk3' 'libayatana-appindicator' 'python-requests' 'curl' 'openssh' 'sshpass')
 makedepends=('go')
 optdepends=('firefox: isolated web profiles' 'fish: CLI wrappers' 'foot: launch CLI tools in a terminal' 'libnotify: launcher errors')
 options=('!strip' '!debug')
