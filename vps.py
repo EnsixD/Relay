@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess as sp
 import tempfile
+import stat
 
 class Problem(Exception):
     pass
@@ -49,6 +50,49 @@ def options(info, hosts):
             '-o','GlobalKnownHostsFile=/dev/null','-o','UserKnownHostsFile='+str(hosts),
             '-o','UpdateHostKeys=no','-o','ForwardAgent=no','-o','NumberOfPasswordPrompts=1']
 
+def prepare_identity(identity):
+    """Narrow access only on an owned, single-link private key explicitly chosen by the user."""
+    path=Path(identity).expanduser()
+    if not path.is_absolute() or path.suffix=='.pub':
+        raise Problem('Выберите закрытый ключ без расширения .pub.')
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        try:
+            meta=os.fstat(fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid() or meta.st_nlink!=1 or meta.st_size>1048576:
+                raise Problem('Выберите собственный файл закрытого ключа без ссылок.')
+            head=os.read(fd,96).split(b'\n',1)[0].strip()
+            if not re.fullmatch(rb'-----BEGIN (?:OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----',head):
+                raise Problem('Выберите закрытый ключ без расширения .pub.')
+            if meta.st_mode & 0o077:
+                os.fchmod(fd,0o600)
+                if os.fstat(fd).st_mode & 0o077:
+                    raise Problem('Не удалось ограничить права ключа. Перенесите его в ~/.ssh и задайте 0600.')
+        finally:
+            os.close(fd)
+    except OSError:
+        raise Problem('Не удалось открыть ключ. Выберите доступный файл без символических ссылок.') from None
+    return path
+
+def ssh_failure(code,detail):
+    if code==72:
+        raise Problem('Relay уже установлен на сервере. Используйте сохранённое подключение.')
+    if code==73:
+        raise Problem('На VPS не найдены OpenSSL или tar.')
+    if code==74:
+        raise Problem('Служба systemd недоступна для этого пользователя.')
+    if code==75:
+        raise Problem('Служба Relay не запустилась. Проверьте порт и версию systemd.')
+    if code==255 or code==5:
+        if b'host key verification failed' in detail.lower():
+            raise Problem('Ключ сервера изменился. Повторно сверьте отпечаток с данными VPS.')
+        if b'invalid format' in detail.lower() or b'error in libcrypto' in detail.lower():
+            raise Problem('Неверный формат закрытого SSH-ключа.')
+        if b'permission denied' in detail.lower() or code==5:
+            raise Problem('SSH отклонил вход. Проверьте логин и ключ. Для ключа с парольной фразой используйте SSH-агент.')
+        raise Problem('Соединение с SSH прервано. Проверьте адрес, порт и доступность сервера.')
+    raise Problem('Установка службы на VPS завершилась с ошибкой. Проверьте права пользователя и доступность systemd.')
+
 def ssh(info,req,command,payload=b'',timeout=25):
     password=req.get('password','')
     identity=req.get('identity','').strip()
@@ -65,19 +109,17 @@ def ssh(info,req,command,payload=b'',timeout=25):
         else:
             args+=['-o','BatchMode=yes']
             if identity:
-                key=Path(identity).expanduser()
-                if not key.is_absolute() or not key.is_file():
-                    raise Problem('Выберите файл закрытого ключа.')
+                key=prepare_identity(identity)
                 args+=['-i',str(key),'-o','IdentitiesOnly=yes']
         try:
-            proc=sp.run([*args,info['server'],command],input=payload,stdout=sp.PIPE,stderr=sp.DEVNULL,
+            proc=sp.run([*args,info['server'],command],input=payload,stdout=sp.PIPE,stderr=sp.PIPE,
                         pass_fds=(rd,) if rd is not None else (),timeout=timeout)
+        except sp.TimeoutExpired:
+            raise Problem('Сервер SSH не ответил вовремя.') from None
         finally:
             if rd is not None:os.close(rd)
-    if proc.returncode==72:
-        raise Problem('Relay уже установлен на сервере. Используйте сохранённое подключение.')
     if proc.returncode:
-        raise Problem('Ошибка SSH. Проверьте вход, доступность systemd и OpenSSL. Для защищённого ключа используйте ssh-agent.')
+        ssh_failure(proc.returncode,proc.stderr)
     return proc.stdout
 
 INSTALL=r"""
@@ -95,8 +137,8 @@ fi
 case "$dir" in *[!A-Za-z0-9_./-]*) exit 1;; esac
 unit="$units/relay-ai-proxy.service"
 [ ! -e "$unit" ] && [ ! -e "$dir" ] || exit 72
-command -v openssl >/dev/null
-ctl show-environment >/dev/null
+command -v openssl >/dev/null && command -v tar >/dev/null || exit 73
+ctl show-environment >/dev/null || exit 74
 mkdir -p "$units" "$(dirname "$dir")"
 mkdir "$dir"
 cd "$dir"
@@ -132,9 +174,9 @@ if [ "$(id -u)" = 0 ]; then
  sed -i "/^\[Service\]/a DynamicUser=yes\\nPrivateTmp=yes\\nProtectSystem=strict\\nProtectHome=yes\\nLoadCredential=server.key:$dir/server.key\\nLoadCredential=config.json:$dir/config.json" "$unit"
 fi
 ctl daemon-reload
-ctl enable --now relay-ai-proxy.service >/dev/null
+ctl enable --now relay-ai-proxy.service >/dev/null || exit 75
 sleep 1
-ctl is-active --quiet relay-ai-proxy.service
+ctl is-active --quiet relay-ai-proxy.service || exit 75
 cat server.crt
 trap - EXIT
 """
@@ -151,6 +193,9 @@ def setup(info,req,root):
     if req.get('fingerprint')!=key['fingerprint']:
         raise Problem('Ключ сервера изменился. Повторно сверьте отпечаток с данными VPS.')
     info['hostkey']=key['hostkey']
+    if req.get('identity'):
+        progress('Проверка формата и прав SSH-ключа')
+        prepare_identity(req['identity'])
     progress('Проверка SSH и архитектуры сервера')
     arch=ssh(info,req,'uname -sm').strip()
     if arch not in (b'Linux x86_64',b'Linux aarch64'):

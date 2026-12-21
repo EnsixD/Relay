@@ -311,7 +311,7 @@ async function task(dialog,req){
    update()
  }catch(err){
    notice(err.message,true)
-   if(req.action==='vps')$('#retry').hidden=false
+   if(req.action==='vps'){const state=await window.relay.request({action:'state'});$('#retry').hidden=!state.backup}
    feedback.scrollIntoView({block:'nearest'})
  }finally{
    busy=false
@@ -370,7 +370,7 @@ $('#server').onclick=()=>{
 $('#auth').onchange=()=>{
  const auth=$('#auth').value
  $('#keyRow').hidden=auth!=='key';$('#sshPassword').hidden=auth!=='pass'
- $('#authHint').textContent=auth==='pass'?t('Пароль SSH не сохраняется.'):auth==='key'?t('Для ключа с парольной фразой выберите SSH-агент.'):t('Используем ssh-agent или ключ OpenSSH по умолчанию.')
+ $('#authHint').textContent=auth==='pass'?t('Пароль SSH не сохраняется.'):auth==='key'?t('Relay ограничит доступ к выбранному закрытому ключу до 0600, если он открыт другим пользователям. Для ключа с паролем выберите SSH-агент.'):t('Используем ssh-agent или ключ OpenSSH по умолчанию.')
  resetTrust()
 }
 vps.querySelectorAll('input:not(#accept)').forEach(el=>el.oninput=resetTrust)
