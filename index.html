@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file: data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Relay</title>
 <link rel="stylesheet" href="style.css">
@@ -21,18 +21,10 @@
 </header>
 <main>
 <section id="panel">
-  <svg class="relay-art" viewBox="0 0 248 168" fill="none" aria-hidden="true">
+  <div class="relay-art" aria-hidden="true">
+   <div class="circuits"><div class="wavefront"></div><div class="wavefront echo"></div></div>
+   <svg class="stack" viewBox="0 0 248 168" fill="none">
     <defs>
-      <linearGradient id="track" x1="0" x2="1" gradientUnits="userSpaceOnUse" gradientTransform="scale(248 1)">
-        <stop stop-color="#bfffdc" stop-opacity="0"/>
-        <stop offset=".32" stop-color="#91d3b8" stop-opacity=".44"/>
-        <stop offset="1" stop-color="#acf7c8" stop-opacity=".62"/>
-      </linearGradient>
-      <linearGradient id="beam" x1="0" x2="1" gradientUnits="userSpaceOnUse" gradientTransform="scale(248 1)">
-        <stop offset=".15" stop-color="#ceffb6" stop-opacity="0"/>
-        <stop offset=".46" stop-color="#d6ffbb" stop-opacity=".82"/>
-        <stop offset="1" stop-color="#eaffce"/>
-      </linearGradient>
       <linearGradient id="glass" x2=".95" y2=".38">
         <stop stop-color="#487566"/><stop offset=".52" stop-color="#639276"/><stop offset="1" stop-color="#386e61"/>
       </linearGradient>
@@ -49,24 +41,7 @@
         <use href="#face" fill="url(#glass)" stroke="#a2eabb"/>
         <path d="M-43 12 -23 22M14 25l4-2m4-2 4-2m4-2 4-2" stroke="#d3ffce" stroke-width="1.6" stroke-linecap="round"/>
       </g>
-      <g id="traces">
-        <path d="M-18 -3H43Q49 -3 55 3L87 35H108L145 72 M12 -29L69 28H103L144 69 M67 -18L106 21H119L159 61"/>
-        <path d="M-8 68H80L132 94 M11 91H65L105 111H159 M-18 105H61L95 122H151 M-5 199L68 126H87L153 93"/>
-        <path d="M-3 215L75 137H94L146 111 M65 192L109 148H119L162 127 M85 204L134 155H151L178 128"/>
-        <path d="M124 -22L171 25V62 M158 -11L185 16V52 M198 58L228 28V12L262 -22 M208 65L237 36V23L276 -16"/>
-        <path d="M184 99L261 60H294 M200 101L254 74H286 M193 105L255 136H291 M179 109L231 135V149L269 187 M176 117L220 139V158L242 180 M182 129L206 153V192 M168 137V185"/>
-      </g>
     </defs>
-    <g class="circuit" stroke-linecap="round" stroke-linejoin="round">
-      <use href="#traces" class="rails"/>
-      <use href="#traces" class="pulses"/>
-      <g class="pads">
-        <circle cx="87" cy="35" r="2"/><circle cx="106" cy="21" r="1.6"/>
-        <circle cx="80" cy="68" r="2"/><circle cx="75" cy="137" r="1.6"/>
-        <circle cx="109" cy="148" r="2"/><circle cx="171" cy="25" r="1.8"/>
-        <circle cx="228" cy="28" r="1.9"/><circle cx="220" cy="158" r="2"/>
-      </g>
-    </g>
     <g transform="translate(165 108)">
       <use href="#face" fill="#142e2b" stroke="#73cc9e" stroke-opacity=".55" transform="translate(0 10) scale(1.13)"/>
       <g class="tier base"><use href="#blade"/></g>
@@ -80,7 +55,8 @@
         </g>
       </g>
     </g>
-  </svg>
+   </svg>
+  </div>
   <div id="status" role="status"><span></span><strong>Нет подключения</strong></div>
   <h1>Прокси не настроен</h1>
   <p id="subtitle">HTTP, HTTPS или SOCKS5</p>

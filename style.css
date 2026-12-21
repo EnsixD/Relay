@@ -21,24 +21,37 @@ header img{width:27px}
 main{width:100%;max-width:760px;margin:0 auto;overflow:auto;padding:0 16px 13px;flex:1;min-height:0;display:flex;flex-direction:column}
 main>*{flex:none}
 #panel{position:relative;overflow:hidden;isolation:isolate;border:1px solid #446056;background:linear-gradient(107deg,#2c3f3a 20%,#28453e 63%,#355d50);border-radius:18px;padding:17px 18px}
-.relay-art{position:absolute;height:100%;width:auto;right:0;top:0;z-index:-1;overflow:visible;pointer-events:none}
-/* The static lines and moving dashes share the exact same path geometry. */
-.rails{stroke:url(#track);stroke-width:1}
-.pads{fill:#b9efc6;opacity:.72}
-.pulses{stroke:url(#beam);stroke-width:1.55;stroke-dasharray:12 65 4 87;animation:flow 1.65s linear infinite}
-#panel.ok .pulses{animation-duration:1.34s}
-#panel.busy .pulses{animation-duration:1s}
-[data-theme=light] .rails{stroke:#3a8569;opacity:.32}
-[data-theme=light] .pads{fill:#51836a}
-[data-theme=light] .pulses{stroke:#337858;opacity:.72}
-.brand-stroke{transition:stroke .38s var(--ease)}
+.relay-art{position:absolute;height:100%;aspect-ratio:248/168;right:0;top:0;z-index:-1;pointer-events:none}
+.stack,.circuits{position:absolute;inset:0;width:100%;height:100%}
+/* A single stationary vector mask cuts both the tracks and the light.
+   Two prepainted rings move underneath without redrawing any path. */
+.circuits{
+  --trace:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 248 168%22 fill=%22none%22%3E %3Cdefs%3E%3ClinearGradient id=%22fade%22%3E%3Cstop stop-color=%22white%22 stop-opacity=%220%22/%3E%3Cstop offset=%22.46%22 stop-color=%22white%22/%3E%3C/linearGradient%3E%3C/defs%3E %3Cpath stroke=%22url%28%23fade%29%22 stroke-width=%221.25%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22 d=%22 M-10 15H54Q61 15 65 19L91 45Q95 49 103 49H138 M30 -12L73 31Q77 35 85 35H113Q117 35 122 40L153 71 M79 -12L108 17Q112 21 117 21H134Q139 21 144 26L166 48 M-10 67H85Q92 67 97 72L127 102 M-10 88H68Q75 88 80 93L101 114Q105 118 114 118H155 M-5 177L42 130Q47 125 55 125H82Q90 125 95 120L129 86 M34 185L75 144Q80 139 87 139H109Q114 139 118 135L146 107 M95 185L120 160Q124 156 131 156H139Q145 156 149 152L175 126 M139 -12L169 18Q174 23 174 31V63 M193 -8V16Q193 22 188 27L165 50 M232 -9V16Q232 22 227 27L201 53 M201 71L258 14 M198 98L229 67Q233 63 240 63H260 M195 111H213Q220 111 224 115L260 151 M205 89H230Q236 89 241 94L263 116 M192 118L218 144Q223 149 223 156V181 M182 129L197 144Q202 149 202 156V181 M168 137V185%22/%3E %3Cg fill=%22white%22%3E%3Ccircle cx=%2291%22 cy=%2245%22 r=%221.75%22/%3E%3Ccircle cx=%22114%22 cy=%22118%22 r=%221.8%22/%3E%3Ccircle cx=%22109%22 cy=%22139%22 r=%221.75%22/%3E%3Ccircle cx=%22134%22 cy=%2221%22 r=%221.8%22/%3E%3Ccircle cx=%22232%22 cy=%2216%22 r=%221.75%22/%3E%3Ccircle cx=%22230%22 cy=%2289%22 r=%221.75%22/%3E%3Ccircle cx=%22223%22 cy=%22156%22 r=%221.7%22/%3E%3C/g%3E%3C/svg%3E");
+  -webkit-mask:var(--trace) center / 100% 100% no-repeat;
+  mask:var(--trace) center / 100% 100% no-repeat;
+  background:#96cfb343;
+  color:#d5ffb3;
+  overflow:hidden
+}
+[data-theme=light] .circuits{background:#3a85693d;color:#228353}
+.wavefront{
+ position:absolute;width:132%;height:182%;left:.53%;top:-39%;
+ background:radial-gradient(ellipse closest-side,transparent 48%,currentColor 78%,transparent 100%);
+ animation:ripple 5.2s cubic-bezier(.3,.18,.56,.91) infinite;
+ opacity:0
+}
+.wavefront.echo{animation-delay:-2.6s}
+@keyframes ripple{
+ 0%{transform:scale3d(.17,.17,1);opacity:0}
+ 22%{opacity:.68}
+ 50%{opacity:.78}
+ 93%,100%{transform:scale3d(1.13,1.13,1);opacity:0}
+}
+.brand-stroke{transition:stroke .48s ease}
 #panel.ok .brand-stroke{stroke:#ea2536}
-.top,.middle{animation:stack 3.8s ease-in-out infinite}
-.middle{--lift:-1.6px;animation-delay:-.21s}
-.top{--lift:-5px}
+.top{animation:stack 5.2s ease-in-out infinite}
 .signal{opacity:.16}
-@keyframes stack{0%,100%{transform:translateY(0)}50%{transform:translateY(var(--lift))}}
-@keyframes flow{to{stroke-dashoffset:-168}}
+@keyframes stack{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 body.paused #panel *,body:has(dialog[open]) #panel *{animation-play-state:paused!important}
 #status{display:flex;align-items:center;gap:9px;color:#d2ded7;font-size:13px}
 #status strong{font-weight:550}
