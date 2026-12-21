@@ -25,6 +25,12 @@ else {
       if(action==='close') win.close()
       if(action==='min') win.minimize()
     })
+    let russian=false
+    ipcMain.on('language',(_,lang)=>{
+      russian=lang==='ru'
+      const file=path.join(app.getPath('userData'),'..','language')
+      fs.writeFile(file,russian?'ru':'en',()=>{})
+    })
     const downloads=new Map(Object.entries({
       'claude-desktop':'https://claude.com/download',chatgpt:'https://chatgpt.com/download/',
       antigravity:'https://antigravity.google/download','antigravity-ide':'https://antigravity.google/download',
@@ -56,7 +62,7 @@ else {
       return true
     })
     ipcMain.handle('choose',async(_,mode)=>{
-      const result=await dialog.showOpenDialog(win,{title:mode==='folder'?'Папка с GeoIP и GeoSite':'Выберите файл',
+      const result=await dialog.showOpenDialog(win,{title:mode==='folder'?(russian?'Папка с GeoIP и GeoSite':'GeoIP and GeoSite folder'):(russian?'Выберите файл':'Select a file'),
         properties:[mode==='folder'?'openDirectory':'openFile','showHiddenFiles']})
       const file=result.filePaths[0]
       if(!file)return ''

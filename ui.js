@@ -67,22 +67,22 @@ function toast(message){
 function update(){
  const p=data.proxy
  const pref=data.prefs
- if(pref)$('#route span').textContent=pref.profile?'HAPP · '+pref.profile.name:pref.selective?'PAC · Только выбранные сервисы':'Все сайты, кроме исключений'
+ if(pref)$('#route span').textContent=pref.profile?'HAPP · '+pref.profile.name:pref.selective?t('PAC · Только выбранные сервисы'):t('Все сайты, кроме исключений')
  const state=p?status:'idle'
  panel.className=state
- $('#status strong').textContent={idle:p?'Сохранён':'Нет подключения',busy:'Проверяем соединение',bad:'Ошибка проверки',ok:'Прокси работает'}[state]
- $('h1').textContent=p?(p.server.includes(':')?'['+p.server+']':p.server)+':'+p.server_port:'Прокси не настроен'
+ $('#status strong').textContent={idle:p?t('Сохранён'):t('Нет подключения'),busy:t('Проверяем соединение'),bad:t('Ошибка проверки'),ok:t('Прокси работает')}[state]
+ $('h1').textContent=p?(p.server.includes(':')?'['+p.server+']':p.server)+':'+p.server_port:t('Прокси не настроен')
  $('h1').title=$('h1').textContent
  $('h1').classList.toggle('long',!!p&&$('h1').textContent.length>18)
- $('#subtitle').textContent=p?p.scheme.toUpperCase()+'   ·   '+details:'HTTP, HTTPS или SOCKS5'
+ $('#subtitle').textContent=p?p.scheme.toUpperCase()+'   ·   '+details:t('HTTP, HTTPS или SOCKS5')
  $('#check').hidden=!p
- $('#edit').replaceChildren(icon(p?'edit':'plus'),p?'Изменить':'Добавить прокси')
+ $('#edit').replaceChildren(icon(p?'edit':'plus'),p?t('Изменить'):t('Добавить прокси'))
 }
 function render(animate=false){
  const web=tab==='web', cli=tab==='cli'
  $('#auto').hidden=web
- $('#category').textContent=web?'Сервисы в Firefox':cli?'Команды Fish':'Приложения'
- $('#hint').textContent=web?'Для каждого сервиса используется отдельный профиль Firefox.':cli?'Автопрокси действует в новых окнах Fish.':'Автопрокси работает при запуске из меню приложений.'
+ $('#category').textContent=web?t('Сервисы в Firefox'):cli?t('Команды Fish'):t('Приложения')
+ $('#hint').textContent=web?t('Для каждого сервиса используется отдельный профиль Firefox.'):cli?t('Автопрокси действует в новых окнах Fish.'):t('Автопрокси работает при запуске из меню приложений.')
  items.classList.toggle('enter',animate)
  items.replaceChildren();items.scrollTop=0
  for(const app of data.items.filter(a=>a.group===tab)){
@@ -100,19 +100,19 @@ function render(animate=false){
    name.className='name'
    name.textContent=app.name
    const sub=document.createElement('small')
-   sub.textContent=!app.found?(web?'Нужен Firefox':'Не установлено'):app.sub
+   sub.textContent=!app.found?(web?t('Нужен Firefox'):t('Не установлено')):app.sub
    if(sub.textContent)name.append(sub)
    const go=document.createElement('button')
    go.className='go'
    const install=!app.found
-   go.append(install?'Установить':'Открыть',icon('arrow'))
+   go.append(install?t('Установить'):t('Открыть'),icon('arrow'))
    go.setAttribute('aria-label',app.name+' — '+go.textContent)
    go.classList.toggle('install',install)
    go.onclick=async()=>{
      if(!install)return run({action:'open',key:app.key})
      try{
        if(!await window.relay.install(web?'firefox':app.key))throw Error()
-     }catch{toast('Не удалось открыть страницу загрузки')}
+     }catch{toast(t('Не удалось открыть страницу загрузки'))}
    }
    row.append(logo,name,go)
    if(!web&&(app.found||app.on)){
@@ -121,7 +121,7 @@ function render(animate=false){
      sw.dataset.key=app.key
      sw.setAttribute('role','switch')
      sw.setAttribute('aria-checked',app.on)
-     sw.title='Автопрокси для '+app.name
+     sw.title=t('Автопрокси для ')+app.name
      sw.setAttribute('aria-label',sw.title)
      sw.disabled=!app.found&&!app.on
      sw.onclick=()=>run({action:'toggle',key:app.key,on:!app.on},sw)
@@ -131,11 +131,11 @@ function render(animate=false){
  }
 }
 function edit(req){
- $('#eye').setAttribute('aria-label','Показать адрес')
+ $('#eye').setAttribute('aria-label',t('Показать адрес'))
  pending=req
  $('#error').hidden=true
  $('#forget').hidden=!data.proxy
- $('#editTitle').textContent=data.proxy?'Заменить прокси':'Добавить прокси'
+ $('#editTitle').textContent=data.proxy?t('Заменить прокси'):t('Добавить прокси')
  $('form').reset()
  field.type='password'
  $('#eye').setAttribute('aria-pressed',false)
@@ -145,44 +145,44 @@ function edit(req){
  field.focus()
 }
 async function run(req,sw){
- if(busy){toast('Дождитесь завершения проверки');return}
+ if(busy){toast(t('Дождитесь завершения проверки'));return}
  const action=req.action
  if(!data.proxy&&(action==='open'||req.on))return edit(req)
  busy=true
- if(action==='save')$('#save').textContent='Проверяем…'
- if(action==='check'){status='busy';details='Запрос к ipify…';update()}
+ if(action==='save')$('#save').textContent=t('Проверяем…')
+ if(action==='check'){status='busy';details=t('Запрос к ipify…');update()}
  $('#error').hidden=true
  $('#save').disabled=$('#check').disabled=$('#edit').disabled=busy
  let next
  try{
    const res=await window.relay.request(req)
-   if(res.error)throw Error(res.error)
+   if(res.error)throw Error(message(res.error))
    data=res
    if(action==='forget'){
-     status='idle';details='';editor.close();$('#confirm').close();toast('Прокси удалён')
+     status='idle';details='';editor.close();$('#confirm').close();toast(t('Прокси удалён'))
    }
    if(res.ip){
-     status='ok';details='IP '+res.ip+'   ·   '+res.ms+' мс'
-     if(action==='save'){toast('Прокси подключён · '+res.ip);next=pending;editor.close()}
+     status='ok';details='IP '+res.ip+'   ·   '+res.ms+t(' мс')
+     if(action==='save'){toast(t('Прокси подключён · ')+res.ip);next=pending;editor.close()}
    }
    if(action==='toggle'){
      const changed=sw||items.querySelector('[data-key="'+req.key+'"]')
      if(changed)changed.setAttribute('aria-checked',req.on)
-     toast((req.on?'Автопрокси включён. ':'Автопрокси выключен. ')+(['claude','codex'].includes(req.key)?'Откройте новый терминал Fish.':'Перезапустите приложение из меню.'))
+     toast((req.on?t('Автопрокси включён. '):t('Автопрокси выключен. '))+(['claude','codex'].includes(req.key)?t('Откройте новый терминал Fish.'):t('Перезапустите приложение из меню.')))
    }
-   if(action==='open')toast(req.key==='telegram'?'Подтвердите SOCKS5 в Telegram. Для отключения откройте настройки Telegram.':'Команда запуска отправлена')
+   if(action==='open')toast(req.key==='telegram'?t('Подтвердите SOCKS5 в Telegram. Для отключения откройте настройки Telegram.'):t('Команда запуска отправлена'))
    if(action==='state'||action==='forget')render(true)
    if(action==='state'&&data.proxy)next={action:'check'}
-   if(action==='check'&&req.changed)toast('Правила применены · IP '+res.ip)
+   if(action==='check'&&req.changed)toast(t('Правила применены · IP ')+res.ip)
  }catch(err){
-   if(action==='check'){status='bad';details='Связь не подтверждена'}
+   if(action==='check'){status='bad';details=t('Связь не подтверждена')}
    if($('#confirm').open)$('#confirm').close()
    if(editor.open){$('#error').textContent=err.message;$('#error').hidden=false}
    else toast(err.message)
  }finally{
    busy=false
    $('#save').disabled=$('#check').disabled=$('#edit').disabled=false
-   $('#save').textContent='Проверить и сохранить'
+   $('#save').textContent=t('Проверить и сохранить')
    update()
  }
  if(next)run(next)
@@ -198,7 +198,7 @@ $('nav').onclick=e=>{
 $('#edit').onclick=()=>edit()
 $('#check').onclick=()=>run({action:'check'})
 $('#help').onclick=()=>$('#guide').showModal()
-$('#close').onclick=()=>{if(!busy)window.relay.window('close');else toast('Операция ещё выполняется')}
+$('#close').onclick=()=>{if(!busy)window.relay.window('close');else toast(t('Операция ещё выполняется'))}
 $('#min').onclick=()=>window.relay.window('min')
 document.querySelectorAll('.dismiss').forEach(b=>b.onclick=()=>{if(!busy||b.closest('dialog').id==='guide')b.closest('dialog').close()})
 editor.oncancel=e=>{if(busy)e.preventDefault()}
@@ -208,7 +208,7 @@ $('#eye').onclick=()=>{
  field.type=hidden?'text':'password'
  $('#eye').setAttribute('aria-pressed',hidden)
  $('#eye').replaceChildren(icon(hidden?'hide':'eye'))
- $('#eye').setAttribute('aria-label',hidden?'Скрыть адрес':'Показать адрес')
+ $('#eye').setAttribute('aria-label',hidden?t('Скрыть адрес'):t('Показать адрес'))
 }
 field.oninput=()=>{
  const prefix=field.value.trim().match(/^(https?|socks5)h?:\/\//i)
@@ -257,7 +257,7 @@ function notice(text,error=false){
 }
 window.relay.onProgress(({progress,done,total})=>{
   const mb=x=>(x/1048576).toFixed(2)
-  notice(progress+(total?'  ·  '+Math.floor(100*done/total)+'%  ·  '+mb(done)+' / '+mb(total)+' МБ':done?'  ·  '+mb(done)+' МБ':''))
+  notice(message(progress)+(total?'  ·  '+Math.floor(100*done/total)+'%  ·  '+mb(done)+' / '+mb(total)+t(' МБ'):done?'  ·  '+mb(done)+t(' МБ'):''))
   const bar=$('#feedback progress')
   bar.hidden=false
   if(total){bar.max=total;bar.value=done}else bar.removeAttribute('value')
@@ -270,24 +270,24 @@ async function task(dialog,req){
  const controls=dialog.querySelectorAll('button,input,textarea,select')
  controls.forEach(c=>c.disabled=true)
  try{
-   notice('Проверяем…')
+   notice(t('Проверяем…'))
    const res=await window.relay.request(req)
-   if(res.error)throw Error(res.error)
+   if(res.error)throw Error(message(res.error))
    notice('')
    if(req.action==='scan'){
      $('#fingerprint').textContent=res.fingerprint
      $('#trust').hidden=false
-     $('#install').textContent='Установить и подключить'
+     $('#install').textContent=t('Установить и подключить')
      $('#accept').focus()
      return
    }
    data=res
    dialog.close()
    if(res.ip){
-     status='ok';details='IP '+res.ip+' · '+res.ms+' мс'
-     toast('HTTPS-прокси подключён · '+res.ip)
+     status='ok';details='IP '+res.ip+' · '+res.ms+t(' мс')
+     toast(t('HTTPS-прокси подключён · ')+res.ip)
    }else{
-     toast(res.prefs.profile?'Правила '+res.prefs.profile.name+' применены':'Настройки сохранены')
+     toast(res.prefs.profile?t('Правила ')+res.prefs.profile.name+t(' применены'):t('Настройки сохранены'))
    }
    update()
  }catch(err){
@@ -306,7 +306,7 @@ for(const dlg of [settings,vps]){
  dlg.onclose=()=>{notice('');$('#sshPassword').value='';raw.value=''}
 }
 function openSettings(){
- if(busy||!data.prefs)return toast('Дождитесь завершения проверки')
+ if(busy||!data.prefs)return toast(t('Дождитесь завершения проверки'))
  const p=data.prefs
  settings.append(feedback)
  $('#priority').checked=p.priority
@@ -315,7 +315,7 @@ function openSettings(){
  $('#direct').value=p.direct
  $('#force').value=p.force
  mode.value=p.profile?'profile':p.selective?'selected':'all'
- $('#profileInfo').textContent=p.profile?p.profile.name+'  ·  напрямую '+p.profile.counts.direct+'  ·  прокси '+p.profile.counts.proxy+'  ·  блок '+p.profile.counts.block:''
+ $('#profileInfo').textContent=p.profile?p.profile.name+t('  ·  напрямую ')+p.profile.counts.direct+t('  ·  прокси ')+p.profile.counts.proxy+t('  ·  блок ')+p.profile.counts.block:''
  $('#localPort').textContent=data.port?'HTTP / SOCKS5 · 127.0.0.1:'+data.port:''
  folder='';$('#folderLabel').textContent=''
  mode.onchange()
@@ -325,23 +325,23 @@ function openSettings(){
 $('#prefs').onclick=$('#route').onclick=openSettings
 mode.onchange=()=>{
  $('#importBox').hidden=mode.value!=='profile'
- $('#modeHint').textContent={profile:'Импорт списков Direct, Proxy и Block из HAPP.',selected:'ИИ, Telegram, Discord, YouTube, Instagram и другие сервисы через прокси. Остальные домены напрямую.',all:'Прокси для всех адресов в запущенных через Relay приложениях, с учётом исключений.'}[mode.value]
+ $('#modeHint').textContent={profile:t('Импорт списков Direct, Proxy и Block из HAPP.'),selected:t('ИИ, Telegram, Discord, YouTube, Instagram и другие сервисы через прокси. Остальные домены напрямую.'),all:t('Прокси для всех адресов в запущенных через Relay приложениях, с учётом исключений.')}[mode.value]
 }
-$('#builtin').onclick=()=>{raw.value='RoscomVPN';$('#profileInfo').textContent='RoscomVPN · 14 напрямую · 5 через прокси · 3 блокировки'}
-$('#jsonFile').onclick=async()=>{const v=await window.relay.choose('profile');if(v){raw.value=v;$('#profileInfo').textContent='Профиль выбран'}}
+$('#builtin').onclick=()=>{raw.value='RoscomVPN';$('#profileInfo').textContent=t('RoscomVPN · 14 напрямую · 5 через прокси · 3 блокировки')}
+$('#jsonFile').onclick=async()=>{const v=await window.relay.choose('profile');if(v){raw.value=v;$('#profileInfo').textContent=t('Профиль выбран')}}
 $('#geoFolder').onclick=async()=>{folder=await window.relay.choose('folder');$('#folderLabel').textContent=folder}
-raw.oninput=()=>$('#profileInfo').textContent=raw.value?'Профиль будет проверен перед применением':''
+raw.oninput=()=>$('#profileInfo').textContent=raw.value?t('Профиль будет проверен перед применением'):''
 $('#apply').onclick=()=>{
  const profile=mode.value==='profile'?raw.value.trim():'remove'
- if(!profile&&!data.prefs.profile)return notice('Вставьте ссылку или выберите RoscomVPN.',true)
+ if(!profile&&!data.prefs.profile)return notice(t('Вставьте ссылку или выберите RoscomVPN.'),true)
  task(settings,{action:'preferences',auto:$('#autoStart').checked,priority:$('#priority').checked,bypass:$('#bypass').checked,selective:mode.value==='selected',
                direct:$('#direct').value,force:$('#force').value,profile,folder})
 }
 function resetTrust(){
- $('#trust').hidden=true;$('#accept').checked=false;$('#install').textContent='Проверить SSH';notice('')
+ $('#trust').hidden=true;$('#accept').checked=false;$('#install').textContent=t('Проверить SSH');notice('')
 }
 $('#server').onclick=()=>{
- if(busy)return toast('Дождитесь завершения проверки')
+ if(busy)return toast(t('Дождитесь завершения проверки'))
  vps.append(feedback)
  resetTrust()
  $('#auth').onchange()
@@ -351,7 +351,7 @@ $('#server').onclick=()=>{
 $('#auth').onchange=()=>{
  const auth=$('#auth').value
  $('#keyRow').hidden=auth!=='key';$('#sshPassword').hidden=auth!=='pass'
- $('#authHint').textContent=auth==='pass'?'Пароль SSH не сохраняется.':auth==='key'?'Для ключа с парольной фразой выберите SSH-агент.':'Используем ssh-agent или ключ OpenSSH по умолчанию.'
+ $('#authHint').textContent=auth==='pass'?t('Пароль SSH не сохраняется.'):auth==='key'?t('Для ключа с парольной фразой выберите SSH-агент.'):t('Используем ssh-agent или ключ OpenSSH по умолчанию.')
  resetTrust()
 }
 vps.querySelectorAll('input:not(#accept)').forEach(el=>el.oninput=resetTrust)
@@ -361,9 +361,9 @@ $('#install').onclick=()=>{
  const auth=$('#auth').value
  const info={host:$('#host').value,login:$('#login').value,port:$('#sshPort').value,proxyPort:$('#proxyPort').value}
  if($('#trust').hidden)return task(vps,{...info,action:'scan'})
- if(!$('#accept').checked)return notice('Сначала подтвердите отпечаток ключа SSH.',true)
- if(auth==='key'&&!$('#identity').value.trim())return notice('Выберите файл ключа.',true)
- if(auth==='pass'&&!$('#sshPassword').value)return notice('Введите пароль SSH.',true)
+ if(!$('#accept').checked)return notice(t('Сначала подтвердите отпечаток ключа SSH.'),true)
+ if(auth==='key'&&!$('#identity').value.trim())return notice(t('Выберите файл ключа.'),true)
+ if(auth==='pass'&&!$('#sshPassword').value)return notice(t('Введите пароль SSH.'),true)
  task(vps,{...info,action:'vps',install:true,fingerprint:$('#fingerprint').textContent,
   identity:auth==='key'?$('#identity').value:'',password:auth==='pass'?$('#sshPassword').value:''})
 }

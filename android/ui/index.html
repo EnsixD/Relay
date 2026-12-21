@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file:; base-uri 'none'; form-action 'none'">
@@ -7,6 +7,8 @@
 <title>Relay</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="mobile.css"><script src="bridge.js" defer></script><script src="ui.js" defer></script>
+<link rel="stylesheet" href="appearance.css">
+<script src="locale.js"></script>
 </head>
 <body>
 <header>
@@ -121,6 +123,8 @@
 <dialog id="settings" aria-labelledby="prefTitle">
  <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>
  <h2 id="prefTitle" data-icon="prefs">Настройки</h2>
+ <div class="choice"><b>Язык</b><div><button data-language="en">English</button><button data-language="ru">Русский</button></div></div>
+ <div class="choice"><b>Тема</b><div><button data-look="dark">Тёмная</button><button data-look="light">Светлая</button></div></div>
  <label class="tick"><input id="autoStart" type="checkbox"><span>Прокси для Telegram<small>Оставлять Relay в фоне после запуска Telegram</small></span></label>
  <label class="tick"><input id="bypass" type="checkbox"><span>Российские сайты напрямую<small>Зоны .ru, .рф, .su и популярные сервисы</small></span></label>
  <label class="block" for="mode">Маршрутизация</label>
