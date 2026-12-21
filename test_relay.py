@@ -1,0 +1,107 @@
+"""Loopback only. No account, external server or active user settings required."""
+import os
+import json
+from pathlib import Path
+import tempfile
+import threading
+import socketserver
+import subprocess as sp
+import shutil
+import unittest
+from unittest.mock import patch
+import relay as r
+
+class Endpoint(socketserver.StreamRequestHandler):
+    def handle(self):
+        if self.server.socks:
+            ver, n = self.rfile.read(2)
+            assert ver == 5 and 2 in self.rfile.read(n)
+            self.wfile.write(b'\x05\x02')
+            assert self.rfile.read(5) == b'\x01\x01u\x01p'
+            self.wfile.write(b'\x01\x00')
+            assert self.rfile.read(4) == b'\x05\x01\x00\x03'
+            assert self.rfile.read(self.rfile.read(1)[0]) == b'relay.invalid'
+            self.rfile.read(2)
+            self.wfile.write(b'\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50')
+        else:
+            assert self.rfile.readline().startswith(b'CONNECT relay.invalid:80 ')
+            assert b'proxy-authorization: basic dtpw' in self.headers().lower()
+            self.wfile.write(b'HTTP/1.1 200 OK\r\n\r\n')
+        assert self.rfile.readline().startswith(b'GET / ')
+        self.headers()
+        self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n192.0.2.1')
+    def headers(self):
+        data = b''
+        while line := self.rfile.readline():
+            if line == b'\r\n':
+                break
+            data += line
+        return data
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        root = home/'.config/relay-ai'
+        root.mkdir(parents=True)
+        self.enterContext(patch.multiple(r, HOME=home, ROOT=root, CONFIG=home/'.config',
+            DATA=home/'.local/share', SETTINGS=root/'proxy.json', PID=root/'process.json',
+            PROBE='http://relay.invalid/'))
+        self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/'.config'),
+                                     XDG_DATA_HOME=str(home/'.local/share')))
+        self.addCleanup(r.stop)
+
+    def test_parse(self):
+        for v in ['host:3128:u:p','u:p@host:3128','http://u:p@host:3128/']:
+            self.assertEqual(r.parse(v),r.parse('http://host:3128:u:p'))
+        self.assertEqual(r.parse('socks5h://u:p%40ss@[::1]:9050')['password'],'p@ss')
+        for v in ['ftp://bad:80','host','host:65536','host:0','bad host:1','host:2/path','\n']:
+            with self.assertRaises(r.Problem):
+                r.parse(v)
+
+    def test_proxy(self):
+        r.write(r.ROOT/'routes.json',json.dumps(dict(force='relay.invalid')))
+        server = self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL,0),Endpoint))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.shutdown)
+        for scheme in ['http','socks5']:
+            server.socks = scheme == 'socks5'
+            proxy = r.parse(f'{scheme}://u:p@127.0.0.1:{server.server_address[1]}')
+            self.assertEqual(r.save(proxy,r.read(r.SETTINGS))['ip'],'192.0.2.1')
+            self.assertEqual(r.SETTINGS.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(r.probe(r.live()['port'])['ip'],'192.0.2.1')
+            self.assertNotIn('password',json.dumps(r.state()))
+            old = r.read(r.SETTINGS)
+            with self.assertRaises(r.Problem):
+                r.save(r.parse('127.0.0.1:1'),old)
+            self.assertEqual(old,r.read(r.SETTINGS))
+            self.assertEqual(r.ensure(old),r.live()['port'])
+        r.handle({'action':'forget'})
+        self.assertFalse(r.live() or r.SETTINGS.exists())
+
+    def test_hooks(self):
+        for k in ['codex','claude','chatgpt','antigravity','antigravity-ide','telegram','discord','firefox']:
+            if not r.binary(k): continue
+            r.toggle(k,True)
+            path = r.hook(k)
+            if k in r.APPS and shutil.which('desktop-file-validate'):
+                sp.run(['desktop-file-validate',path],check=True)
+            if k in r.CLI:
+                sp.run(['fish','-n',path],check=True)
+            cmd, env = r.command(k,34567,['file name'])
+            self.assertEqual(cmd[-1],'file name')
+            self.assertEqual(env['HTTPS_PROXY'],r.local(34567))
+            r.toggle(k,False)
+            self.assertFalse(path.exists())
+            path.write_text('custom')
+            with self.assertRaises(r.Problem):
+                r.toggle(k,True)
+            r.toggle(k,False)
+            self.assertEqual(path.read_text(),'custom')
+        cmd,_ = r.command('gemini',34567,[])
+        self.assertIn('34567',(Path(cmd[2])/'user.js').read_text())
+        self.assertEqual(cmd[-1],'https://gemini.google.com/')
+
+if __name__ == '__main__':
+    unittest.main()
