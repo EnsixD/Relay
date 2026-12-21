@@ -26,6 +26,7 @@ package() {
   install -m644 *.js *.css relay.svg index.html RoscomVPN.json relay.py routing.py vps.py tray.py "$app/"
   install -Dm644 icons/* -t "$app/icons/"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 docs/Go-LICENSE NOTICE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 README.md docs/linux-ru.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 packaging/relay-ai.desktop "$pkgdir/usr/share/applications/relay-ai.desktop"
   install -Dm644 relay.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/relay-ai.svg"

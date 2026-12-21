@@ -13,6 +13,7 @@ unzip -p libs/webkit.aar classes.jar > libs/webkit.jar
 rm -rf build/classes build/assets build/dex
 mkdir -p build/{classes,assets,dex}
 cp -R ui/. build/assets/
+cp ../docs/Apache-2.0.txt ../NOTICE.md ../LICENSE build/assets/
 cp -R ../icons ../relay.svg ../style.css ../RoscomVPN.json build/assets/
 for file in ../appearance.css ../locale.js; do if test -f "$file"; then cp "$file" build/assets/; fi; done
 "$tools/aapt2" compile --dir res -o build/res.zip
