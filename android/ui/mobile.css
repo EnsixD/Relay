@@ -67,3 +67,20 @@ form p{font-size:13px}
  #items{overflow:visible;margin-bottom:8px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* Only the two cached lists scroll. Keep their positions when switching tabs. */
+*{scrollbar-width:none;touch-action:manipulation}
+*::-webkit-scrollbar{display:none;width:0;height:0}
+#items{display:flex;flex-direction:column;overflow:hidden;isolation:isolate}
+#items>div{overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:auto;contain:layout paint}
+#items .row{animation:none}
+nav:before{transition:transform .19s var(--ease)}
+dialog[open]{animation:show-sheet .16s var(--ease) both;box-shadow:0 6px 18px #0003}
+dialog::backdrop{backdrop-filter:none}
+button{transition:transform .13s var(--ease),color .14s,background-color .14s}
+@keyframes show-sheet{from{transform:translateY(6px);opacity:.5}}
+@media(max-height:560px){
+ #items{display:block;overflow:hidden}
+ #items>div{overflow:visible}
+}
+@media(prefers-reduced-motion:reduce){dialog[open],nav:before{animation:none;transition:none}}

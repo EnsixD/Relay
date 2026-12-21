@@ -31,7 +31,7 @@ final class LaunchView extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setClickable(true);
         type.setColor(light?0xff192b25:0xfff6faf8);
-        type.setTypeface(Typeface.create("sans-serif",700,false));
+        type.setTypeface(Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD));
         type.setTextAlign(Paint.Align.CENTER);
         type.setTextSize(32*dp);
         type.setLetterSpacing(-.04f);

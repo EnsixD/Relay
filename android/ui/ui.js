@@ -76,56 +76,67 @@ function update(){
  $('h1').classList.toggle('long',!!p&&$('h1').textContent.length>18)
  $('#subtitle').textContent=p?p.scheme.toUpperCase()+'   ·   '+details:t('HTTP, HTTPS или SOCKS5')
  $('#check').hidden=!p
+ $('#check').disabled=status==='busy'
  $('#edit').replaceChildren(icon(p?'edit':'plus'),p?t('Изменить'):t('Добавить прокси'))
 }
-function render(animate=false){
- const web=tab==='web';$('#urlForm').hidden=!web
+const panes={apps:document.createElement('div'),web:document.createElement('div')}
+items.append(panes.apps,panes.web)
+function render(){
+ for(const [section,pane] of Object.entries(panes)){
+   const web=section==='web'
+   pane.replaceChildren()
+   for(const app of data.items.filter(a=>a.group===section)){
+     const row=document.createElement('div')
+     row.className='row'
+     const brand=brands[app.web||app.key]
+     const logo=brand||app.icon?document.createElement('img'):icon('grid')
+     logo.classList.add('appicon')
+     if(brand||app.icon){
+       logo.src=brand?'icons/'+brand+'.svg':app.icon
+       logo.alt=''
+       logo.dataset.brand=app.web||app.key
+     }
+     const name=document.createElement('div')
+     name.className='name'
+     name.textContent=app.name
+     const sub=document.createElement('small')
+     sub.textContent=!app.found?(web?t('Недоступно'):t('Не установлено')):app.sub
+     if(sub.textContent)name.append(sub)
+     const go=document.createElement('button')
+     go.className='go'
+     const install=!app.found
+     go.textContent=install?t('Установить'):t('Открыть')
+     go.setAttribute('aria-label',app.name+' — '+go.textContent)
+     go.classList.toggle('install',install)
+     go.onclick=async()=>{
+       if(!install)return run({action:'open',key:app.key})
+       try{
+         if(!await window.relay.install(web?'firefox':app.key))throw Error()
+       }catch{toast(t('Не удалось открыть страницу загрузки'))}
+     }
+     row.append(logo,name)
+     if(!web){
+       const webGo=document.createElement('button')
+       webGo.className='webGo'
+       webGo.textContent=t('Сайт')
+       webGo.setAttribute('aria-label',app.name+t(' через Relay'))
+       webGo.onclick=()=>run({action:'open',key:app.web})
+       row.append(webGo)
+     }
+     row.append(go)
+     pane.append(row)
+   }
+ }
+ showTab()
+}
+function showTab(){
+ const web=tab==='web'
+ $('#urlForm').hidden=!web
  $('#auto').hidden=true
  $('#category').textContent=web?t('Встроенный браузер'):t('Приложения Android')
  $('#hint').textContent=web?t('Прокси действует в браузере Relay с учётом правил.'):t('«Сайт» откроется через Relay. Приложения используют свою сеть.')
- items.classList.toggle('enter',animate)
- items.replaceChildren();items.scrollTop=0
- for(const app of data.items.filter(a=>a.group===tab)){
-   const row=document.createElement('div')
-   row.className='row'
-   const brand=brands[app.web||app.key]
-   const logo=brand||app.icon?document.createElement('img'):icon('grid')
-   logo.classList.add('appicon')
-   if(brand||app.icon){
-     logo.src=brand?'icons/'+brand+'.svg':app.icon
-     logo.alt=''
-     logo.dataset.brand=app.web||app.key
-   }
-   const name=document.createElement('div')
-   name.className='name'
-   name.textContent=app.name
-   const sub=document.createElement('small')
-   sub.textContent=!app.found?(web?t('Недоступно'):t('Не установлено')):app.sub
-   if(sub.textContent)name.append(sub)
-   const go=document.createElement('button')
-   go.className='go'
-   const install=!app.found
-   go.append(install?t('Установить'):t('Открыть'),icon('arrow'))
-   go.setAttribute('aria-label',app.name+' — '+go.textContent)
-   go.classList.toggle('install',install)
-   go.onclick=async()=>{
-     if(!install)return run({action:'open',key:app.key})
-     try{
-       if(!await window.relay.install(web?'firefox':app.key))throw Error()
-     }catch{toast(t('Не удалось открыть страницу загрузки'))}
-   }
-   row.append(logo,name)
-   if(!web){
-     const webGo=document.createElement('button')
-     webGo.className='webGo'
-     webGo.textContent=t('Сайт')
-     webGo.setAttribute('aria-label',app.name+t(' через Relay'))
-     webGo.onclick=()=>run({action:'open',key:app.web})
-     row.append(webGo)
-   }
-   row.append(go)
-   items.append(row)
- }
+ panes.apps.hidden=web
+ panes.web.hidden=!web
 }
 function edit(req){
  $('#eye').setAttribute('aria-label',t('Показать адрес'))
@@ -141,13 +152,31 @@ function edit(req){
  editor.showModal()
  field.focus()
 }
-async function run(req,sw){
+let revision=0
+async function check(changed){
+ if(status==='busy'||!data.proxy)return
+ const id=++revision
+ status='busy';details=t('Запрос к ipify…');update()
+ try{
+   const res=await window.relay.request({action:'check'})
+   if(id!==revision)return
+   if(res.error)throw Error(message(res.error))
+   status='ok';details='IP '+res.ip+' · '+res.ms+t(' мс')
+   if(changed)toast(t('Правила применены · IP ')+res.ip)
+ }catch(err){
+   if(id!==revision)return
+   status='bad';details=t('Связь не подтверждена')
+   toast(err.message)
+ }
+ update()
+}
+async function run(req){
  if(busy){toast(t('Дождитесь завершения проверки'));return}
  const action=req.action
  if(!data.proxy&&action==='open'&&(!req.key.startsWith('app-')||(req.key==='app-telegram'&&data.prefs.auto)))return edit(req)
  busy=true
  if(action==='save')$('#save').textContent=t('Проверяем…')
- if(action==='check'){status='busy';details=t('Запрос к ipify…');update()}
+ if(action==='save'||action==='forget'){revision++;status='idle'}
  $('#error').hidden=true
  $('#save').disabled=$('#check').disabled=$('#edit').disabled=busy
  let next
@@ -162,11 +191,11 @@ async function run(req,sw){
      status='ok';details='IP '+res.ip+'   ·   '+res.ms+t(' мс')
      if(action==='save'){toast(t('Прокси подключён · ')+res.ip);next=pending;editor.close()}
    }
-   if(action==='state'||action==='forget')render(true)
-   if(action==='state'&&data.proxy)next={action:'check'}
-   if(action==='check'&&req.changed)toast(t('Правила применены · IP ')+res.ip)
+   if(action==='state'||action==='forget')render()
+   if(action==='state'&&data.proxy)check(false)
+
  }catch(err){
-   if(action==='check'){status='bad';details=t('Связь не подтверждена')}
+
    if($('#confirm').open)$('#confirm').close()
    if(editor.open){$('#error').textContent=err.message;$('#error').hidden=false}
    else toast(err.message)
@@ -181,13 +210,13 @@ async function run(req,sw){
 }
 $('nav').onclick=e=>{
  const b=e.target.closest('button')
- if(!b||tab===b.dataset.tab||busy)return
+ if(!b||tab===b.dataset.tab)return
  tab=b.dataset.tab
  document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t===b))
- render(true)
+ showTab()
 }
 $('#edit').onclick=()=>edit()
-$('#check').onclick=()=>run({action:'check'})
+$('#check').onclick=()=>check(false)
 $('#help').onclick=()=>$('#guide').showModal()
 $('#close').onclick=()=>{if(!busy)window.relay.window('close');else toast(t('Операция ещё выполняется'))}
 $('#min').onclick=()=>window.relay.window('min')
@@ -221,10 +250,8 @@ async function refreshApps(){
  try{
    const res=await window.relay.request({action:'state'})
    if(!res.items||busy||JSON.stringify(res.items)===JSON.stringify(data.items))return
-   const y=items.scrollTop
    data.items=res.items
    render()
-   items.scrollTop=y
  }catch{}
 }
 window.relay.onRefresh(refreshApps)
@@ -283,7 +310,7 @@ async function task(dialog,req){
    controls.forEach(c=>c.disabled=false)
  }
  if(refreshPending)refreshApps()
- if(!dialog.open&&req.action==='preferences'&&data.proxy)await run({action:'check',changed:true})
+ if(!dialog.open&&req.action==='preferences'&&data.proxy)check(true)
 }
 for(const dlg of [settings]){
  dlg.oncancel=e=>{if(busy)e.preventDefault()}
