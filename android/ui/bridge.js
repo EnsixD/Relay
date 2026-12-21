@@ -7,11 +7,12 @@ if(Native.landing()&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
    const r=document.querySelector('#brandSlot').getBoundingClientRect()
    return 'translate3d('+(innerWidth/2-r.left-r.width/2)+'px,'+(innerHeight/2-24-r.top-r.height/2)+'px,0)'
  }
- const center=place()
+ let center=place()
  mark.style.transform=center+' scale(.2)'
  let launched=false
  function start(){
    if(launched)return
+   center=place()
    launched=true
    const curve='cubic-bezier(.2,.82,.22,1)'
    const intro=mark.animate([
