@@ -6,5 +6,5 @@
  <item name="android:statusBarColor">#202629</item>
  <item name="android:fontFamily">sans</item>
 </style>
-<style name="RelayLaunch" parent="@style/Relay"><item name="android:windowBackground">@drawable/start_window</item></style>
+<style name="RelayLaunch" parent="@style/Relay"><item name="android:windowBackground">@color/background</item></style>
 </resources>

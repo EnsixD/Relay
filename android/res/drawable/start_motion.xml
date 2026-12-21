@@ -1,5 +1,0 @@
-<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/start_mark">
- <target android:name="first" android:animation="@animator/first"/>
- <target android:name="second" android:animation="@animator/second"/>
- <target android:name="third" android:animation="@animator/third"/>
-</animated-vector>

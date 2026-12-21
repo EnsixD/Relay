@@ -8,7 +8,8 @@ import android.net.Uri;
 import android.os.*;
 import android.webkit.*;
 import android.view.*;
-import android.widget.Toast;
+import android.widget.FrameLayout;
+import android.animation.ValueAnimator;
 import androidx.webkit.*;
 import java.util.concurrent.*;
 import java.nio.charset.StandardCharsets;
@@ -35,14 +36,17 @@ public class MainActivity extends Activity {
     private final Engine engine=Engine.instance;
     private WebView ui;
     private boolean ready;
+    private LaunchView intro;
     private int fileRequest=-1;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){refresh();}
     };
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        if(Build.VERSION.SDK_INT>=31)getSplashScreen().setOnExitAnimationListener(splash->
-            splash.animate().alpha(0f).setDuration(100).withEndAction(splash::remove).start());
+        if(Build.VERSION.SDK_INT>=31)getSplashScreen().setOnExitAnimationListener(splash->{
+            splash.remove();
+            if(intro!=null)intro.start();
+        });
         getWindow().getDecorView().setBackgroundColor(Color.rgb(32,38,41));
         ui=new WebView(this);ui.setBackgroundColor(Color.rgb(32,38,41));
         WebSettings settings=ui.getSettings();
@@ -51,15 +55,35 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccessFromFileURLs(false);settings.setAllowUniversalAccessFromFileURLs(false);
         ui.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest req){return true;}
-            @Override public void onPageFinished(WebView w,String url){ready=HOME.equals(url);ui.invalidate();}
+            @Override public void onPageFinished(WebView w,String url){ready=HOME.equals(url);
+                if(ready&&intro!=null)w.postVisualStateCallback(1,new WebView.VisualStateCallback(){
+                    @Override public void onComplete(long id){if(intro!=null)intro.contentReady();}
+                });}
         });
         ui.addJavascriptInterface(new Bridge(),"Native");
-        setContentView(ui);
+        ui.setVerticalScrollBarEnabled(false);
+        ui.setHorizontalScrollBarEnabled(false);
+        FrameLayout root=new FrameLayout(this);
+        root.addView(ui);
+        if(b==null&&ValueAnimator.areAnimatorsEnabled()){
+            ui.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            intro=new LaunchView(this,ui,getPreferences(MODE_PRIVATE).getBoolean("light",false));
+            root.addView(intro);
+            intro.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){}
+                public void onViewDetachedFromWindow(View v){intro=null;}
+            });
+        }
+        setContentView(root);
         ui.loadUrl(HOME);
         IntentFilter filter=new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);filter.addAction(Intent.ACTION_PACKAGE_REPLACED);filter.addDataScheme("package");
         if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(receiver,filter);
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused&&intro!=null)intro.postOnAnimation(intro::start);
     }
     void refresh(){if(ready)js("window.wakeRelay?.()");}
     @Override protected void onResume(){super.onResume();ui.onResume();refresh();}
@@ -82,6 +106,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void background(){runOnUiThread(()->moveTaskToBack(true));}
         @JavascriptInterface public void appearance(boolean light){
             runOnUiThread(()->{
+                getPreferences(MODE_PRIVATE).edit().putBoolean("light",light).apply();
                 int color=light?Color.rgb(240,245,242):Color.rgb(32,38,41);
                 getWindow().setStatusBarColor(color);getWindow().setNavigationBarColor(color);
                 getWindow().getDecorView().setSystemUiVisibility(light?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);
