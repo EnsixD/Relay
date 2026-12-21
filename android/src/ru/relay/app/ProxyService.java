@@ -6,7 +6,7 @@ import android.os.IBinder;
 public class ProxyService extends Service {
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
-        if("stop".equals(intent.getAction())){Engine.instance.stop();stopSelf();return START_NOT_STICKY;}
+        if("stop".equals(intent.getAction())){Engine.instance.disconnect(this);stopSelf();return START_NOT_STICKY;}
         boolean ru=intent.getBooleanExtra("ru",false);
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("relay","Relay",NotificationManager.IMPORTANCE_LOW));

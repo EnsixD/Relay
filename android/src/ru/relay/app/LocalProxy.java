@@ -7,6 +7,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.*;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import org.json.JSONObject;
@@ -123,6 +125,24 @@ final class LocalProxy implements Closeable {
         }catch(IOException e){try{to.close();}catch(IOException ignored){}}
     }
     private static SSLSocketFactory proxyFactory(JSONObject config)throws Exception{
+        if(config.has("pin")){
+            byte[] expected=Base64.getUrlDecoder().decode(config.getString("pin"));
+            SSLContext context=SSLContext.getInstance("TLS");
+            X509TrustManager pinned=new X509TrustManager(){
+                public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+                public void checkClientTrusted(X509Certificate[] c,String a)throws CertificateException{throw new CertificateException();}
+                public void checkServerTrusted(X509Certificate[] chain,String a)throws CertificateException{
+                    if(chain==null||chain.length==0)throw new CertificateException();
+                    chain[0].checkValidity();
+                    try{
+                        byte[] digest=MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
+                        if(!MessageDigest.isEqual(expected,digest))throw new CertificateException("Pin mismatch");
+                    }catch(java.security.NoSuchAlgorithmException e){throw new CertificateException(e);}
+                }
+            };
+            context.init(null,new TrustManager[]{pinned},null);
+            return context.getSocketFactory();
+        }
         if(!config.has("cert"))return (SSLSocketFactory)SSLSocketFactory.getDefault();
         byte[] der=Base64.getUrlDecoder().decode(config.getString("cert"));
         X509Certificate cert=(X509Certificate)CertificateFactory.getInstance("X.509")
@@ -188,18 +208,27 @@ final class LocalProxy implements Closeable {
                 String hp=(target.contains(":")?"["+target+"]":target)+":"+port;
                 String auth=username.isEmpty()?"":"Proxy-Authorization: Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8))+"\r\n";
                 send(out,"CONNECT "+hp+" HTTP/1.1\r\nHost: "+hp+"\r\n"+auth+"\r\n");
-                if(!line(in).matches("HTTP/1\\.[01] 200.*"))throw new IOException();
+                String status=line(in);
+                if(status.contains(" 407 "))throw new java.net.ProtocolException("407");
+                if(!status.matches("HTTP/1\\.[01] 200.*"))throw new IOException();
                 headers(in);
             }
             return s;
         }catch(Exception ex){drop(s);throw ex;}
     }
     String check()throws Exception{
-        try(Socket plain=connect("api.ipify.org",443)){
-            try(SSLSocket ssl=tls(plain,"api.ipify.org",443,(SSLSocketFactory)SSLSocketFactory.getDefault())){
-                send(ssl.getOutputStream(),"GET / HTTP/1.0\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n");
+        try{return checkHost("api.ipify.org");}
+        catch(SSLHandshakeException|ProtocolException e){throw e;}
+        catch(IOException e){return checkHost("checkip.amazonaws.com");}
+    }
+    private String checkHost(String host)throws Exception{
+        try(Socket plain=connect(host,443)){
+            try(SSLSocket ssl=tls(plain,host,443,(SSLSocketFactory)SSLSocketFactory.getDefault())){
+                send(ssl.getOutputStream(),"GET / HTTP/1.0\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
                 InputStream in=ssl.getInputStream();
-                if(!line(in).matches("HTTP/1\\.[01] 200.*"))throw new IOException();
+                String status=line(in);
+                if(status.contains(" 407 "))throw new java.net.ProtocolException("407");
+                if(!status.matches("HTTP/1\\.[01] 200.*"))throw new IOException();
                 headers(in);StringBuilder body=new StringBuilder();
                 for(int b;(b=in.read())!=-1&&body.length()<64;)body.append((char)b);
                 String ip=body.toString().trim();

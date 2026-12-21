@@ -156,7 +156,7 @@ final class Routes {
     static boolean literal(String h){return h.contains(":")||h.matches("[0-9.]+");}
     String choose(String hostname){
         String host=hostname.toLowerCase(Locale.ROOT);
-        if(host.equals("api.ipify.org"))return "proxy";
+        if(host.equals("api.ipify.org")||host.equals("checkip.amazonaws.com"))return "proxy";
         boolean ip=literal(host);
         InetAddress[] addresses=null;
         if(ip||strategy.equals("IPOnDemand"))try{addresses=InetAddress.getAllByName(host);}catch(IOException ignored){}

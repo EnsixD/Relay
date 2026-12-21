@@ -182,6 +182,8 @@ public class MainActivity extends Activity {
                     }
                     throw new IllegalArgumentException();
                 case "preferences":engine.configure(this,req,this::progress);break;
+                case "disconnect":engine.disconnect(this);break;
+                case "connect":result=engine.reconnect(this,this::progress);break;
                 case "forget":engine.forget(this);break;
                 case "save":
                     JSONObject proposed=Engine.parse(req.getString("value"),req.getString("scheme"));
@@ -213,7 +215,13 @@ public class MainActivity extends Activity {
             finishRPC(id,state(result));
         }catch(Exception e){
             String msg=ru?"Действие недоступно. Проверьте настройки.":"Action unavailable. Check your settings.";
-            if(action.equals("check")||action.equals("save"))msg=ru?"Проверьте адрес, протокол и пароль. ipify не подтвердил подключение.":"Check the address, protocol and password. ipify could not verify the connection.";
+            if(action.equals("check")||action.equals("save")||action.equals("connect")){
+                if(e instanceof java.net.ProtocolException)msg=ru?"Прокси отклонил логин или пароль.":"Proxy authentication failed.";
+                else if(e instanceof java.net.URISyntaxException||e instanceof IllegalArgumentException)msg=ru?"Проверьте ссылку и порт.":"Check the proxy link and port.";
+                else if(e instanceof javax.net.ssl.SSLException||e instanceof java.security.GeneralSecurityException)msg=ru?"Ошибка TLS. Вставьте полную ссылку с отпечатком сервера.":"TLS verification failed. Paste the complete link with its fingerprint.";
+                else if(e instanceof java.net.SocketTimeoutException)msg=ru?"Прокси не ответил вовремя.":"Proxy connection timed out.";
+                else msg=ru?"Не удалось подтвердить выход через прокси. Проверьте сеть и адрес.":"Could not verify the proxy connection. Check your network and proxy address.";
+            }
             if(action.equals("preferences"))msg=ru?"Проверьте домены, профиль и доступ к базам Geo.":"Check domains, the profile and access to Geo databases.";
             if(action.equals("open"))msg=ru?"Не удалось открыть. Проверьте приложение, адрес или прокси.":"Could not open. Check the app, URL or proxy.";
             error(id,msg);
