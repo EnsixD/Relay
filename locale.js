@@ -269,17 +269,36 @@ document.addEventListener('DOMContentLoaded',()=>{
    window.relay.language?.(html.lang)
  }
  apply()
+ let changing=false
  document.querySelectorAll('[data-language],[data-look]').forEach(btn=>{
    btn.onclick=()=>{
      if(btn.dataset.language){
+       if(btn.dataset.language===html.lang)return
        html.lang=btn.dataset.language
        localStorage.setItem('language',html.lang)
        apply()
        update();render();mode.onchange()
-     }else{
+       return
+     }
+     if(changing||html.dataset.theme===btn.dataset.look)return
+     const change=()=>{
        html.dataset.theme=btn.dataset.look
        localStorage.setItem('theme',html.dataset.theme)
-       apply()
+       document.querySelectorAll('[data-look]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.look===html.dataset.theme))
+       window.Native?.appearance(html.dataset.theme==='light')
+     }
+     if(matchMedia('(prefers-reduced-motion: reduce)').matches)return change()
+     if(document.startViewTransition){
+       changing=true
+       html.classList.add('changing-theme')
+       document.startViewTransition(change).finished.finally(()=>{
+         html.classList.remove('changing-theme')
+         changing=false
+       })
+     }else{
+       html.classList.add('theme-fallback')
+       change()
+       setTimeout(()=>html.classList.remove('theme-fallback'),300)
      }
    }
  })

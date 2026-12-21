@@ -1,6 +1,8 @@
 package ru.relay.app;
 
 import android.app.*;
+import android.animation.ValueAnimator;
+import android.animation.ArgbEvaluator;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -8,8 +10,6 @@ import android.net.Uri;
 import android.os.*;
 import android.webkit.*;
 import android.view.*;
-import android.widget.FrameLayout;
-import android.animation.ValueAnimator;
 import androidx.webkit.*;
 import java.util.concurrent.*;
 import java.nio.charset.StandardCharsets;
@@ -36,20 +36,47 @@ public class MainActivity extends Activity {
     private final Engine engine=Engine.instance;
     private WebView ui;
     private boolean ready;
-    private LaunchView intro;
     private volatile boolean landing;
+    private final Runnable normalRate=()->setMotionRate(false);
+    private float motionRate;
+
+    private void setMotionRate(boolean active){
+        WindowManager.LayoutParams layout=getWindow().getAttributes();
+        float rate=active?motionRate:0;
+        if(layout.preferredRefreshRate!=rate){
+            layout.preferredRefreshRate=rate;
+            getWindow().setAttributes(layout);
+        }
+    }
+    private void boost(long duration){
+        if(motionRate<=60)return;
+        setMotionRate(true);
+        ui.removeCallbacks(normalRate);
+        ui.postDelayed(normalRate,duration);
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_UP)boost(2500);
+        return super.dispatchTouchEvent(event);
+    }
     private int fileRequest=-1;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){refresh();}
     };
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        if(Build.VERSION.SDK_INT>=31)getSplashScreen().setOnExitAnimationListener(splash->{
-            splash.remove();
-            if(intro!=null)intro.start();
-        });
-        getWindow().getDecorView().setBackgroundColor(Color.rgb(32,38,41));
-        ui=new WebView(this);ui.setBackgroundColor(Color.rgb(32,38,41));
+        if(Build.VERSION.SDK_INT>=31)getSplashScreen().setOnExitAnimationListener(splash->splash.remove());
+        Display display=getWindowManager().getDefaultDisplay();
+        Display.Mode current=display.getMode();
+        for(Display.Mode m:display.getSupportedModes()){
+            if(m.getPhysicalWidth()==current.getPhysicalWidth()&&m.getPhysicalHeight()==current.getPhysicalHeight())
+                motionRate=Math.max(motionRate,m.getRefreshRate());
+        }
+        landing=b==null && ValueAnimator.areAnimatorsEnabled();
+        int background=getPreferences(MODE_PRIVATE).getBoolean("light",false)?0xfff0f5f2:0xff202629;
+        getWindow().getDecorView().setBackgroundColor(background);
+        ui=new WebView(this);ui.setBackgroundColor(background);
+        boost(5000);
         WebSettings settings=ui.getSettings();
         settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setBlockNetworkLoads(true);
@@ -57,42 +84,29 @@ public class MainActivity extends Activity {
         ui.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest req){return true;}
             @Override public void onPageFinished(WebView w,String url){ready=HOME.equals(url);
-                if(ready&&intro!=null)w.postVisualStateCallback(1,new WebView.VisualStateCallback(){
-                    @Override public void onComplete(long id){if(intro!=null)intro.contentReady();}
+                if(ready&&landing)w.postVisualStateCallback(1,new WebView.VisualStateCallback(){
+                    @Override public void onComplete(long id){
+                        landing=false;
+                        if(!isDestroyed())js("window.firstFrame?.()");
+                    }
                 });}
         });
         ui.addJavascriptInterface(new Bridge(),"Native");
         ui.setVerticalScrollBarEnabled(false);
         ui.setHorizontalScrollBarEnabled(false);
-        FrameLayout root=new FrameLayout(this);
-        root.addView(ui);
-        if(b==null&&ValueAnimator.areAnimatorsEnabled()){
-            ui.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            landing=true;
-            intro=new LaunchView(this,ui,getPreferences(MODE_PRIVATE).getBoolean("light",false));
-            root.addView(intro);
-            intro.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
-                public void onViewAttachedToWindow(View v){}
-                public void onViewDetachedFromWindow(View v){intro=null;landing=false;}
-            });
-        }
-        setContentView(root);
+        setContentView(ui);
         ui.loadUrl(HOME);
         IntentFilter filter=new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);filter.addAction(Intent.ACTION_PACKAGE_REPLACED);filter.addDataScheme("package");
         if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(receiver,filter);
     }
-    @Override public void onWindowFocusChanged(boolean focused){
-        super.onWindowFocusChanged(focused);
-        if(focused&&intro!=null)intro.postOnAnimation(intro::start);
-    }
     void refresh(){if(ready)js("window.wakeRelay?.()");}
     @Override protected void onResume(){super.onResume();ui.onResume();refresh();}
-    @Override protected void onPause(){ui.onPause();super.onPause();}
+    @Override protected void onPause(){ui.removeCallbacks(normalRate);setMotionRate(false);ui.onPause();super.onPause();}
     @Override protected void onDestroy(){
         unregisterReceiver(receiver);
-        ui.removeJavascriptInterface("Native");ui.destroy();super.onDestroy();
+        ui.removeCallbacks(normalRate);ui.removeJavascriptInterface("Native");ui.destroy();super.onDestroy();
     }
     @Override public void onBackPressed(){if(ready)js("window.backRelay()");else super.onBackPressed();}
     void js(String code){
@@ -105,16 +119,23 @@ public class MainActivity extends Activity {
     }
     class Bridge {
         @JavascriptInterface public boolean landing(){return landing;}
-        @JavascriptInterface public void destination(float x,float y,float size,float width){
-            runOnUiThread(()->{if(intro!=null)intro.setDestination(x,y,size,width);});
-        }
         @JavascriptInterface public void send(int id,String payload){queue.execute(()->handle(id,payload));}
         @JavascriptInterface public void background(){runOnUiThread(()->moveTaskToBack(true));}
         @JavascriptInterface public void appearance(boolean light){
             runOnUiThread(()->{
                 getPreferences(MODE_PRIVATE).edit().putBoolean("light",light).apply();
                 int color=light?Color.rgb(240,245,242):Color.rgb(32,38,41);
-                getWindow().setStatusBarColor(color);getWindow().setNavigationBarColor(color);
+                if(ready&&getWindow().getStatusBarColor()!=color){
+                    ValueAnimator tint=ValueAnimator.ofObject(new ArgbEvaluator(),getWindow().getStatusBarColor(),color);
+                    tint.setDuration(300);
+                    tint.addUpdateListener(a->{
+                        getWindow().setStatusBarColor((int)a.getAnimatedValue());
+                        getWindow().setNavigationBarColor((int)a.getAnimatedValue());
+                    });
+                    tint.start();
+                }else{
+                    getWindow().setStatusBarColor(color);getWindow().setNavigationBarColor(color);
+                }
                 getWindow().getDecorView().setSystemUiVisibility(light?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);
             });
         }

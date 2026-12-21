@@ -76,16 +76,22 @@ function update(){
  $('h1').classList.toggle('long',!!p&&$('h1').textContent.length>18)
  $('#subtitle').textContent=p?p.scheme.toUpperCase()+'   ·   '+details:t('HTTP, HTTPS или SOCKS5')
  $('#check').hidden=!p
+ $('#check').disabled=status==='busy'||busy
  $('#edit').replaceChildren(icon(p?'edit':'plus'),p?t('Изменить'):t('Добавить прокси'))
 }
-function render(animate=false){
+const panes={apps:document.createElement('div'),web:document.createElement('div'),cli:document.createElement('div')}
+items.append(...Object.values(panes))
+function showTab(){
  const web=tab==='web', cli=tab==='cli'
  $('#auto').hidden=web
  $('#category').textContent=web?t('Сервисы в Firefox'):cli?t('Команды Fish'):t('Приложения')
  $('#hint').textContent=web?t('Для каждого сервиса используется отдельный профиль Firefox.'):cli?t('Автопрокси действует в новых окнах Fish.'):t('Автопрокси работает при запуске из меню приложений.')
- items.classList.toggle('enter',animate)
- items.replaceChildren();items.scrollTop=0
- for(const app of data.items.filter(a=>a.group===tab)){
+ for(const [section,pane] of Object.entries(panes))pane.hidden=section!==tab
+}
+function render(){
+ for(const pane of Object.values(panes))pane.replaceChildren()
+ for(const app of data.items){
+   const web=app.group==='web'
    const row=document.createElement('div')
    row.className='row'
    const brand=brands[app.key]
@@ -124,11 +130,12 @@ function render(animate=false){
      sw.title=t('Автопрокси для ')+app.name
      sw.setAttribute('aria-label',sw.title)
      sw.disabled=!app.found&&!app.on
-     sw.onclick=()=>run({action:'toggle',key:app.key,on:!app.on},sw)
+     sw.onclick=()=>run({action:'toggle',key:app.key,on:sw.getAttribute('aria-checked')!=='true'},sw)
      row.append(sw)
    }
-   items.append(row)
+   panes[app.group].append(row)
  }
+ showTab()
 }
 function edit(req){
  $('#eye').setAttribute('aria-label',t('Показать адрес'))
@@ -144,13 +151,31 @@ function edit(req){
  editor.showModal()
  field.focus()
 }
+let revision=0
+async function check(changed){
+ if(status==='busy'||!data.proxy)return
+ const id=++revision
+ status='busy';details=t('Запрос к ipify…');update()
+ try{
+   const res=await window.relay.request({action:'check'})
+   if(id!==revision)return
+   if(res.error)throw Error(message(res.error))
+   status='ok';details='IP '+res.ip+' · '+res.ms+t(' мс')
+   if(changed)toast(t('Правила применены · IP ')+res.ip)
+ }catch(err){
+   if(id!==revision)return
+   status='bad';details=t('Связь не подтверждена')
+   toast(err.message)
+ }
+ update()
+}
 async function run(req,sw){
  if(busy){toast(t('Дождитесь завершения проверки'));return}
  const action=req.action
  if(!data.proxy&&(action==='open'||req.on))return edit(req)
  busy=true
  if(action==='save')$('#save').textContent=t('Проверяем…')
- if(action==='check'){status='busy';details=t('Запрос к ipify…');update()}
+ if(action==='save'||action==='forget'){revision++;status='idle'}
  $('#error').hidden=true
  $('#save').disabled=$('#check').disabled=$('#edit').disabled=busy
  let next
@@ -171,11 +196,9 @@ async function run(req,sw){
      toast((req.on?t('Автопрокси включён. '):t('Автопрокси выключен. '))+(['claude','codex'].includes(req.key)?t('Откройте новый терминал Fish.'):t('Перезапустите приложение из меню.')))
    }
    if(action==='open')toast(req.key==='telegram'?t('Подтвердите SOCKS5 в Telegram. Для отключения откройте настройки Telegram.'):t('Команда запуска отправлена'))
-   if(action==='state'||action==='forget')render(true)
-   if(action==='state'&&data.proxy)next={action:'check'}
-   if(action==='check'&&req.changed)toast(t('Правила применены · IP ')+res.ip)
+   if(action==='state'||action==='forget')render()
+   if(action==='state'&&data.proxy)check(false)
  }catch(err){
-   if(action==='check'){status='bad';details=t('Связь не подтверждена')}
    if($('#confirm').open)$('#confirm').close()
    if(editor.open){$('#error').textContent=err.message;$('#error').hidden=false}
    else toast(err.message)
@@ -190,13 +213,13 @@ async function run(req,sw){
 }
 $('nav').onclick=e=>{
  const b=e.target.closest('button')
- if(!b||tab===b.dataset.tab||busy)return
+ if(!b||tab===b.dataset.tab)return
  tab=b.dataset.tab
  document.querySelectorAll('nav button').forEach(t=>t.setAttribute('aria-pressed',t===b))
- render(true)
+ showTab()
 }
 $('#edit').onclick=()=>edit()
-$('#check').onclick=()=>run({action:'check'})
+$('#check').onclick=()=>check(false)
 $('#help').onclick=()=>$('#guide').showModal()
 $('#close').onclick=()=>{if(!busy)window.relay.window('close');else toast(t('Операция ещё выполняется'))}
 $('#min').onclick=()=>window.relay.window('min')
@@ -230,10 +253,8 @@ async function refreshApps(){
  try{
    const res=await window.relay.request({action:'state'})
    if(!res.items||busy||JSON.stringify(res.items)===JSON.stringify(data.items))return
-   const y=items.scrollTop
    data.items=res.items
    render()
-   items.scrollTop=y
  }catch{}
 }
 window.relay.onRefresh(refreshApps)
@@ -299,7 +320,7 @@ async function task(dialog,req){
    controls.forEach(c=>c.disabled=false)
  }
  if(refreshPending)refreshApps()
- if(!dialog.open&&req.action==='preferences'&&data.proxy)await run({action:'check',changed:true})
+ if(!dialog.open&&req.action==='preferences'&&data.proxy)check(true)
 }
 for(const dlg of [settings,vps]){
  dlg.oncancel=e=>{if(busy)e.preventDefault()}

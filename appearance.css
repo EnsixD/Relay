@@ -45,3 +45,13 @@
 [data-theme=light] #address,[data-theme=light] #urlForm input{background:#fff;color:#192b25;border-color:#bacdc1}
 [data-theme=light] dialog input::placeholder,[data-theme=light] textarea::placeholder{color:#66776d}
 [data-theme=light] #bypass:checked{box-shadow:none}
+
+/* Crossfade two composited frames instead of animating every color separately. */
+.changing-theme *{transition:none!important}
+::view-transition-group(root){animation-duration:.32s}
+::view-transition-old(root){animation:none;mix-blend-mode:normal}
+::view-transition-new(root){animation:theme-in .32s cubic-bezier(.27,0,.2,1) both;mix-blend-mode:normal}
+@keyframes theme-in{from{opacity:0}to{opacity:1}}
+.theme-fallback :is(body,dialog,.row,#items,#settings .bottom,.choice div,button){
+ transition:background-color .26s,color .26s,border-color .26s
+}
