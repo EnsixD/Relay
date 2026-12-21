@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/EnsixD/Relay/releases/latest/download/Relay-Android.apk"><b>Download Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/latest/download/relay-ai-1.0.0-1-x86_64.pkg.tar.zst"><b>Download Arch Linux package</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/latest/download/relay-ai-1.0.1-1-x86_64.pkg.tar.zst"><b>Download Arch Linux package</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
@@ -37,7 +37,7 @@ Both screenshots show the **Apps** tab on Arch Linux. English and dark mode are 
 Download the package from [Releases](https://github.com/EnsixD/Relay/releases/latest). In the download directory, run
 
 ```sh
-sudo pacman -U ./relay-ai-1.0.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./relay-ai-1.0.1-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from your application menu or run `relay-ai`. Tested on **Arch Linux with Hyprland**. The package uses Electron 43, Python, GTK and Ayatana AppIndicator. Firefox and Fish are optional.
@@ -85,6 +85,12 @@ Manual proxy entries take priority over manual direct entries, followed by optio
 3. Relay installs the service, saves the certificate locally and closes SSH. Traffic then uses HTTPS. If the initial check fails, correct server reachability and choose **Reconnect existing server**.
 
 The remote service is named `relay-ai-proxy.service`. A user service may need lingering. The generated certificate lasts 730 days and has no automatic renewal. Removing the local profile does not uninstall the service. See the [Linux guide in Russian](docs/linux-ru.md) for shutdown and storage details. Keep a backup of your credentials before deleting the profile.
+
+### Move a VPS connection to Android
+
+On Linux, open **Settings → Copy VPS link** after installing a proxy. The link contains your proxy password and the public certificate used to verify this server. Keep it private. On Android, paste the complete line into **Add proxy → Check and save**. The certificate applies only to the proxy connection. HTTPS sites still use the Android system trust store.
+
+Relay restricts the selected private SSH key to owner-only access if necessary. Select a regular file you own, without the .pub suffix. Verify the SSH fingerprint independently before deployment.
 
 ## Privacy and limitations
 
