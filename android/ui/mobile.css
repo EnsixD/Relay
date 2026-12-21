@@ -114,12 +114,10 @@ button{transition:transform .13s var(--ease),color .14s,background-color .14s}
 #panel h1{max-width:calc(100% - 122px)}
 #panel #subtitle{max-width:calc(100% - 116px)}
 @media(max-width:385px){
- #panel .relay-art{height:94%;top:3%;right:-3px}
  #panel h1{max-width:calc(100% - 110px);font-size:18px}
  #panel h1.long{font-size:16px}
 }
 @media(max-width:345px){
- #panel .relay-art{height:85%;top:7.5%;right:-6px}
  #panel h1{font-size:16px;max-width:calc(100% - 93px)}
 }
 
@@ -134,11 +132,24 @@ button{transition:transform .13s var(--ease),color .14s,background-color .14s}
 .landing main,.landing header{pointer-events:none}
 /* Avoid a translucent cover repainting the full list while the mark assembles. */
 .landing #curtain{isolation:isolate}
-#panel .relay-art{transform:translateZ(0)}
+#panel .relay-art{contain:layout paint}
 #items>div{background:var(--surface)}
 /* Avoid exposing a clipped circuit edge on narrow screens. */
-#panel .relay-art{height:100%;top:0;right:-2px}
 @media(max-width:385px){#panel .relay-art{right:-7px}}
 #panel .stack{animation:breathe 5.2s ease-in-out infinite}
 #panel .top{animation:none}
 @keyframes breathe{0%,100%{transform:translate3d(0,1.5px,0)}50%{transform:translate3d(0,-1.5px,0)}}
+
+/* Cache the masked light bands once. Only their opacity cycles on Android. */
+#panel .circuits{mask:none;-webkit-mask:none;background:none;overflow:visible}
+.circuits::before,.wavefront::before{content:"";position:absolute;inset:0;-webkit-mask:var(--trace) center / 100% 100% no-repeat;mask:var(--trace) center / 100% 100% no-repeat}
+.circuits::before{background:#96cfb340}
+[data-theme=light] .circuits::before{background:#3a85693d}
+.wavefront{inset:0;width:100%;height:100%;background:none;animation:light-pass 4.8s ease-in-out infinite;will-change:opacity}
+.wavefront::before{background:radial-gradient(circle at 66.53% 52%,transparent 24px,currentColor 51px,transparent 83px)}
+.wavefront.echo{animation-delay:-3.2s}
+.wavefront.echo::before{background:radial-gradient(circle at 66.53% 52%,transparent 49px,currentColor 81px,transparent 116px)}
+.wavefront.edge{animation-delay:-1.6s}
+.wavefront.edge::before{background:radial-gradient(circle at 66.53% 52%,transparent 78px,currentColor 112px,transparent 154px)}
+@keyframes light-pass{0%,100%{opacity:.82}42%,58%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.wavefront{will-change:auto;opacity:.14}}
