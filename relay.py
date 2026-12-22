@@ -246,14 +246,14 @@ def fetch_pinned_cert(host, port, timeout=6):
         is_ip = False
     if is_ip:
         modes = [
-            ('rec5', None, 0.015, 'sprinthost.ru', True),
+            ('rec5', None, 0.09, 'sprinthost.ru', True),
+            ('rec5', None, 0.18, 'sprinthost.ru', True),
             ('none', None, 0.0, 'sprinthost.ru', False),
-            ('none', None, 0.0, 'beget.com', True),
-            ('rec5', ssl.TLSVersion.TLSv1_2, 0.02, 'timeweb.ru', True),
-            ('multi', ssl.TLSVersion.TLSv1_2, 0.015, 'fota-cloud-dn.ospserver.net', True),
-            ('multi', None, 0.015, 'dnl-01.geo.kaspersky.com', True),
-            ('tcp3', ssl.TLSVersion.TLSv1_2, 0.02, 'selectel.ru', True),
-            ('rec5', None, 0.015, None, False),
+            ('rec5', ssl.TLSVersion.TLSv1_2, 0.12, 'beget.com', True),
+            ('multi', None, 0.10, 'sprinthost.ru', True),
+            ('multi', ssl.TLSVersion.TLSv1_2, 0.12, 'timeweb.ru', True),
+            ('tcp3', ssl.TLSVersion.TLSv1_2, 0.10, 'fota-cloud-dn.ospserver.net', True),
+            ('rec5', None, 0.12, None, False),
         ]
     else:
         modes = [
@@ -269,7 +269,7 @@ def fetch_pinned_cert(host, port, timeout=6):
 
     def try_mode(idx, spec):
         split_mode, max_ver, delay, sni, use_alpn = spec
-        if idx > 0 and done.wait(idx * 0.50):
+        if idx > 0 and done.wait(idx * 0.30):
             return
         if done.is_set():
             return

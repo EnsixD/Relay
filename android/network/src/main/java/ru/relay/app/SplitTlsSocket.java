@@ -13,13 +13,13 @@ import javax.net.ssl.*;
  * layer so mobile carrier DPI (e.g. Beeline, MTS, Megafon, Tele2) cannot drop it.
  */
 final class SplitTlsSocket extends Socket {
-    static final int MODE_TLS13_REC5_KAS = 0;
-    static final int MODE_TLS13_INTACT_BEELINE = 1;
-    static final int MODE_TLS13_INTACT_TBANK = 2;
-    static final int MODE_TLS12_REC5_WB = 3;
-    static final int MODE_TLS12_MIDSNI_FOTA = 4;
-    static final int MODE_TLS13_MIDSNI_RUTUBE = 5;
-    static final int MODE_TLS12_TCP3_CDEK = 6;
+    static final int MODE_TLS13_REC5_SPRINT_90 = 0;
+    static final int MODE_TLS13_REC5_SPRINT_180 = 1;
+    static final int MODE_TLS13_INTACT_SPRINT = 2;
+    static final int MODE_TLS12_REC5_BEGET = 3;
+    static final int MODE_TLS13_MIDSNI_SPRINT = 4;
+    static final int MODE_TLS12_MIDSNI_TIMEWEB = 5;
+    static final int MODE_TLS12_TCP3_FOTA = 6;
     static final int MODE_TLS13_REC5_PLAIN = 7;
     static final int MODE_COUNT = 8;
 
@@ -49,13 +49,13 @@ final class SplitTlsSocket extends Socket {
 
     static String modeName(int mode) {
         switch (mode) {
-            case MODE_TLS13_REC5_KAS: return "t0-tls13-rec5-sprint";
-            case MODE_TLS13_INTACT_BEELINE: return "t1-tls13-intact-sprint";
-            case MODE_TLS13_INTACT_TBANK: return "t2-tls13-intact-beget";
-            case MODE_TLS12_REC5_WB: return "t3-tls12-rec5-timeweb";
-            case MODE_TLS12_MIDSNI_FOTA: return "t4-tls12-midsni-fota";
-            case MODE_TLS13_MIDSNI_RUTUBE: return "t5-tls13-midsni-kas";
-            case MODE_TLS12_TCP3_CDEK: return "t6-tls12-tcp3-selectel";
+            case MODE_TLS13_REC5_SPRINT_90: return "t0-tls13-rec5-sprint-90";
+            case MODE_TLS13_REC5_SPRINT_180: return "t1-tls13-rec5-sprint-180";
+            case MODE_TLS13_INTACT_SPRINT: return "t2-tls13-intact-sprint";
+            case MODE_TLS12_REC5_BEGET: return "t3-tls12-rec5-beget-120";
+            case MODE_TLS13_MIDSNI_SPRINT: return "t4-tls13-midsni-sprint";
+            case MODE_TLS12_MIDSNI_TIMEWEB: return "t5-tls12-midsni-timeweb";
+            case MODE_TLS12_TCP3_FOTA: return "t6-tls12-tcp3-fota";
             case MODE_TLS13_REC5_PLAIN: return "t7-tls13-rec5-plain";
             default: return "mode-" + mode;
         }
@@ -63,40 +63,55 @@ final class SplitTlsSocket extends Socket {
 
     private static String coverSniForMode(int mode) {
         switch (mode) {
-            case MODE_TLS13_REC5_KAS:
-            case MODE_TLS13_INTACT_BEELINE: return "sprinthost.ru";
-            case MODE_TLS13_INTACT_TBANK: return "beget.com";
-            case MODE_TLS12_REC5_WB: return "timeweb.ru";
-            case MODE_TLS12_MIDSNI_FOTA: return "fota-cloud-dn.ospserver.net";
-            case MODE_TLS13_MIDSNI_RUTUBE: return "dnl-01.geo.kaspersky.com";
-            case MODE_TLS12_TCP3_CDEK: return "selectel.ru";
+            case MODE_TLS13_REC5_SPRINT_90:
+            case MODE_TLS13_REC5_SPRINT_180:
+            case MODE_TLS13_INTACT_SPRINT:
+            case MODE_TLS13_MIDSNI_SPRINT: return "sprinthost.ru";
+            case MODE_TLS12_REC5_BEGET: return "beget.com";
+            case MODE_TLS12_MIDSNI_TIMEWEB: return "timeweb.ru";
+            case MODE_TLS12_TCP3_FOTA: return "fota-cloud-dn.ospserver.net";
             default: return null;
         }
     }
 
     private static int splitKindForMode(int mode) {
         switch (mode) {
-            case MODE_TLS13_INTACT_BEELINE:
-            case MODE_TLS13_INTACT_TBANK: return SPLIT_NONE;
-            case MODE_TLS12_MIDSNI_FOTA:
-            case MODE_TLS13_MIDSNI_RUTUBE: return SPLIT_REC_MULTI;
-            case MODE_TLS12_TCP3_CDEK: return SPLIT_TCP3;
+            case MODE_TLS13_INTACT_SPRINT: return SPLIT_NONE;
+            case MODE_TLS13_MIDSNI_SPRINT:
+            case MODE_TLS12_MIDSNI_TIMEWEB: return SPLIT_REC_MULTI;
+            case MODE_TLS12_TCP3_FOTA: return SPLIT_TCP3;
             default: return SPLIT_REC5;
         }
     }
 
+    private static int baseDelayForMode(int mode) {
+        switch (mode) {
+            case MODE_TLS13_INTACT_SPRINT: return 0;
+            case MODE_TLS13_REC5_SPRINT_90: return 90;
+            case MODE_TLS13_REC5_SPRINT_180: return 180;
+            case MODE_TLS13_MIDSNI_SPRINT:
+            case MODE_TLS12_TCP3_FOTA: return 100;
+            default: return 120;
+        }
+    }
+
     private static boolean isTls12Only(int mode) {
-        return mode == MODE_TLS12_REC5_WB
-                || mode == MODE_TLS12_MIDSNI_FOTA
-                || mode == MODE_TLS12_TCP3_CDEK;
+        return mode == MODE_TLS12_REC5_BEGET
+                || mode == MODE_TLS12_MIDSNI_TIMEWEB
+                || mode == MODE_TLS12_TCP3_FOTA;
     }
 
     static boolean isModeApplicable(int mode, boolean pinned, String host) {
-        if (mode == MODE_TLS13_REC5_PLAIN || mode == MODE_TLS12_TCP3_CDEK) return true;
+        if (mode == MODE_TLS13_REC5_PLAIN || mode == MODE_TLS12_TCP3_FOTA) return true;
         return pinned && isIpLiteral(host);
     }
 
     SplitTlsSocket(Socket raw, SSLContext ctx, String host, int port, boolean pinned, int mode, int timeoutMs)
+            throws IOException {
+        this(raw, ctx, host, port, pinned, mode, timeoutMs, 0);
+    }
+
+    SplitTlsSocket(Socket raw, SSLContext ctx, String host, int port, boolean pinned, int mode, int timeoutMs, int extraDelayMs)
             throws IOException {
         this.raw = raw;
         this.raw.setTcpNoDelay(true);
@@ -116,7 +131,7 @@ final class SplitTlsSocket extends Socket {
         SSLParameters params = this.engine.getSSLParameters();
         if (coverSni != null) {
             params.setServerNames(Collections.singletonList(new SNIHostName(coverSni)));
-            if (mode != MODE_TLS13_INTACT_BEELINE) {
+            if (mode != MODE_TLS13_INTACT_SPRINT) {
                 try {
                     params.setApplicationProtocols(new String[]{"http/1.1"});
                 } catch (Throwable ignored) {
@@ -139,18 +154,18 @@ final class SplitTlsSocket extends Socket {
         this.netOut = ByteBuffer.allocate(pktSize * 2);
 
         try {
-            doHandshake(mode, coverSni);
+            doHandshake(mode, coverSni, extraDelayMs);
         } catch (IOException ex) {
             closeQuietly();
             throw ex;
         }
     }
 
-    private void doHandshake(int mode, String coverSni) throws IOException {
+    private void doHandshake(int mode, String coverSni, int extraDelayMs) throws IOException {
         ByteBuffer empty = ByteBuffer.allocate(0);
         boolean sentClientHello = false;
         int splitKind = splitKindForMode(mode);
-        int delayMs = splitKind == SPLIT_NONE ? 0 : (isTls12Only(mode) && splitKind != SPLIT_REC_MULTI ? 20 : 15);
+        int delayMs = splitKind == SPLIT_NONE ? 0 : (baseDelayForMode(mode) + Math.max(0, extraDelayMs));
 
         engine.beginHandshake();
         SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();

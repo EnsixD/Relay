@@ -265,8 +265,7 @@ public sealed class ProxyEngine
         sb.Append("--filter-tcp=2053,2083,2087,2096,8443 ");
         sb.Append("--hostlist-domains=discord.media ");
         sb.Append("--payload=tls_client_hello ");
-        sb.Append("--lua-desync=fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:repeats=5 ");
-        sb.Append("--lua-desync=multidisorder:pos=1,midsld");
+        sb.Append("--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google");
         if (proxyPort is > 0 and <= 65535)
         {
             sb.Append(" --new ");
@@ -274,9 +273,7 @@ public sealed class ProxyEngine
             sb.Append($"--filter-tcp={proxyPort} ");
             sb.Append("--out-range=-n4 ");
             sb.Append("--payload=tls_client_hello ");
-            sb.Append("--lua-desync=fake:blob=zero4:tcp_seq=-10000:tcp_ack=-66000:repeats=6 ");
-            sb.Append("--lua-desync=fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=sprinthost.ru:tcp_seq=-10000:tcp_ack=-66000:repeats=6 ");
-            sb.Append("--lua-desync=multidisorder:pos=1,midsld");
+            sb.Append("--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda");
         }
         return sb.ToString();
     }
@@ -630,19 +627,19 @@ public sealed class ProxyEngine
 
         (System.Security.Authentication.SslProtocols Proto, TlsSplitMode Split, int DelayMs, string TargetHost, bool Cover, bool Alpn)[] modes = isIp
             ? [
-                (tls13, TlsSplitMode.Rec5, 15, "sprinthost.ru", true, true),
+                (tls13, TlsSplitMode.Rec5, 90, "sprinthost.ru", true, true),
+                (tls13, TlsSplitMode.Rec5, 180, "sprinthost.ru", true, true),
                 (tls13, TlsSplitMode.None, 0, "sprinthost.ru", true, false),
-                (tls13, TlsSplitMode.None, 0, "beget.com", true, true),
-                (tls12, TlsSplitMode.Rec5, 20, "timeweb.ru", true, true),
-                (tls12, TlsSplitMode.RecMulti, 15, "fota-cloud-dn.ospserver.net", true, true),
-                (tls13, TlsSplitMode.RecMulti, 15, "dnl-01.geo.kaspersky.com", true, true),
-                (tls12, TlsSplitMode.Tcp2, 20, "selectel.ru", true, true),
-                (tls13, TlsSplitMode.Rec5, 15, host, false, false),
+                (tls12, TlsSplitMode.Rec5, 120, "beget.com", true, true),
+                (tls13, TlsSplitMode.RecMulti, 100, "sprinthost.ru", true, true),
+                (tls12, TlsSplitMode.RecMulti, 120, "timeweb.ru", true, true),
+                (tls12, TlsSplitMode.Tcp2, 100, "fota-cloud-dn.ospserver.net", true, true),
+                (tls13, TlsSplitMode.Rec5, 120, host, false, false),
               ]
             : [
-                (tls13, TlsSplitMode.Rec5, 15, host, false, false),
+                (tls13, TlsSplitMode.Rec5, 90, host, false, false),
                 (tls13, TlsSplitMode.None, 0, host, false, false),
-                (tls12, TlsSplitMode.Tcp2, 20, host, false, false),
+                (tls12, TlsSplitMode.Tcp2, 100, host, false, false),
               ];
 
         using var raceCts = new CancellationTokenSource(TimeSpan.FromSeconds(14));
@@ -653,7 +650,7 @@ public sealed class ProxyEngine
 
         var tasks = modes.Select((m, idx) => Task.Run(() =>
         {
-            if (idx > 0 && raceCts.Token.WaitHandle.WaitOne(idx * 500))
+            if (idx > 0 && raceCts.Token.WaitHandle.WaitOne(idx * 350))
                 return;
             if (raceCts.IsCancellationRequested) return;
 
@@ -665,10 +662,10 @@ public sealed class ProxyEngine
             {
                 tcp = new TcpClient { NoDelay = true };
                 using var cancelReg = raceCts.Token.Register(() => { try { tcp.Dispose(); } catch { } });
-                if (!tcp.ConnectAsync(host, port).Wait(5000, raceCts.Token))
+                if (!tcp.ConnectAsync(host, port).Wait(4000, raceCts.Token))
                     throw new TimeoutException("Proxy server did not respond.");
-                tcp.ReceiveTimeout = 6000;
-                tcp.SendTimeout = 6000;
+                tcp.ReceiveTimeout = 4000;
+                tcp.SendTimeout = 4000;
                 Stream baseStream = m.Split == TlsSplitMode.None
                     ? tcp.GetStream()
                     : new SplitFirstWriteStream(tcp.GetStream(), m.Split, m.DelayMs, m.Cover ? m.TargetHost : null);

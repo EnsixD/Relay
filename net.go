@@ -58,6 +58,76 @@ var diagMu sync.Mutex
 var diagWindowStart time.Time
 var diagWindowCount int
 
+type warmConn struct {
+	conn      net.Conn
+	createdAt time.Time
+}
+
+const (
+	warmPoolMax    = 3
+	warmPoolMaxAge = 13 * time.Second
+)
+
+var (
+	poolMu      sync.Mutex
+	warmPool    []warmConn
+	poolFilling atomic.Int32
+)
+
+func pruneWarmPool() {
+	poolMu.Lock()
+	defer poolMu.Unlock()
+	now := time.Now()
+	n := 0
+	for _, w := range warmPool {
+		if now.Sub(w.createdAt) < warmPoolMaxAge {
+			warmPool[n] = w
+			n++
+		} else {
+			w.conn.Close()
+		}
+	}
+	warmPool = warmPool[:n]
+}
+
+func popWarmTLS() net.Conn {
+	poolMu.Lock()
+	defer poolMu.Unlock()
+	now := time.Now()
+	for len(warmPool) > 0 {
+		w := warmPool[len(warmPool)-1]
+		warmPool = warmPool[:len(warmPool)-1]
+		if now.Sub(w.createdAt) < warmPoolMaxAge {
+			return w.conn
+		}
+		w.conn.Close()
+	}
+	return nil
+}
+
+func pushWarmTLS(c net.Conn) {
+	poolMu.Lock()
+	now := time.Now()
+	n := 0
+	for _, w := range warmPool {
+		if now.Sub(w.createdAt) < warmPoolMaxAge {
+			warmPool[n] = w
+			n++
+		} else {
+			w.conn.Close()
+		}
+	}
+	warmPool = warmPool[:n]
+	if len(warmPool) >= warmPoolMax {
+		poolMu.Unlock()
+		c.Close()
+		return
+	}
+	warmPool = append(warmPool, warmConn{conn: c, createdAt: now})
+	poolMu.Unlock()
+	time.AfterFunc(warmPoolMaxAge+time.Second, pruneWarmPool)
+}
+
 func diagLog(format string, args ...any) {
 	diagMu.Lock()
 	now := time.Now()
@@ -417,26 +487,26 @@ type tlsTier struct {
 }
 
 var allTiers = []tlsTier{
-	{"t0-tls13-rec5-sprint", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "sprinthost.ru", true},
-	{"t1-tls13-intact-sprint", 0, 6 * time.Second, 0, splitNone, "sprinthost.ru", true},
-	{"t2-tls13-intact-beget", 0, 6 * time.Second, 0, splitNone, "beget.com", true},
-	{"t3-tls12-rec5-timeweb", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRec5, "timeweb.ru", true},
-	{"t4-tls12-midsni-fota", 15 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRecMulti, "fota-cloud-dn.ospserver.net", true},
-	{"t5-tls13-midsni-kas", 15 * time.Millisecond, 6 * time.Second, 0, splitRecMulti, "dnl-01.geo.kaspersky.com", true},
-	{"t6-tls12-tcp3-selectel", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitTcp2, "selectel.ru", false},
-	{"t7-tls13-rec5-plain", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "", false},
+	{"t0-tls13-rec5-sprint-90", 90 * time.Millisecond, 3200 * time.Millisecond, 0, splitRec5, "sprinthost.ru", true},
+	{"t1-tls13-rec5-sprint-180", 180 * time.Millisecond, 3400 * time.Millisecond, 0, splitRec5, "sprinthost.ru", true},
+	{"t2-tls13-intact-sprint", 0, 3200 * time.Millisecond, 0, splitNone, "sprinthost.ru", true},
+	{"t3-tls12-rec5-beget-120", 120 * time.Millisecond, 3200 * time.Millisecond, tls.VersionTLS12, splitRec5, "beget.com", true},
+	{"t4-tls13-midsni-sprint", 100 * time.Millisecond, 3400 * time.Millisecond, 0, splitRecMulti, "sprinthost.ru", true},
+	{"t5-tls12-midsni-timeweb", 120 * time.Millisecond, 3400 * time.Millisecond, tls.VersionTLS12, splitRecMulti, "timeweb.ru", true},
+	{"t6-tls12-tcp3-fota", 100 * time.Millisecond, 3400 * time.Millisecond, tls.VersionTLS12, splitTcp2, "fota-cloud-dn.ospserver.net", false},
+	{"t7-tls13-rec5-plain", 120 * time.Millisecond, 3200 * time.Millisecond, 0, splitRec5, "", false},
 }
 
-func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, canCoverSNI bool) (net.Conn, *bufio.Reader, int, error) {
+func dialUpstreamTLS(ctx context.Context, p upstream, a tlsTier, canCoverSNI bool, extraDelay time.Duration) (net.Conn, error) {
 	start := time.Now()
-	dialer := net.Dialer{Timeout: 5 * time.Second}
+	dialer := net.Dialer{Timeout: 3500 * time.Millisecond}
 	raw, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)))
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("tcp(%dms): %w", time.Since(start).Milliseconds(), err)
+		return nil, fmt.Errorf("tcp(%dms): %w", time.Since(start).Milliseconds(), err)
 	}
 	tcpMs := time.Since(start).Milliseconds()
 	tuneTCP(raw)
-	raw.SetDeadline(time.Now().Add(a.timeout))
+	raw.SetDeadline(time.Now().Add(a.timeout + extraDelay))
 
 	var finished atomic.Bool
 	doneWatch := make(chan struct{})
@@ -482,7 +552,7 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 		if a.coverSNI != "" && canCoverSNI {
 			// Exact leaf certificate pin verified below; hosting/fronting cover SNI bypasses carrier DPI.
 			t.ServerName = a.coverSNI
-			if a.name != "t1-tls13-intact-sprint" {
+			if a.name != "t2-tls13-intact-sprint" {
 				t.NextProtos = []string{"http/1.1"}
 			}
 			t.InsecureSkipVerify = true
@@ -500,18 +570,28 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 			if canCoverSNI {
 				sni = a.coverSNI
 			}
-			transport = &splitHelloConn{Conn: raw, delay: a.delay, mode: a.split, coverSNI: sni}
+			transport = &splitHelloConn{Conn: raw, delay: a.delay + extraDelay, mode: a.split, coverSNI: sni}
 		}
 		tlsStart := time.Now()
 		tc := tls.Client(transport, t)
 		if err := tc.Handshake(); err != nil {
 			cleanupWatch()
 			raw.Close()
-			return nil, nil, 0, fmt.Errorf("tcp=%dms tls(%dms): %w", tcpMs, time.Since(tlsStart).Milliseconds(), err)
+			return nil, fmt.Errorf("tcp=%dms tls(%dms): %w", tcpMs, time.Since(tlsStart).Milliseconds(), err)
 		}
 		c = tc
 	}
+	cleanupWatch()
+	if ctx.Err() != nil {
+		c.Close()
+		return nil, ctx.Err()
+	}
+	c.SetDeadline(time.Time{})
+	return c, nil
+}
 
+func sendProxyConnect(c net.Conn, p upstream, dst string) (*bufio.Reader, int, error) {
+	c.SetDeadline(time.Now().Add(5 * time.Second))
 	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
 	if p.Username != "" {
 		fmt.Fprintf(c, "Proxy-Authorization: %s\r\n", auth())
@@ -520,21 +600,213 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 	br := bufio.NewReaderSize(c, 64*1024)
 	res, err := http.ReadResponse(br, nil)
 	if err != nil {
-		cleanupWatch()
-		c.Close()
-		return nil, nil, 0, fmt.Errorf("http(%dms): %w", time.Since(start).Milliseconds(), err)
+		return nil, 0, err
 	}
 	if res.StatusCode != 200 {
-		cleanupWatch()
-		c.Close()
-		return nil, nil, res.StatusCode, fmt.Errorf("http status %d", res.StatusCode)
+		return nil, res.StatusCode, fmt.Errorf("http status %d", res.StatusCode)
 	}
-	cleanupWatch()
-	if ctx.Err() != nil {
-		c.Close()
-		return nil, nil, 0, ctx.Err()
+	c.SetDeadline(time.Time{})
+	return br, 200, nil
+}
+
+func applicableTiers(canCoverSNI bool) []int {
+	order := make([]int, 0, len(allTiers))
+	for i, a := range allTiers {
+		if a.requirePin && !canCoverSNI {
+			continue
+		}
+		order = append(order, i)
 	}
-	return c, br, 200, nil
+	return order
+}
+
+func dialHedgedTLS(p upstream, prefIdx int, canCoverSNI bool) (net.Conn, int, error) {
+	order := applicableTiers(canCoverSNI)
+	if len(order) == 0 {
+		return nil, -1, fmt.Errorf("no applicable tiers")
+	}
+	altIdx := order[0]
+	for i, idx := range order {
+		if idx == prefIdx {
+			altIdx = order[(i+1)%len(order)]
+			break
+		}
+	}
+	type hedgeSpec struct {
+		stagger    time.Duration
+		tierIdx    int
+		extraDelay time.Duration
+	}
+	specs := []hedgeSpec{
+		{0, prefIdx, 0},
+		{850 * time.Millisecond, prefIdx, 60 * time.Millisecond},
+		{1700 * time.Millisecond, altIdx, 0},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	type win struct {
+		conn    net.Conn
+		tierIdx int
+	}
+	winCh := make(chan win, 1)
+	var wg sync.WaitGroup
+	var lastErr atomic.Value
+	for _, sp := range specs {
+		wg.Add(1)
+		go func(s hedgeSpec) {
+			defer wg.Done()
+			if s.stagger > 0 {
+				t := time.NewTimer(s.stagger)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return
+				case <-t.C:
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			c, err := dialUpstreamTLS(ctx, p, allTiers[s.tierIdx], canCoverSNI, s.extraDelay)
+			if err != nil {
+				lastErr.Store(err)
+				return
+			}
+			select {
+			case winCh <- win{c, s.tierIdx}:
+			default:
+				c.Close()
+			}
+		}(sp)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case w := <-winCh:
+		cancel()
+		return w.conn, w.tierIdx, nil
+	case <-done:
+		select {
+		case w := <-winCh:
+			return w.conn, w.tierIdx, nil
+		default:
+			if v := lastErr.Load(); v != nil {
+				return nil, -1, v.(error)
+			}
+			return nil, -1, fmt.Errorf("hedged TLS failed")
+		}
+	}
+}
+
+func scheduleWarmRefill(p upstream, canCoverSNI bool) {
+	if !tierLocked.Load() || p.Scheme != "https" || os.Getenv("RELAY_FORCE_TIER") != "" {
+		return
+	}
+	poolMu.Lock()
+	need := warmPoolMax - len(warmPool)
+	poolMu.Unlock()
+	if need <= 0 {
+		return
+	}
+	for i := 0; i < need; i++ {
+		if poolFilling.Add(1) > 2 {
+			poolFilling.Add(-1)
+			return
+		}
+		go func() {
+			defer poolFilling.Add(-1)
+			if !tierLocked.Load() {
+				return
+			}
+			pref := int(preferredTier.Load())
+			if pref < 0 || pref >= len(allTiers) {
+				return
+			}
+			c, winIdx, err := dialHedgedTLS(p, pref, canCoverSNI)
+			if err != nil {
+				return
+			}
+			if winIdx >= 0 {
+				preferredTier.Store(int32(winIdx))
+			}
+			pushWarmTLS(c)
+		}()
+	}
+}
+
+func dialDiscoveryTLS(p upstream, canCoverSNI bool) (net.Conn, int) {
+	order := applicableTiers(canCoverSNI)
+	if len(order) == 0 {
+		return nil, -1
+	}
+	type raceWin struct {
+		tierIdx int
+		conn    net.Conn
+		ms      int64
+	}
+	for round := 0; round < 2; round++ {
+		extra := time.Duration(round) * 45 * time.Millisecond
+		raceCtx, cancel := context.WithTimeout(context.Background(), 6500*time.Millisecond)
+		winCh := make(chan raceWin, 1)
+		var wg sync.WaitGroup
+		raceStart := time.Now()
+		for pos, idx := range order {
+			wg.Add(1)
+			go func(staggerPos, tierIdx int) {
+				defer wg.Done()
+				if staggerPos > 0 {
+					timer := time.NewTimer(time.Duration(staggerPos) * 280 * time.Millisecond)
+					select {
+					case <-raceCtx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+				if raceCtx.Err() != nil {
+					return
+				}
+				a := allTiers[tierIdx]
+				c, err := dialUpstreamTLS(raceCtx, p, a, canCoverSNI, extra)
+				if err != nil {
+					if raceCtx.Err() == nil {
+						diagLog("r%d %s failed: %v", round+1, a.name, err)
+					}
+					return
+				}
+				select {
+				case winCh <- raceWin{tierIdx, c, time.Since(raceStart).Milliseconds()}:
+				default:
+					c.Close()
+				}
+			}(pos, idx)
+		}
+		allDone := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(allDone)
+		}()
+		select {
+		case w := <-winCh:
+			cancel()
+			preferredTier.Store(int32(w.tierIdx))
+			tierLocked.Store(true)
+			diagLog("connected via %s (r%d) in %dms", allTiers[w.tierIdx].name, round+1, w.ms)
+			return w.conn, w.tierIdx
+		case <-allDone:
+			cancel()
+			select {
+			case w := <-winCh:
+				preferredTier.Store(int32(w.tierIdx))
+				tierLocked.Store(true)
+				diagLog("connected via %s (r%d) in %dms", allTiers[w.tierIdx].name, round+1, w.ms)
+				return w.conn, w.tierIdx
+			default:
+				diagLog("round %d: all %d tiers failed in %dms", round+1, len(order), time.Since(raceStart).Milliseconds())
+			}
+		}
+	}
+	return nil, -1
 }
 
 func dial(host string, port int) (net.Conn, io.Reader) {
@@ -581,9 +853,15 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 	}
 	if p.Scheme != "https" {
 		plain := tlsTier{name: "plain-http", timeout: 8 * time.Second, split: splitNone}
-		c, br, _, err := dialUpstreamTier(context.Background(), p, dst, plain, false)
+		c, err := dialUpstreamTLS(context.Background(), p, plain, false, 0)
 		if err != nil {
 			diagLog("http proxy failed: %v", err)
+			return nil, nil
+		}
+		br, _, err := sendProxyConnect(c, p, dst)
+		if err != nil {
+			c.Close()
+			diagLog("http proxy connect failed: %v", err)
 			return nil, nil
 		}
 		return c, br
@@ -598,9 +876,15 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 			a := allTiers[idx]
 			if !a.requirePin || canCoverSNI {
 				t0 := time.Now()
-				c, br, _, err := dialUpstreamTier(context.Background(), p, dst, a, canCoverSNI)
+				c, err := dialUpstreamTLS(context.Background(), p, a, canCoverSNI, 0)
 				if err != nil {
 					diagLog("forced %s failed: %v", a.name, err)
+					return nil, nil
+				}
+				br, _, err := sendProxyConnect(c, p, dst)
+				if err != nil {
+					c.Close()
+					diagLog("forced %s connect failed: %v", a.name, err)
 					return nil, nil
 				}
 				diagLog("forced %s ok in %dms", a.name, time.Since(t0).Milliseconds())
@@ -609,28 +893,51 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		}
 	}
 
-	// Fast path when a working carrier tier is already locked.
-	skipIdx := -1
+	// 1. Instant warm TLS pool hit (0ms TLS handshake, zero DPI drop risk on CONNECT!)
+	for attempt := 0; attempt < 2; attempt++ {
+		if pooled := popWarmTLS(); pooled != nil {
+			scheduleWarmRefill(p, canCoverSNI)
+			br, code, err := sendProxyConnect(pooled, p, dst)
+			if err == nil {
+				return pooled, br
+			}
+			pooled.Close()
+			if code == 407 {
+				diagLog("pooled upstream rejected credentials (407)")
+				return nil, nil
+			}
+			continue
+		}
+		break
+	}
+
+	// 2. Hedged fast path when a working carrier tier is already locked.
 	if tierLocked.Load() {
 		pref := int(preferredTier.Load())
 		if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
-			c, br, code, err := dialUpstreamTier(context.Background(), p, dst, allTiers[pref], canCoverSNI)
+			c, winIdx, err := dialHedgedTLS(p, pref, canCoverSNI)
 			if err == nil {
-				return c, br
+				if winIdx >= 0 {
+					preferredTier.Store(int32(winIdx))
+				}
+				scheduleWarmRefill(p, canCoverSNI)
+				br, code, cerr := sendProxyConnect(c, p, dst)
+				if cerr == nil {
+					return c, br
+				}
+				c.Close()
+				if code == 407 {
+					diagLog("tier %s rejected credentials (407)", allTiers[pref].name)
+					return nil, nil
+				}
+			} else {
+				diagLog("hedged %s failed (%v); unlocking and racing", allTiers[pref].name, err)
+				tierLocked.Store(false)
 			}
-			if code == 407 {
-				diagLog("tier %s rejected credentials (407)", allTiers[pref].name)
-				return nil, nil
-			}
-			diagLog("locked %s failed (%v); unlocking and racing", allTiers[pref].name, err)
-			tierLocked.Store(false)
-			skipIdx = pref
 		}
 	}
 
-	// Singleflight discovery gate: if multiple local apps (e.g. Telegram + browser) connect
-	// at once while tier is unlocked, only ONE goroutine runs the 8-tier race while others
-	// wait for its result instead of flooding the carrier/VPS with parallel races.
+	// 3. Singleflight discovery gate: only ONE goroutine runs the 8-tier 2-round discovery race.
 	raceMu.Lock()
 	if !tierLocked.Load() {
 		if raceWait != nil {
@@ -638,11 +945,21 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 			raceMu.Unlock()
 			<-waitCh
 			if tierLocked.Load() {
+				if pooled := popWarmTLS(); pooled != nil {
+					scheduleWarmRefill(p, canCoverSNI)
+					if br, _, err := sendProxyConnect(pooled, p, dst); err == nil {
+						return pooled, br
+					}
+					pooled.Close()
+				}
 				pref := int(preferredTier.Load())
 				if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
-					c, br, _, err := dialUpstreamTier(context.Background(), p, dst, allTiers[pref], canCoverSNI)
-					if err == nil {
-						return c, br
+					if c, _, err := dialHedgedTLS(p, pref, canCoverSNI); err == nil {
+						scheduleWarmRefill(p, canCoverSNI)
+						if br, _, err := sendProxyConnect(c, p, dst); err == nil {
+							return c, br
+						}
+						c.Close()
 					}
 				}
 			}
@@ -663,106 +980,31 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		raceMu.Unlock()
 		pref := int(preferredTier.Load())
 		if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
-			c, br, _, err := dialUpstreamTier(context.Background(), p, dst, allTiers[pref], canCoverSNI)
-			if err == nil {
-				return c, br
-			}
-		}
-		return nil, nil
-	}
-
-	// Build staggered parallel race order across all applicable carrier-proof tiers.
-	order := make([]int, 0, len(allTiers))
-	for i, a := range allTiers {
-		if i == skipIdx || (a.requirePin && !canCoverSNI) {
-			continue
-		}
-		order = append(order, i)
-	}
-	if len(order) == 0 {
-		return nil, nil
-	}
-
-	type raceWin struct {
-		tierIdx int
-		conn    net.Conn
-		br      *bufio.Reader
-		ms      int64
-	}
-	raceCtx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
-	defer cancel()
-
-	winCh := make(chan raceWin, 1)
-	authFailCh := make(chan struct{}, 1)
-	var wg sync.WaitGroup
-	raceStart := time.Now()
-
-	for pos, idx := range order {
-		wg.Add(1)
-		go func(staggerPos, tierIdx int) {
-			defer wg.Done()
-			if staggerPos > 0 {
-				timer := time.NewTimer(time.Duration(staggerPos) * 400 * time.Millisecond)
-				select {
-				case <-raceCtx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
+			if c, _, err := dialHedgedTLS(p, pref, canCoverSNI); err == nil {
+				scheduleWarmRefill(p, canCoverSNI)
+				if br, _, err := sendProxyConnect(c, p, dst); err == nil {
+					return c, br
 				}
-			}
-			if raceCtx.Err() != nil {
-				return
-			}
-			a := allTiers[tierIdx]
-			c, br, code, err := dialUpstreamTier(raceCtx, p, dst, a, canCoverSNI)
-			if err != nil {
-				if raceCtx.Err() == nil {
-					diagLog("%s failed: %v", a.name, err)
-				}
-				if code == 407 {
-					select {
-					case authFailCh <- struct{}{}:
-					default:
-					}
-				}
-				return
-			}
-			select {
-			case winCh <- raceWin{tierIdx, c, br, time.Since(raceStart).Milliseconds()}:
-			default:
 				c.Close()
 			}
-		}(pos, idx)
-	}
-
-	allDone := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(allDone)
-	}()
-
-	select {
-	case w := <-winCh:
-		cancel()
-		preferredTier.Store(int32(w.tierIdx))
-		tierLocked.Store(true)
-		diagLog("connected via %s in %dms", allTiers[w.tierIdx].name, w.ms)
-		return w.conn, w.br
-	case <-authFailCh:
-		cancel()
-		return nil, nil
-	case <-allDone:
-		select {
-		case w := <-winCh:
-			preferredTier.Store(int32(w.tierIdx))
-			tierLocked.Store(true)
-			diagLog("connected via %s in %dms", allTiers[w.tierIdx].name, w.ms)
-			return w.conn, w.br
-		default:
-			diagLog("all %d tiers failed in %dms", len(order), time.Since(raceStart).Milliseconds())
-			return nil, nil
 		}
+		return nil, nil
 	}
+
+	c, _ := dialDiscoveryTLS(p, canCoverSNI)
+	if c == nil {
+		return nil, nil
+	}
+	scheduleWarmRefill(p, canCoverSNI)
+	br, code, err := sendProxyConnect(c, p, dst)
+	if err != nil {
+		c.Close()
+		if code == 407 {
+			diagLog("upstream rejected credentials (407)")
+		}
+		return nil, nil
+	}
+	return c, br
 }
 func handle(c net.Conn) {
 	defer c.Close()
