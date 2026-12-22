@@ -847,15 +847,19 @@ def main():
                 return
             if sys.argv[1:]==['boot']:
                 settings=read(SETTINGS)
-                if settings and not settings.get('paused'):
-                    for delay in (0,3,7,15):
+                if settings:
+                    active = settings | {'paused': False}
+                    for delay in (0, 3, 6, 10, 15):
                         try:
-                            time.sleep(delay)
-                            ensure(settings)
+                            if delay:
+                                time.sleep(delay)
+                            probe(ensure(active))
+                            write(SETTINGS, json.dumps(active))
                             return
                         except Problem:
-                            if delay==15:
-                                raise
+                            stop()
+                            if delay == 15:
+                                return
                 return
             if rpc:
                 print(json.dumps(handle(json.load(sys.stdin))))

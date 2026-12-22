@@ -175,6 +175,7 @@ public sealed class ProxyEngine
     private string? _winwsStopFile;
     private int _port;
     private bool _paused;
+    private volatile bool _shuttingDown;
     private bool _systemProxyOwned;
     private string? _envProxyOwnedValue;
     private ProxyConfig? _proxy;
@@ -683,10 +684,11 @@ public sealed class ProxyEngine
         }
     }
 
-    public async Task<CheckResult> ConnectOrCheckAsync()
+    public async Task<CheckResult> ConnectOrCheckAsync(bool persistPauseOnFailure = true, CancellationToken externalCt = default)
     {
         if (_proxy is null) throw new InvalidOperationException("No proxy configured.");
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        cts.CancelAfter(TimeSpan.FromSeconds(18));
         _activeCheckCts = cts;
         try
         {
@@ -700,25 +702,76 @@ public sealed class ProxyEngine
                     _core = StartCoreProcess(_proxy, _port);
                 }
                 port = _port;
+            }
+            var res = await ProbeLocalPortAsync(port, cts.Token).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_paused) throw new OperationCanceledException();
+                LastIp = res.Ip;
+                LastMs = res.Ms;
                 Persist();
                 SetSystemProxy(_routes.SystemProxy ? port : null);
             }
-            var res = await ProbeLocalPortAsync(port, cts.Token).ConfigureAwait(false);
-            LastIp = res.Ip;
-            LastMs = res.Ms;
             if (_routes.DiscordVoice) _ = Task.Run(EnsureWinwsStarted);
             return res;
         }
         catch
         {
-            Disconnect();
+            if (persistPauseOnFailure)
+            {
+                Disconnect();
+            }
+            else
+            {
+                lock (_gate)
+                {
+                    StopCoreUnsafe();
+                    StopWinwsUnsafe();
+                    LastIp = "";
+                    LastMs = 0;
+                    SetSystemProxy(null);
+                }
+            }
             throw;
         }
         finally
         {
-            _activeCheckCts = null;
-            cts.Dispose();
+            if (ReferenceEquals(_activeCheckCts, cts))
+                _activeCheckCts = null;
         }
+    }
+
+    public async Task<CheckResult> ConnectOnBootAsync(CancellationToken ct)
+    {
+        int[] delaysSec = [0, 3, 6, 10, 15, 20];
+        Exception? lastErr = null;
+        foreach (int waitSec in delaysSec)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (waitSec > 0)
+                await Task.Delay(TimeSpan.FromSeconds(waitSec), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return await ConnectOrCheckAsync(persistPauseOnFailure: false, externalCt: ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lastErr = ex;
+            }
+        }
+        lock (_gate)
+        {
+            _paused = true;
+            StopCoreUnsafe();
+            StopWinwsUnsafe();
+            SetSystemProxy(null);
+        }
+        throw lastErr ?? new TimeoutException("Proxy server did not respond on boot.");
     }
 
     public void Disconnect()
@@ -776,6 +829,7 @@ public sealed class ProxyEngine
 
     private void OnCoreExited(Process exited)
     {
+        if (_shuttingDown) return;
         bool dropped = false;
         lock (_gate)
         {
@@ -787,7 +841,6 @@ public sealed class ProxyEngine
                 LastMs = 0;
                 StopWinwsUnsafe();
                 SetSystemProxy(null);
-                Persist();
                 dropped = true;
             }
         }
@@ -1142,6 +1195,7 @@ public sealed class ProxyEngine
 
     public void ReleaseOnExit()
     {
+        _shuttingDown = true;
         lock (_gate)
         {
             StopCoreUnsafe();

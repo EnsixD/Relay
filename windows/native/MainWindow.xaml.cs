@@ -60,6 +60,7 @@ public partial class MainWindow : Window
 
     private TrayMenuWindow? _trayMenu;
     private readonly bool _startedInTray;
+    private CancellationTokenSource? _bootCts;
 
     public MainWindow(bool startInTray = false)
     {
@@ -101,8 +102,8 @@ public partial class MainWindow : Window
         IsVisibleChanged += (_, _) => SyncArtLoop();
         _engine.ConnectionDropped += () => Dispatcher.BeginInvoke(UpdateHero);
 
-        if (_startedInTray && _engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
-            _ = RunConnectAsync();
+        if (_startedInTray && _engine.Proxy is not null && !_engine.IsRunning)
+            _ = RunBootConnectAsync();
 
         Loaded += (_, _) =>
         {
@@ -110,7 +111,7 @@ public partial class MainWindow : Window
             PositionTabIndicator(animate: false);
             if (!_startedInTray) PlayEntrance();
             else EntranceOverlay.Visibility = Visibility.Collapsed;
-            if (_engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
+            if (!_startedInTray && _engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
                 _ = RunConnectAsync();
         };
     }
@@ -139,7 +140,8 @@ public partial class MainWindow : Window
             onOpen: RestoreWindow,
             onToggleProxy: () =>
             {
-                if (_engine.Paused) _ = RunConnectAsync();
+                CancelBootConnect();
+                if (_engine.Paused || !_engine.IsRunning) _ = RunConnectAsync();
                 else { _engine.Disconnect(); UpdateHero(); }
             },
             onQuit: () =>
@@ -1181,10 +1183,39 @@ public partial class MainWindow : Window
     private void BtnConnect_Click(object sender, RoutedEventArgs e)
     {
         if (_engine.Proxy is null) { OpenEditor(); return; }
-        if (_engine.Paused) { _ = RunConnectAsync(); return; }
+        CancelBootConnect();
+        if (_engine.Paused || !_engine.IsRunning) { _ = RunConnectAsync(); return; }
         _engine.Disconnect(); _error = ""; UpdateHero();
     }
-    private void BtnCheck_Click(object sender, RoutedEventArgs e) => _ = RunConnectAsync();
+    private void BtnCheck_Click(object sender, RoutedEventArgs e) { CancelBootConnect(); _ = RunConnectAsync(); }
+
+    private void CancelBootConnect()
+    {
+        try { _bootCts?.Cancel(); } catch { }
+        _bootCts = null;
+    }
+
+    private async Task RunBootConnectAsync()
+    {
+        if (_busy || _engine.Proxy is null) return;
+        CancelBootConnect();
+        var cts = new CancellationTokenSource();
+        _bootCts = cts;
+        _busy = true; _error = ""; UpdateHero();
+        try
+        {
+            await _engine.ConnectOnBootAsync(cts.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _error = FriendlyError(ex); }
+        finally
+        {
+            if (ReferenceEquals(_bootCts, cts)) _bootCts = null;
+            cts.Dispose();
+            _busy = false;
+            UpdateHero();
+        }
+    }
 
     private async Task RunConnectAsync()
     {
@@ -1247,9 +1278,10 @@ public partial class MainWindow : Window
             DetectScheme(content);
         }
     }
-    private void BtnForget_Click(object sender, RoutedEventArgs e) { _engine.Forget(); EditorOverlay.Visibility = Visibility.Collapsed; _error = ""; UpdateHero(); }
+    private void BtnForget_Click(object sender, RoutedEventArgs e) { CancelBootConnect(); _engine.Forget(); EditorOverlay.Visibility = Visibility.Collapsed; _error = ""; UpdateHero(); }
     private async void BtnSave_Click(object sender, RoutedEventArgs e)
     {
+        CancelBootConnect();
         if (_busy) return;
         if (string.IsNullOrWhiteSpace(_inputValue))
         {
