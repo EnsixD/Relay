@@ -1036,6 +1036,40 @@ public sealed class ProxyEngine
         }
     }
 
+    private static void UnloadWinDivertDriver()
+    {
+        try
+        {
+            if (Process.GetProcessesByName("winws2").Length > 0 || Process.GetProcessesByName("winws").Length > 0)
+                return;
+        }
+        catch { }
+
+        foreach (var svc in new[] { "WinDivert", "WinDivert14" })
+        {
+            try
+            {
+                using var stop = Process.Start(new ProcessStartInfo("sc.exe", $"stop {svc}")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                stop?.WaitForExit(2000);
+            }
+            catch { }
+            try
+            {
+                using var del = Process.Start(new ProcessStartInfo("sc.exe", $"delete {svc}")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                del?.WaitForExit(2000);
+            }
+            catch { }
+        }
+    }
+
     private void StopWinwsUnsafe()
     {
         if (!string.IsNullOrEmpty(_winwsStopFile))
@@ -1043,21 +1077,30 @@ public sealed class ProxyEngine
             try { File.WriteAllText(_winwsStopFile, "stop"); } catch { }
             _winwsStopFile = null;
         }
+        bool hadDirectElevated = false;
         if (_winws is not null)
         {
             try
             {
                 if (!_winws.HasExited && IsElevated())
+                {
                     _winws.Kill(true);
+                    _winws.WaitForExit(2000);
+                    hadDirectElevated = true;
+                }
             }
             catch { }
             try { _winws.Dispose(); } catch { }
             _winws = null;
         }
+        if (hadDirectElevated)
+        {
+            UnloadWinDivertDriver();
+        }
     }
 
     // Elevated background helper: runs winws2.exe invisibly and terminates it automatically
-    // when Relay writes the stop flag or exits/crashes — zero UAC prompt on disconnect/exit.
+    // (including unloading WinDivert64.sys) when Relay stops or exits — zero UAC on disconnect/uninstall.
     public static void RunWinwsHost(int parentPid, string stopFilePath)
     {
         var winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
@@ -1089,9 +1132,18 @@ public sealed class ProxyEngine
         catch { }
         finally
         {
-            try { if (proc is { HasExited: false }) proc.Kill(true); } catch { }
+            try
+            {
+                if (proc is { HasExited: false })
+                {
+                    proc.Kill(true);
+                    proc.WaitForExit(2500);
+                }
+            }
+            catch { }
             try { proc?.Dispose(); } catch { }
             try { parent?.Dispose(); } catch { }
+            UnloadWinDivertDriver();
             try { if (File.Exists(stopFilePath)) File.Delete(stopFilePath); } catch { }
         }
     }

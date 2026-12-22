@@ -48,3 +48,57 @@ Filename: "reg.exe"; Parameters: "delete ""HKCU\Environment"" /v HTTP_PROXY /f";
 Filename: "reg.exe"; Parameters: "delete ""HKCU\Environment"" /v HTTPS_PROXY /f"; Flags: runhidden; RunOnceId: "ClearHttpsProxy"
 Filename: "reg.exe"; Parameters: "delete ""HKCU\Environment"" /v WSS_PROXY /f"; Flags: runhidden; RunOnceId: "ClearWssProxy"
 Filename: "reg.exe"; Parameters: "delete ""HKCU\Environment"" /v NO_PROXY /f"; Flags: runhidden; RunOnceId: "ClearNoProxy"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\winws"
+Type: dirifempty; Name: "{app}"
+
+[Code]
+function IsWinDivertLoaded: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  if Exec('cmd.exe', '/c sc query WinDivert | find /i "RUNNING" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := (ResultCode = 0);
+  if not Result then
+    if Exec('cmd.exe', '/c sc query WinDivert14 | find /i "RUNNING" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Result := (ResultCode = 0);
+  if not Result then
+    if Exec('cmd.exe', '/c tasklist /FI "IMAGENAME eq winws2.exe" | find /i "winws2.exe" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Result := (ResultCode = 0);
+end;
+
+procedure StopRelayAndUnloadWinDivert;
+var
+  ResultCode: Integer;
+  ErrorCode: Integer;
+begin
+  // First stop Relay and relay-net; Relay's elevated --winws-host automatically kills winws2 and unloads WinDivert.
+  Exec('taskkill.exe', '/IM Relay.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM relay-net.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(900);
+
+  // If WinDivert kernel driver or winws2.exe is still active (e.g. from an older build), unload it elevated.
+  if IsWinDivertLoaded then
+  begin
+    ShellExec('runas', 'cmd.exe',
+      '/c taskkill /IM winws2.exe /F & sc stop WinDivert & sc delete WinDivert & sc stop WinDivert14 & sc delete WinDivert14',
+      '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+    Sleep(500);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRelayAndUnloadWinDivert;
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopRelayAndUnloadWinDivert;
+  end;
+end;
