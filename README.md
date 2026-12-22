@@ -1,14 +1,16 @@
 ![Relay — Per-app proxy for Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/latest/download/Relay-Android.apk"><b>Download Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/latest/download/relay-ai-1.0.2-1-x86_64.pkg.tar.zst"><b>Download Arch Linux package</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-Setup-1.1.0.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-linux.tar.gz"><b>Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-all-platforms.zip"><b>All platforms</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
 # Relay
 
-Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. On Linux, launch desktop apps, Firefox tabs and terminal tools. On Android, use the system HTTP proxy with compatible apps and Firefox, or connect Telegram to the local SOCKS5 proxy.
+Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. Windows supports the system proxy, Firefox and compatible command-line tools. On Linux, launch desktop apps, Firefox tabs and terminal tools. On Android, use the system HTTP proxy with compatible apps and Firefox, or connect Telegram to the local SOCKS5 proxy.
 
 <p align="center">
   <img src="docs/dark.png" width="46%" alt="Apps tab on Arch Linux in dark mode">
@@ -18,40 +20,47 @@ Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. On Linux, launc
 
 Both screenshots show the **Apps** tab on Arch Linux. English and dark mode are the defaults. Open **Settings** to switch to Russian or the light theme. Your choices take effect immediately and stay on this device.
 
-## Choose a platform
+## Connections
 
-| Feature | Arch Linux | Android |
-| --- | --- | --- |
-| Proxy browsing | Your regular Firefox window | Firefox or the default browser |
-| Installed apps | Launcher and supported client settings | Android system proxy and Telegram SOCKS5 |
-| Missing apps | Official download pages | Google Play |
-| Routes | Domain exclusions and HAPP rules | Domain exclusions and HAPP rules |
-| Background operation | Tray and optional login startup | Foreground proxy service |
-| Provision a VPS | SSH installer | Use an existing proxy |
-| Terminal tools | Codex CLI and Claude Code in Fish | — |
+The Windows, Android and Linux releases use the same Go core for pinned Relay profiles. Update the server and clients together. Existing short `relay://v1/` links still work with the same server credentials. The new transport uses XTLS REALITY and four persistent WSS-MUX connections on TCP 443 by default. A short outage can be recovered while the server still has the session and both replay buffers fit. Longer outages and server restarts may interrupt downloads.
+
+The connection check measures a real request via the proxy. Its latency includes the destination service and can vary by network. Apps that ignore the system proxy can still connect directly.
 
 ## Install
 
+### Windows · x86-64
+
+Run `Relay-Setup-1.1.0.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+
 ### Arch Linux · x86-64
 
-Download the package from [Releases](https://github.com/EnsixD/Relay/releases/latest). In the download directory, run
+For a package installation, extract the all-platforms ZIP. From its `Relay-1.1.0` folder, run as a regular user
 
 ```sh
-sudo pacman -U ./relay-ai-1.0.2-1-x86_64.pkg.tar.zst
+cd Linux/arch-pkgbuild
+makepkg -si
 ```
 
-Open **Relay** from your application menu or run `relay-ai`. Tested on **Arch Linux with Hyprland**. The package uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator. Firefox and Fish are optional.
+Open **Relay** from the application menu or run `relay-ai`. For a portable installation, install the runtime dependencies listed in [PKGBUILD](packaging/PKGBUILD), then extract the Linux download.
+
+```sh
+tar -xzf Relay-1.1.0-linux.tar.gz
+cd Relay-1.1.0-linux
+./Relay
+```
+
+The desktop uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator. The archive includes both x86-64 and ARM64 network cores.
 
 ### Android · 9 and newer
 
 Relay 1.1 uses native Kotlin and Compose. Install the signed APK and grant the system proxy permission from an authorized computer. Earlier builds require the original signing key to update in place. Save your proxy link before switching signing keys.
 
 ```sh
-adb install -r Relay-Android.apk
+adb install -r Relay-1.1.0-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
-This optional permission allows changes to secure settings. Relay uses it for the Android HTTP proxy. Some manufacturers block the grant command. You can also install with `adb install -r -g Relay-Android.apk` to grant all requested runtime and development permissions. Without ADB, use the displayed loopback HTTP address in Wi-Fi settings or use Telegram’s SOCKS5 integration.
+This optional permission allows changes to secure settings. Relay uses it for the Android HTTP proxy. Some manufacturers block the grant command. You can also install with `adb install -r -g Relay-1.1.0-android.apk` to grant all requested runtime and development permissions. Without ADB, use the displayed loopback HTTP address in Wi-Fi settings or use Telegram’s SOCKS5 integration.
 
 Open **Add proxy**, paste the link or import a text file and choose **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 
@@ -103,7 +112,7 @@ The remote service is named `relay-ai-proxy.service`. A user service may need li
 
 ### Move a VPS connection to Android
 
-On Linux, open **Settings → Copy VPS link** after installing a proxy. The link contains your proxy password and the SHA-256 fingerprint of the server certificate. Keep it private. On Android, paste the complete line into **Add proxy → Check and save**. Relay verifies the server certificate against this fingerprint before sending credentials. Older links containing the full certificate are still accepted. HTTPS sites still use the Android system trust store.
+On Linux, open **Settings → Copy VPS link** after installing a proxy. The link contains your proxy password and the SHA-256 fingerprint of the server certificate. Keep it private. On Android, paste the complete line into **Add proxy → Check and save**. The Go core uses the fingerprint and the shared credential to authenticate the REALITY session. Older links containing the full certificate are still accepted. HTTPS sites still use the Android system trust store.
 
 Relay restricts the selected private SSH key to owner-only access if necessary. Select a regular file you own, without the .pub suffix. Verify the SSH fingerprint independently before deployment.
 
@@ -116,7 +125,7 @@ Relay restricts the selected private SSH key to owner-only access if necessary. 
 
 ## Build from source
 
-Clone the repository and run the following commands at its root. The Arch packaging script archives the current Git commit.
+Install Go 1.27.5 or a compatible newer toolchain, Python 3 and the Arch build tools. The Arch packaging script archives the current Git commit.
 
 ```sh
 git clone https://github.com/EnsixD/Relay.git
@@ -127,6 +136,7 @@ cd Relay
 For Android, install JDK 21, Android SDK platform 36 and Build Tools 36. Set ANDROID_HOME and provide a signing key with alias relay. The application, Compose components and networking code live in separate app, design and network modules.
 
 ```sh
+python3 packaging/build_core.py --target android
 export RELAY_KEYSTORE=/absolute/path/to/your-keystore.p12
 read -rs -p "Keystore password " RELAY_STORE_PASSWORD
 export RELAY_STORE_PASSWORD
@@ -135,7 +145,7 @@ cd android
 unset RELAY_STORE_PASSWORD
 ```
 
-The build produces `android/app/build/outputs/apk/release/app-release.apk`. A locally signed APK cannot update an installation signed by a different key.
+The build produces `android/app/build/outputs/apk/release/app-release.apk`. The release must include librelaynet.so for arm64-v8a, armeabi-v7a and x86_64. The Java fallback alone cannot connect to a REALITY server. A locally signed APK cannot update an installation signed by a different key.
 
 ### Check Android link compatibility
 
