@@ -87,21 +87,56 @@ public sealed class ProxyEngine
 
     private static readonly string[] ServiceDomains =
     [
+        // AI & Dev
         "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "openaiapi-site.azureedge.net",
         "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
-        "openrouter.ai", "huggingface.co", "hf.co", "antigravity.google",
+        "openrouter.ai", "ollama.com", "huggingface.co", "hf.co", "antigravity.google",
+        "perplexity.ai", "pplx.ai", "deepseek.com", "gemini.com", "grok.com", "x.ai",
+        "github.com", "githubusercontent.com", "githubassets.com", "gitlab.com", "gitlab-static.net",
+        "bitbucket.org", "codeberg.org", "npmjs.org", "npmjs.com", "pypi.org", "pythonhosted.org",
+        "crates.io", "docker.io", "docker.com", "ghcr.io", "nuget.org",
+        // Google & YouTube
         "googleapis.com", "google.com", "gstatic.com", "googleusercontent.com", "googlevideo.com",
         "gvt1.com", "gvt2.com", "ggpht.com", "youtube.com", "youtu.be", "yt.be", "ytimg.com",
         "youtube-nocookie.com", "youtubei.googleapis.com", "accounts.google.com",
+        // Messengers & Social
         "telegram.org", "t.me", "telegram.me", "telegra.ph", "telegram-cdn.org",
         "discord.com", "discordapp.com", "discord.gg", "discord.media", "discordapp.net",
         "discordcdn.com", "discordstatus.com", "discord.co", "discord.gift", "discord.new", "discordassets.com",
-        "auth0.com", "auth0usercontent.com", "challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net",
         "instagram.com", "cdninstagram.com", "fbcdn.net", "facebook.com", "threads.net", "meta.com",
-        "grok.com", "x.ai", "x.com", "twitter.com", "twimg.com", "t.co",
+        "x.com", "twitter.com", "twimg.com", "t.co",
         "reddit.com", "redd.it", "redditmedia.com", "redditstatic.com", "reddituploads.com",
-        "perplexity.ai", "pplx.ai", "deepseek.com", "gemini.com", "github.com",
-        "githubusercontent.com", "githubassets.com", "msftconnecttest.com", "detectportal.firefox.com"
+        // Auth & Captcha
+        "auth0.com", "auth0usercontent.com", "challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net",
+        "msftconnecttest.com", "detectportal.firefox.com",
+        // File Hosters, Cloud Storage & Downloaders
+        "mega.nz", "mega.co.nz", "mega.io", "mega.com",
+        "itch.io", "itch.zone",
+        "mediafire.com", "pixeldrain.com", "pixeldrain.net", "gofile.io",
+        "1fichier.com", "krakenfiles.com", "buzzheavier.com", "workupload.com",
+        "filebin.net", "catbox.moe", "dropbox.com", "dropboxusercontent.com", "dropboxstatic.com",
+        "box.com", "boxcdn.net", "onedrive.com", "1drv.ms", "sharepoint.com",
+        "sendspace.com", "uploadhaven.com", "qiwi.gg", "datanodes.to", "fuckingfast.co", "vikingfile.com",
+        "rapidgator.net", "nitroflare.com", "turbobit.net", "katfile.com", "ddownload.com", "hexupload.net",
+        "userscloud.com", "file.io", "wetransfer.com", "swisstransfer.com", "terabox.com", "teraboxapp.com",
+        "pcloud.com", "icedrive.net", "filen.io", "bunkr.cr", "bunkr.si", "bunkr.sk", "cyberfile.me",
+        "filecrypt.cc", "filecrypt.co", "pastebin.com", "paste.ee", "rentry.co", "rentry.org",
+        "proton.me", "protonmail.com", "archive.org", "sourceforge.net", "fsdn.com",
+        // Games, Mods & Creator Downloads
+        "nexusmods.com", "nexus-cdn.com", "modrinth.com", "curseforge.com", "forgecdn.net",
+        "gamebanana.com", "moddb.com", "indiedb.com", "loverslab.com", "f95zone.to",
+        "patreon.com", "patreonusercontent.com", "subscribestar.com", "subscribestar.adult",
+        "ko-fi.com", "gumroad.com", "boosty.to", "fanbox.cc", "pixiv.net", "pximg.net",
+        "deviantart.com", "wixmp.com", "artstation.com",
+        "steampowered.com", "steamcommunity.com", "steamstatic.com", "steamcontent.com",
+        "epicgames.com", "unrealengine.com", "gog.com", "gog-statics.com", "humblebundle.com",
+        "roblox.com", "rbxcdn.com", "minecraft.net", "mojang.com",
+        // Download Storage & CDN Backends
+        "r2.cloudflarestorage.com", "r2.dev", "cloudflare.com", "cloudflare-ipfs.com",
+        "amazonaws.com", "cloudfront.net", "wasabisys.com", "backblazeb2.com", "b2cdn.com",
+        "digitaloceanspaces.com", "blob.core.windows.net", "azureedge.net",
+        "fastly.net", "fastlylb.net", "b-cdn.net", "bunnycdn.com", "bunny.net",
+        "akamaized.net", "akamaihd.net", "hwcdn.net", "stackpathcdn.com", "jsdelivr.net", "unpkg.com"
     ];
 
     public static readonly DesktopAppItem[] DesktopApps = BuildDesktopApps();

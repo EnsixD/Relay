@@ -600,7 +600,7 @@ public partial class MainWindow : Window
         RbAllTitle.Text = T("Все сайты, кроме исключений", "All sites except exclusions");
         RbAllSub.Text = T("Правила ниже имеют приоритет", "Rules below take priority");
         RbSelTitle.Text = T("Только выбранные сервисы", "Selected services only");
-        ModeSelSub.Text = T("ИИ, видео и социальные сети", "AI, video and social media");
+        ModeSelSub.Text = T("ИИ, видео, соцсети и загрузчики", "AI, video, social media & downloaders");
         BypassTitle.Text = T("Российские сайты напрямую", "Bypass Russian sites");
         BypassSub.Text = T("Зоны .ru, .рф, .su и популярные сервисы", ".ru, .рф, .su and popular services");
         ForceLabel.Text = T("Всегда через прокси", "Always proxy");

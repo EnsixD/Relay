@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,7 +42,38 @@ type options struct {
 }
 
 var cfg options
-var clientSessions = tls.NewLRUClientSessionCache(64)
+var clientSessions = tls.NewLRUClientSessionCache(128)
+var copyBufPool = sync.Pool{New: func() any { b := make([]byte, 128*1024); return &b }}
+
+func tuneTCP(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		tc.SetNoDelay(true)
+		tc.SetKeepAlive(true)
+		tc.SetKeepAlivePeriod(30 * time.Second)
+		tc.SetReadBuffer(256 * 1024)
+		tc.SetWriteBuffer(256 * 1024)
+	}
+}
+
+func relayStream(dst net.Conn, src io.Reader, srcConn net.Conn, idleAfterHalfClose *atomic.Bool) {
+	bp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bp)
+	buf := *bp
+	for {
+		if idleAfterHalfClose != nil && idleAfterHalfClose.Load() && srcConn != nil {
+			srcConn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if rerr != nil {
+			return
+		}
+	}
+}
 
 // splitHelloConn splits the initial TLS ClientHello across two TCP segments so
 // stateful DPI cannot match a single unfragmented ClientHello packet.
@@ -261,18 +294,22 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		return nil, nil
 	}
 	p := cfg.Proxy
-	delays := []time.Duration{10 * time.Millisecond, 30 * time.Millisecond}
-	for attempt := 0; attempt < len(delays); attempt++ {
+	attempts := []struct {
+		delay   time.Duration
+		timeout time.Duration
+		maxVer  uint16
+	}{
+		{10 * time.Millisecond, 8 * time.Second, 0},
+		{30 * time.Millisecond, 10 * time.Second, 0},
+		{45 * time.Millisecond, 12 * time.Second, tls.VersionTLS12},
+	}
+	for _, a := range attempts {
 		c, e := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 6*time.Second)
 		if e != nil {
 			return nil, nil
 		}
-		if tc, ok := c.(*net.TCPConn); ok {
-			tc.SetNoDelay(true)
-			tc.SetKeepAlive(true)
-			tc.SetKeepAlivePeriod(30 * time.Second)
-		}
-		c.SetDeadline(time.Now().Add(8 * time.Second))
+		tuneTCP(c)
+		c.SetDeadline(time.Now().Add(a.timeout))
 		if p.Scheme == "socks5" {
 			if !socks(c, host, port) {
 				c.Close()
@@ -284,6 +321,7 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 			t := &tls.Config{
 				ServerName:         p.Server,
 				MinVersion:         tls.VersionTLS12,
+				MaxVersion:         a.maxVer,
 				CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
 				ClientSessionCache: clientSessions,
 			}
@@ -291,14 +329,14 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 				t.RootCAs = x509.NewCertPool()
 				t.RootCAs.AppendCertsFromPEM([]byte(p.Cert))
 			}
-			c = tls.Client(&splitHelloConn{Conn: c, delay: delays[attempt]}, t)
+			c = tls.Client(&splitHelloConn{Conn: c, delay: a.delay}, t)
 		}
 		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
 		if p.Username != "" {
 			fmt.Fprintf(c, "Proxy-Authorization: %s\r\n", auth())
 		}
 		io.WriteString(c, "\r\n")
-		br := bufio.NewReader(c)
+		br := bufio.NewReaderSize(c, 64*1024)
 		res, e := http.ReadResponse(br, nil)
 		if e == nil && res.StatusCode == 200 {
 			return c, br
@@ -312,9 +350,10 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 }
 func handle(c net.Conn) {
 	defer c.Close()
+	tuneTCP(c)
 	c.SetDeadline(time.Now().Add(25 * time.Second))
 	limit := &io.LimitedReader{R: c, N: 65536}
-	br := bufio.NewReader(limit)
+	br := bufio.NewReaderSize(limit, 64*1024)
 	prefix, e := br.Peek(1)
 	if e != nil {
 		return
@@ -390,18 +429,20 @@ func handle(c net.Conn) {
 		req.Header.Del("Proxy-Connection")
 		req.Close = true
 		if req.Write(peer) == nil {
-			io.Copy(c, in)
+			relayStream(c, in, peer, nil)
 		}
 		return
 	}
+	var clientHalfClosed atomic.Bool
 	go func() {
-		io.Copy(peer, br)
+		relayStream(peer, br, nil, nil)
 		if w, ok := peer.(interface{ CloseWrite() error }); ok {
 			w.CloseWrite()
 		}
-		peer.SetReadDeadline(time.Now().Add(45 * time.Second))
+		clientHalfClosed.Store(true)
+		peer.SetReadDeadline(time.Now().Add(60 * time.Second))
 	}()
-	io.Copy(c, in)
+	relayStream(c, in, peer, &clientHalfClosed)
 }
 func main() {
 	key := "server.key"
