@@ -302,7 +302,7 @@
   <h2 id="serverTitle" data-icon="server">Свой VPS / VDS</h2>
   <p>Для установки HTTPS-прокси нужны Linux, systemd и OpenSSL. После установки Relay закроет SSH-соединение.</p>
   <div class="pair"><label>Адрес сервера<input id="host" placeholder="IP или домен"></label><label>Порт SSH<input id="sshPort" type="number" value="22"></label></div>
-  <div class="pair"><label>Пользователь<input id="login" placeholder="Логин SSH"></label><label>Порт прокси<input id="proxyPort" type="number" value="18443"></label></div>
+  <div class="pair"><label>Пользователь<input id="login" placeholder="Логин SSH"></label><label>Порт прокси<input id="proxyPort" type="number" value="443"></label></div>
   <label class="block" for="auth">Способ входа</label>
   <select id="auth"><button type="button"><selectedcontent></selectedcontent></button><option data-icon="key" value="key">Файл SSH-ключа</option><option data-icon="terminal" value="agent">SSH-агент или стандартный ключ</option><option data-icon="lock" value="pass">Пароль SSH</option></select>
   <div class="tools" id="keyRow"><input id="identity" aria-label="Закрытый SSH-ключ" placeholder="~/.ssh/id_ed25519"><button id="chooseKey" data-icon="folder">Выбрать</button></div>

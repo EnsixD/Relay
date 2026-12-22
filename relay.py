@@ -3,7 +3,6 @@
 import fcntl
 import base64
 import hashlib
-import hmac
 import ssl
 import vps
 import routing
@@ -19,7 +18,6 @@ import socket
 import subprocess as sp
 import sys
 import tempfile
-import threading
 import time
 from urllib.parse import urlsplit, unquote, quote
 
@@ -209,164 +207,6 @@ def vps_link(proxy, compact=False):
     host=f"[{proxy['server']}]" if ':' in proxy['server'] else proxy['server']
     return f"{proxy['scheme']}://{auth}{host}:{proxy['server_port']}"+(f"#pin={cert}" if cert else "")
 
-def _split_tls_chunks(hello, split_mode, cover_sni=None):
-    if split_mode == 'none' or len(hello) <= 10 or hello[0] != 0x16:
-        return [hello]
-    if split_mode in ('rec5', 'multi'):
-        rlen = int.from_bytes(hello[3:5], 'big')
-        if rlen > 9 and 5 + rlen <= len(hello):
-            hdr = hello[:3]
-            payload = hello[5:5 + rlen]
-            tail = hello[5 + rlen:]
-            cuts = (5,)
-            if split_mode == 'multi':
-                sni_mid = -1
-                if cover_sni:
-                    needle = cover_sni.encode('ascii', 'ignore')
-                    idx = payload.find(needle)
-                    if idx > 10 and idx + len(needle) < len(payload):
-                        sni_mid = idx + len(needle) // 2
-                if sni_mid > 5:
-                    cuts = (5, sni_mid)
-                elif rlen > 50:
-                    cuts = (5, 45)
-            chunks = []
-            pos = 0
-            for cut in cuts:
-                seg = payload[pos:cut]
-                chunks.append(hdr + len(seg).to_bytes(2, 'big') + seg)
-                pos = cut
-            rem = payload[pos:]
-            chunks.append(hdr + len(rem).to_bytes(2, 'big') + rem + tail)
-            return chunks
-    if split_mode == 'tcp3' and cover_sni:
-        needle = cover_sni.encode('ascii', 'ignore')
-        idx = hello.find(needle)
-        if idx > 10 and idx + len(needle) < len(hello):
-            mid = idx + len(needle) // 2
-            return [hello[:1], hello[1:mid], hello[mid:]]
-    return [hello[:2], hello[2:]]
-
-
-def fetch_pinned_cert(host, port, timeout=6):
-    """Fetch leaf certificate with staggered 8-tier carrier-proof TLS racing."""
-    try:
-        ipaddress.ip_address(host)
-        is_ip = True
-    except ValueError:
-        is_ip = False
-    if is_ip:
-        modes = [
-            ('rec5', None, 0.09, 'sprinthost.ru', True),
-            ('rec5', None, 0.18, 'sprinthost.ru', True),
-            ('none', None, 0.0, 'sprinthost.ru', False),
-            ('rec5', ssl.TLSVersion.TLSv1_2, 0.12, 'beget.com', True),
-            ('multi', None, 0.10, 'sprinthost.ru', True),
-            ('multi', ssl.TLSVersion.TLSv1_2, 0.12, 'timeweb.ru', True),
-            ('tcp3', ssl.TLSVersion.TLSv1_2, 0.10, 'fota-cloud-dn.ospserver.net', True),
-            ('rec5', None, 0.12, None, False),
-        ]
-    else:
-        modes = [
-            ('rec5', None, 0.015, host, False),
-            ('none', None, 0.0, host, False),
-            ('tcp2', ssl.TLSVersion.TLSv1_2, 0.02, host, False),
-        ]
-
-    done = threading.Event()
-    lock = threading.Lock()
-    result = {'pem': None, 'err': None}
-    active_socks = []
-
-    def try_mode(idx, spec):
-        split_mode, max_ver, delay, sni, use_alpn = spec
-        if idx > 0 and done.wait(idx * 0.30):
-            return
-        if done.is_set():
-            return
-        sock = None
-        try:
-            sock = socket.create_connection((host, port), timeout=timeout)
-            with lock:
-                if done.is_set():
-                    sock.close()
-                    return
-                active_socks.append(sock)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sock.settimeout(timeout)
-            in_bio = ssl.MemoryBIO()
-            out_bio = ssl.MemoryBIO()
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            if max_ver is not None:
-                ctx.maximum_version = max_ver
-            if use_alpn:
-                try:
-                    ctx.set_alpn_protocols(['http/1.1'])
-                except (AttributeError, NotImplementedError):
-                    pass
-            obj = ctx.wrap_bio(in_bio, out_bio, server_hostname=sni)
-            try:
-                obj.do_handshake()
-            except ssl.SSLWantReadError:
-                pass
-            hello = out_bio.read()
-            if hello:
-                chunks = _split_tls_chunks(hello, split_mode, sni if use_alpn else None)
-                for i, part in enumerate(chunks):
-                    sock.sendall(part)
-                    if delay > 0 and i + 1 < len(chunks):
-                        time.sleep(delay)
-            while True:
-                try:
-                    obj.do_handshake()
-                    break
-                except ssl.SSLWantReadError:
-                    pending = out_bio.read()
-                    if pending:
-                        sock.sendall(pending)
-                    chunk = sock.recv(4096)
-                    if not chunk:
-                        raise OSError('EOF during TLS handshake')
-                    in_bio.write(chunk)
-            der = obj.getpeercert(True)
-            if not der:
-                raise OSError('No peer certificate')
-            pem = ssl.DER_cert_to_PEM_cert(der)
-            with lock:
-                if result['pem'] is None:
-                    result['pem'] = pem
-                    done.set()
-        except OSError as exc:
-            with lock:
-                if not done.is_set():
-                    result['err'] = exc
-        finally:
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-
-    threads = [threading.Thread(target=try_mode, args=(i, m), daemon=True) for i, m in enumerate(modes)]
-    for t in threads:
-        t.start()
-    done.wait(timeout=14.0)
-    done.set()
-    with lock:
-        for s in active_socks:
-            try:
-                s.close()
-            except OSError:
-                pass
-    for t in threads:
-        t.join(timeout=0.3)
-    if result['pem']:
-        return result['pem']
-    raise result['err'] or OSError('TLS handshake failed')
-
-
 def parse(value, default='http'):
     value = expand_relay_link(value.strip())
     if not value or len(value) > 2048 or re.search(r'[\x00-\x1f\x7f]', value):
@@ -385,9 +225,10 @@ def parse(value, default='http'):
             if scheme!='https' or not re.fullmatch(r'[A-Za-z0-9_-]{43}',encoded):
                 raise ValueError
             pin=base64.urlsafe_b64decode(encoded+'=')
+            if base64.urlsafe_b64encode(pin).decode().rstrip('=')!=encoded:raise ValueError
         if '#relay-cert=' in body:
             body,encoded=body.rsplit('#relay-cert=',1)
-            if scheme!='https' or not re.fullmatch(r'[A-Za-z0-9_-]+',encoded):
+            if pin is not None or scheme!='https' or not re.fullmatch(r'[A-Za-z0-9_-]+',encoded):
                 raise ValueError
             der=base64.urlsafe_b64decode(encoded+'='*(-len(encoded)%4))
             ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
@@ -488,11 +329,11 @@ def local(port):
 
 def process(pid):
     path=Path('/proc')/str(pid)
-    return dict(pid=pid,start=(path/'stat').read_text().split()[21],exe=str((path/'exe').readlink()))
+    return dict(pid=pid,start=(path/'stat').read_text().rsplit(')',1)[1].split()[19],exe=str((path/'exe').readlink()))
 
 def matches(entry):
     try:
-        return entry['exe'] in (str(HERE/'relay-net'),) and process(entry['pid'])==entry
+        return isinstance(entry.get('pid'),int) and entry['pid']>1 and entry.get('exe')==str(HERE/'relay-net') and process(entry['pid'])==entry
     except OSError:
         return False
 
@@ -532,7 +373,7 @@ def start(proxy, port):
     log_file = None
     try:
         ROOT.mkdir(parents=True, exist_ok=True)
-        log_file = open(ROOT / 'relay-net.log', 'wb')
+        log_file = os.fdopen(os.open(ROOT / 'relay-net.log', os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600),'wb')
         proc = sp.Popen(args,
                         stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=log_file, start_new_session=True)
     except FileNotFoundError:
@@ -592,6 +433,11 @@ def probe(port):
     urls = [PROBE, 'http://checkip.amazonaws.com/'] if PROBE in ('http://api.ipify.org/', 'https://api.ipify.org') else [PROBE]
     for url in urls:
         result = probe_url(port, url)
+        if result and result['ms'] > 550:
+            # A cold handshake includes pool startup. Only use a complete second IP response.
+            warm = probe_url(port, url)
+            if warm:
+                result = warm
         if result:
             write(STATUS, json.dumps(dict(ip=result['ip'], ms=result['ms'], port=port)))
             return result
@@ -635,6 +481,7 @@ def save(proxy, old):
     try:
         ensure(new)
         write(SETTINGS, json.dumps(new))
+        write(STATUS, json.dumps(result | {'port': new['port']}))
     except Exception:
         stop()
         if old and not old.get('paused'):
@@ -710,9 +557,10 @@ def ensure_firefox_system_proxy():
                     continue
                 user_js = prof / 'user.js'
                 existing = user_js.read_text(errors='ignore') if user_js.is_file() else ''
-                if MARK.strip() not in existing:
+                if user_js.is_symlink() or prefs.is_symlink():continue
+                if '// Managed by Relay' not in existing:
                     sep = '\n' if existing and not existing.endswith('\n') else ''
-                    user_js.write_text(existing + sep + MARK + 'user_pref("network.proxy.type", 5);\n')
+                    user_js.write_text(existing + sep + '// Managed by Relay\n' + 'user_pref("network.proxy.type", 5);\n')
                 if not ff_running:
                     updated = re.sub(r'user_pref\("network\.proxy\.type",\s*[04]\);',
                                      'user_pref("network.proxy.type", 5);', text)
@@ -728,6 +576,8 @@ def apply_system_proxy(port):
                 'http_proxy', 'https_proxy', 'wss_proxy', 'ws_proxy', 'no_proxy')
     try:
         if port:
+            if env_file.is_symlink() or (env_file.exists() and not env_file.read_text(errors='ignore').startswith(MARK)):
+                raise OSError("Unmanaged proxy file")
             url = local(port)
             no_proxy = 'localhost,127.0.0.1,::1,.local'
             lines = [MARK.rstrip('\n')]
@@ -741,10 +591,15 @@ def apply_system_proxy(port):
             ensure_firefox_system_proxy()
         else:
             if env_file.is_file() and env_file.read_text(errors='ignore').startswith(MARK):
+                managed=dict(line.split('=',1) for line in env_file.read_text().splitlines() if '=' in line)
                 env_file.unlink(missing_ok=True)
                 if shutil.which('systemctl'):
-                    sp.run(['systemctl', '--user', 'unset-environment', *env_keys],
-                           stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                    values=sp.run(['systemctl','--user','show-environment'],stdout=sp.PIPE,stderr=sp.DEVNULL,timeout=3)
+                    current=dict(line.split('=',1) for line in values.stdout.decode(errors='replace').splitlines() if '=' in line)
+                    owned=[k for k in env_keys if k in managed and current.get(k)==managed[k]]
+                    if owned:
+                        sp.run(['systemctl', '--user', 'unset-environment', *owned],
+                               stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
     except (OSError, sp.SubprocessError):
         pass
 
@@ -762,8 +617,12 @@ def apply_system_proxy(port):
                 if r.returncode == 0:
                     write(marker, str(port))
             elif marker.exists():
-                sp.run(['dconf', 'load', '/system/proxy/'], input=b"[/]\nmode='none'\n",
-                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                def dconf_value(key):
+                    return sp.run(['dconf','read','/system/proxy/'+key],stdout=sp.PIPE,
+                                  stderr=sp.DEVNULL,timeout=3).stdout.decode().strip()
+                if dconf_value('http/host')=="'127.0.0.1'" and dconf_value('http/port')==marker.read_text().strip() and dconf_value('mode')=="'manual'":
+                    sp.run(['dconf', 'load', '/system/proxy/'], input=b"[/]\nmode='none'\n",
+                           stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
                 marker.unlink(missing_ok=True)
     except (OSError, sp.SubprocessError):
         pass
@@ -785,8 +644,13 @@ def apply_system_proxy(port):
                        stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
                 write(kmarker, str(port))
             elif kmarker.exists():
-                sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'ProxyType', '0'],
-                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                kread = shutil.which('kreadconfig6') or shutil.which('kreadconfig5')
+                if kread:
+                    value=sp.run([kread,'--file','kioslaverc','--group','Proxy Settings','--key','httpProxy'],
+                                 stdout=sp.PIPE,stderr=sp.DEVNULL,timeout=3).stdout.decode().strip()
+                    if value==local(kmarker.read_text().strip()):
+                        sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', 'ProxyType', '0'],
+                               stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
                 kmarker.unlink(missing_ok=True)
     except (OSError, sp.SubprocessError):
         pass
@@ -907,6 +771,12 @@ def state():
         pref['profile']={k:pref['profile'][k] for k in ('name','counts','final')}
     is_running = bool(live())
     is_paused = bool(settings and settings.get('paused'))
+    if not is_running and not is_paused and settings and PID.exists():
+        try:
+            ensure(settings)
+            is_running=True
+        except (Problem,OSError):
+            pass
     if not is_running:
         apply_system_proxy(None)
         if (ROOT/'browser.dconf').exists():
@@ -961,13 +831,8 @@ def handle(req):
     elif action == 'save':
         result = save(parse(req['value'], req['scheme']), settings)
     elif action == 'check':
-        try:
-            result = probe(ensure(settings))
-        except Exception:
-            stop()
-            if settings:
-                write(SETTINGS, json.dumps(settings | {'paused': True}))
-            raise
+        # A failed IP query must not disconnect unrelated sessions or persist a user pause.
+        result = probe(ensure(settings))
     elif action == 'toggle':
         if req['on']:
             ensure(settings)
@@ -1001,7 +866,7 @@ def main():
                 return
             if sys.argv[1:]==['boot']:
                 settings=read(SETTINGS)
-                if settings:
+                if settings and not settings.get('paused'):
                     active = settings | {'paused': False}
                     for delay in (0, 3, 6, 10, 15):
                         try:

@@ -1,5 +1,7 @@
 """Loopback only. No account, external server or active user settings required."""
 import os
+import base64
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -47,9 +49,10 @@ class Test(unittest.TestCase):
         root.mkdir(parents=True)
         self.enterContext(patch.multiple(r, HOME=home, ROOT=root, CONFIG=home/'.config',
             DATA=home/'.local/share', SETTINGS=root/'proxy.json', PID=root/'process.json',
-            PROBE='http://relay.invalid/'))
+            STATUS=root/'status.json', PROBE='http://relay.invalid/'))
         self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/'.config'),
                                      XDG_DATA_HOME=str(home/'.local/share')))
+        self.enterContext(patch.object(r,"apply_system_proxy",lambda port:None))
         self.addCleanup(r.stop)
         self.enterContext(patch.object(r,'browser_environment',lambda port:dict(DCONF_PROFILE=str(r.ROOT/'browser.dconf'))))
 
@@ -67,12 +70,36 @@ class Test(unittest.TestCase):
         proxy=r.parse('https://user:p%40ss@proxy.example.org:18443')
         proxy['cert']=ssl.DER_cert_to_PEM_cert(der)
         link=r.vps_link(proxy)
-        with patch.object(ssl,'get_server_certificate',return_value=proxy['cert']):
-            self.assertEqual(r.parse(link),proxy)
-            with self.assertRaises(r.Problem):r.parse(link.split('#')[0]+'#pin='+'A'*43)
+        expected=base64.urlsafe_b64encode(hashlib.sha256(der).digest()).decode().rstrip('=')
+        with patch.object(ssl,'get_server_certificate',side_effect=AssertionError('online certificate fetch')):
+            self.assertEqual(r.parse(link),{k:v for k,v in proxy.items() if k!='cert'}|dict(pin=expected))
+            with self.assertRaises(r.Problem):r.parse(link.split('#')[0]+'#pin='+'A'*42+'B')
         self.assertLess(len(link),150)
         for bad in [link.replace('https://','http://'),link.split('#')[0]+'#relay-cert=abcd']:
             with self.assertRaises(r.Problem):r.parse(bad)
+
+    def test_offline_short_link(self):
+        encode=lambda b:base64.urlsafe_b64encode(b).decode().rstrip('=')
+        example=dict(scheme='https',username='relay',server='192.0.2.7',server_port=443,
+                     password=encode(os.urandom(32)),pin=encode(os.urandom(32)))
+        link=r.vps_link(example,compact=True)
+        self.assertEqual(len(link),105)
+        self.assertEqual(r.parse(link),example)
+        with self.assertRaises(r.Problem):r.parse(link[:-1]+'!')
+
+    def test_warm_latency(self):
+        cold={'ip':'192.0.2.1','ms':1300}
+        warm={'ip':'192.0.2.1','ms':150}
+        with patch.object(r,'probe_url',side_effect=[cold,warm]) as query:
+            self.assertEqual(r.probe(3128),warm)
+            self.assertEqual(query.call_count,2)
+        with patch.object(r,'probe_url',side_effect=[cold,None]):
+            self.assertEqual(r.probe(3128),cold)
+
+    def test_failed_probe_preserves_connection(self):
+        with patch.object(r,'ensure',return_value=3128), patch.object(r,'probe',side_effect=r.Problem('offline')),patch.object(r,'stop') as stop:
+            with self.assertRaises(r.Problem):r.handle(dict(action='check'))
+            stop.assert_not_called()
 
     def test_proxy(self):
         r.write(r.ROOT/'routes.json',json.dumps(dict(force='relay.invalid')))
@@ -117,6 +144,7 @@ class Test(unittest.TestCase):
             self.assertEqual(after['port'],before['port'])
             self.assertEqual(after['ip'],'192.0.2.1')
 
+    @patch.object(r,'binary',lambda key: '/usr/bin/'+key)
     def test_launch_routing(self):
         cmd,_=r.command('openai',34321,[])
         self.assertIn('-new-tab',cmd)
@@ -152,7 +180,8 @@ class Test(unittest.TestCase):
                 r.toggle(k,True)
             r.toggle(k,False)
             self.assertEqual(path.read_text(),'custom')
-        cmd,_ = r.command('gemini',34567,[])
+        with patch.object(r,'binary',return_value='/usr/bin/firefox'):
+            cmd,_ = r.command('gemini',34567,[])
         self.assertNotIn('-profile',cmd)
         self.assertEqual(cmd[-1],'https://gemini.google.com/')
 
