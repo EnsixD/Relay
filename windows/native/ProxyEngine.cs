@@ -201,9 +201,12 @@ public sealed class ProxyEngine
     private readonly string _configPath;
     private readonly string _routesPath;
     private readonly string _uiPath;
+    private readonly string _diagLogPath;
     private readonly string _relayNetPath;
     private readonly string _winwsDir;
     private readonly object _gate = new();
+    private readonly object _logGate = new();
+    private readonly Queue<string> _coreLogs = new();
 
     private Process? _core;
     private Process? _winws;
@@ -306,6 +309,7 @@ public sealed class ProxyEngine
         _configPath = Path.Combine(_root, "native-proxy.dat");
         _routesPath = Path.Combine(_root, "native-routes.json");
         _uiPath = Path.Combine(_root, "native-ui.json");
+        _diagLogPath = Path.Combine(_root, "last-connect.log");
         _relayNetPath = Path.Combine(AppContext.BaseDirectory, "relay-net.exe");
         _winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
         Load();
@@ -507,7 +511,9 @@ public sealed class ProxyEngine
         return new ProxyConfig(scheme, host, uri.Port, user, pass, cert, pin);
     }
 
-    private sealed class SplitFirstWriteStream(Stream inner, bool recordSplit, int delayMs) : Stream
+    private enum TlsSplitMode { None, Rec5, RecMulti, Tcp2 }
+
+    private sealed class SplitFirstWriteStream(Stream inner, TlsSplitMode mode, int delayMs) : Stream
     {
         private bool _done;
         public override bool CanRead => inner.CanRead;
@@ -521,38 +527,42 @@ public sealed class ProxyEngine
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count)
         {
-            if (!_done && count > 10 && buffer[offset] == 0x16)
+            if (!_done && mode != TlsSplitMode.None && count > 10 && buffer[offset] == 0x16)
             {
                 _done = true;
-                if (recordSplit)
+                if (mode is TlsSplitMode.Rec5 or TlsSplitMode.RecMulti)
                 {
                     int recLen = (buffer[offset + 3] << 8) | buffer[offset + 4];
-                    const int cut = 5;
-                    if (recLen > cut + 4 && 5 + recLen <= count)
+                    if (recLen > 9 && 5 + recLen <= count)
                     {
-                        var rec1 = new byte[5 + cut];
-                        rec1[0] = buffer[offset]; rec1[1] = buffer[offset + 1]; rec1[2] = buffer[offset + 2];
-                        rec1[3] = 0; rec1[4] = cut;
-                        Buffer.BlockCopy(buffer, offset + 5, rec1, 5, cut);
-
-                        int rem = recLen - cut;
+                        int[] cuts = (mode == TlsSplitMode.RecMulti && recLen > 50) ? [5, 45] : [5];
+                        int pos = 0;
+                        foreach (int cut in cuts)
+                        {
+                            int segLen = cut - pos;
+                            var rec = new byte[5 + segLen];
+                            rec[0] = buffer[offset]; rec[1] = buffer[offset + 1]; rec[2] = buffer[offset + 2];
+                            rec[3] = (byte)(segLen >> 8); rec[4] = (byte)(segLen & 0xFF);
+                            Buffer.BlockCopy(buffer, offset + 5 + pos, rec, 5, segLen);
+                            inner.Write(rec, 0, rec.Length);
+                            inner.Flush();
+                            if (delayMs > 0) Thread.Sleep(delayMs);
+                            pos = cut;
+                        }
+                        int rem = recLen - pos;
                         int tail = count - (5 + recLen);
-                        var rec2 = new byte[5 + rem + tail];
-                        rec2[0] = buffer[offset]; rec2[1] = buffer[offset + 1]; rec2[2] = buffer[offset + 2];
-                        rec2[3] = (byte)(rem >> 8); rec2[4] = (byte)(rem & 0xFF);
-                        Buffer.BlockCopy(buffer, offset + 5 + cut, rec2, 5, rem);
-                        if (tail > 0) Buffer.BlockCopy(buffer, offset + 5 + recLen, rec2, 5 + rem, tail);
-
-                        inner.Write(rec1, 0, rec1.Length);
-                        inner.Flush();
-                        Thread.Sleep(delayMs);
-                        inner.Write(rec2, 0, rec2.Length);
+                        var last = new byte[5 + rem + tail];
+                        last[0] = buffer[offset]; last[1] = buffer[offset + 1]; last[2] = buffer[offset + 2];
+                        last[3] = (byte)(rem >> 8); last[4] = (byte)(rem & 0xFF);
+                        Buffer.BlockCopy(buffer, offset + 5 + pos, last, 5, rem);
+                        if (tail > 0) Buffer.BlockCopy(buffer, offset + 5 + recLen, last, 5 + rem, tail);
+                        inner.Write(last, 0, last.Length);
                         return;
                     }
                 }
                 inner.Write(buffer, offset, 2);
                 inner.Flush();
-                Thread.Sleep(delayMs);
+                if (delayMs > 0) Thread.Sleep(delayMs);
                 inner.Write(buffer, offset + 2, count - 2);
                 return;
             }
@@ -565,34 +575,55 @@ public sealed class ProxyEngine
     {
         var expected = Base64UrlDecode(expectedPin);
         bool isIp = IPAddress.TryParse(host, out _);
-        (System.Security.Authentication.SslProtocols Proto, bool RecSplit, int DelayMs, string TargetHost)[] modes = isIp
+        const System.Security.Authentication.SslProtocols tls13 =
+            System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
+        const System.Security.Authentication.SslProtocols tls12 =
+            System.Security.Authentication.SslProtocols.Tls12;
+
+        (System.Security.Authentication.SslProtocols Proto, TlsSplitMode Split, int DelayMs, string TargetHost, bool Cover)[] modes = isIp
             ? [
-                (System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13, true, 15, host),
-                (System.Security.Authentication.SslProtocols.Tls12, true, 20, host),
-                (System.Security.Authentication.SslProtocols.Tls12, true, 25, "www.cloudflare.com"),
-                (System.Security.Authentication.SslProtocols.Tls12, false, 20, host),
+                (tls13, TlsSplitMode.Rec5, 15, "ya.ru", true),
+                (tls13, TlsSplitMode.None, 0, "ya.ru", true),
+                (tls13, TlsSplitMode.None, 0, "vk.com", true),
+                (tls12, TlsSplitMode.Rec5, 20, "ozon.ru", true),
+                (tls12, TlsSplitMode.RecMulti, 15, "max.ru", true),
+                (tls13, TlsSplitMode.Rec5, 15, host, false),
+                (tls12, TlsSplitMode.Tcp2, 20, "gosuslugi.ru", true),
               ]
             : [
-                (System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13, true, 15, host),
-                (System.Security.Authentication.SslProtocols.Tls12, true, 20, host),
-                (System.Security.Authentication.SslProtocols.Tls12, false, 20, host),
+                (tls13, TlsSplitMode.Rec5, 15, host, false),
+                (tls13, TlsSplitMode.None, 0, host, false),
+                (tls12, TlsSplitMode.Tcp2, 20, host, false),
               ];
 
+        using var raceCts = new CancellationTokenSource(TimeSpan.FromSeconds(14));
+        string? winnerPem = null;
+        Exception? fatalErr = null;
         Exception? lastErr = null;
-        foreach (var m in modes)
+        var winnerLock = new object();
+
+        var tasks = modes.Select((m, idx) => Task.Run(() =>
         {
+            if (idx > 0 && raceCts.Token.WaitHandle.WaitOne(idx * 350))
+                return;
+            if (raceCts.IsCancellationRequested) return;
+
             string? pem = null;
             bool matched = false;
             bool sawCert = false;
+            TcpClient? tcp = null;
             try
             {
-                using var tcp = new TcpClient { NoDelay = true };
-                if (!tcp.ConnectAsync(host, port).Wait(6000))
+                tcp = new TcpClient { NoDelay = true };
+                using var cancelReg = raceCts.Token.Register(() => { try { tcp.Dispose(); } catch { } });
+                if (!tcp.ConnectAsync(host, port).Wait(5000, raceCts.Token))
                     throw new TimeoutException("Proxy server did not respond.");
-                tcp.ReceiveTimeout = 7000;
-                tcp.SendTimeout = 7000;
-                using var split = new SplitFirstWriteStream(tcp.GetStream(), m.RecSplit, m.DelayMs);
-                using var ssl = new SslStream(split, false, (_, certificate, _, _) =>
+                tcp.ReceiveTimeout = 6000;
+                tcp.SendTimeout = 6000;
+                Stream baseStream = m.Split == TlsSplitMode.None
+                    ? tcp.GetStream()
+                    : new SplitFirstWriteStream(tcp.GetStream(), m.Split, m.DelayMs);
+                using var ssl = new SslStream(baseStream, false, (_, certificate, _, _) =>
                 {
                     if (certificate is null) return false;
                     sawCert = true;
@@ -602,22 +633,57 @@ public sealed class ProxyEngine
                     if (matched) pem = PemEncoding.WriteString("CERTIFICATE", der);
                     return matched;
                 });
-                ssl.AuthenticateAsClient(new SslClientAuthenticationOptions
+                var opts = new SslClientAuthenticationOptions
                 {
                     TargetHost = m.TargetHost,
                     EnabledSslProtocols = m.Proto,
-                });
+                };
+                if (m.Cover)
+                    opts.ApplicationProtocols = [SslApplicationProtocol.Http11];
+                ssl.AuthenticateAsClient(opts);
                 if (!matched || pem is null)
                     throw new InvalidOperationException("TLS fingerprint mismatch.");
-                return pem;
+                lock (winnerLock)
+                {
+                    if (winnerPem is null)
+                    {
+                        winnerPem = pem;
+                        raceCts.Cancel();
+                    }
+                }
             }
-            catch (InvalidOperationException) { throw; }
+            catch (InvalidOperationException ex)
+            {
+                lock (winnerLock)
+                {
+                    fatalErr ??= ex;
+                    raceCts.Cancel();
+                }
+            }
             catch (Exception ex)
             {
-                if (sawCert && !matched) throw new InvalidOperationException("TLS fingerprint mismatch.");
-                lastErr = ex;
+                if (sawCert && !matched)
+                {
+                    lock (winnerLock)
+                    {
+                        fatalErr ??= new InvalidOperationException("TLS fingerprint mismatch.");
+                        raceCts.Cancel();
+                    }
+                }
+                else if (!raceCts.IsCancellationRequested)
+                {
+                    lock (winnerLock) lastErr = ex;
+                }
             }
-        }
+            finally
+            {
+                try { tcp?.Dispose(); } catch { }
+            }
+        })).ToArray();
+
+        try { Task.WaitAll(tasks); } catch { }
+        if (winnerPem is not null) return winnerPem;
+        if (fatalErr is not null) throw fatalErr;
         throw lastErr ?? new TimeoutException("Proxy server did not respond.");
     }
 
@@ -660,10 +726,53 @@ public sealed class ProxyEngine
             .Distinct()
             .ToArray();
 
+    private void AppendCoreLog(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        lock (_logGate)
+        {
+            _coreLogs.Enqueue(line.Trim());
+            while (_coreLogs.Count > 40) _coreLogs.Dequeue();
+        }
+    }
+
+    private void ClearCoreLog()
+    {
+        lock (_logGate) _coreLogs.Clear();
+    }
+
+    private void WriteDiagnosticLog(string stage, ProxyConfig? proxy, int port, Exception? ex, CheckResult? ok = null)
+    {
+        try
+        {
+            string[] lines;
+            lock (_logGate) lines = [.. _coreLogs];
+            var sb = new StringBuilder();
+            sb.AppendLine($"TimeLocal: {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+            sb.AppendLine($"Stage: {stage}");
+            sb.AppendLine($"Status: {(ex is null ? "OK" : "FAILED")}");
+            if (proxy is not null)
+                sb.AppendLine($"Upstream: scheme={proxy.Scheme} port={proxy.ServerPort} hasCert={!string.IsNullOrEmpty(proxy.Cert)} hasPin={!string.IsNullOrEmpty(proxy.Pin)}");
+            sb.AppendLine($"LocalPort: {port} Selective={_routes.Selective} Bypass={_routes.Bypass} SysProxy={_routes.SystemProxy} Winws={_routes.DiscordVoice}");
+            if (ok is not null)
+                sb.AppendLine($"Result: ms={ok.Ms}");
+            if (ex is not null)
+                sb.AppendLine($"Error: {ex.GetType().Name}: {ex.Message}");
+            if (lines.Length > 0)
+            {
+                sb.AppendLine("--- relay-net stderr ---");
+                foreach (var l in lines) sb.AppendLine(l);
+            }
+            File.WriteAllText(_diagLogPath, sb.ToString());
+        }
+        catch { }
+    }
+
     private Process StartCoreProcess(ProxyConfig proxy, int port)
     {
         if (!File.Exists(_relayNetPath))
             throw new FileNotFoundException("relay-net.exe not found next to Relay.exe.");
+        ClearCoreLog();
         var psi = new ProcessStartInfo(_relayNetPath)
         {
             UseShellExecute = false,
@@ -673,6 +782,10 @@ public sealed class ProxyEngine
             RedirectStandardError = true,
         };
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start relay-net.exe.");
+        proc.OutputDataReceived += (_, _) => { };
+        proc.ErrorDataReceived += (_, e) => AppendCoreLog(e.Data);
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
         proc.StandardInput.Write(BuildCoreConfigJson(proxy, port));
         proc.StandardInput.Close();
         proc.EnableRaisingEvents = true;
@@ -702,7 +815,7 @@ public sealed class ProxyEngine
             {
                 using var tcp = new TcpClient();
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(22));
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(18));
                 await tcp.ConnectAsync(IPAddress.Loopback, port, timeoutCts.Token).ConfigureAwait(false);
                 tcp.NoDelay = true;
                 var stream = tcp.GetStream();
@@ -743,7 +856,7 @@ public sealed class ProxyEngine
 
     public async Task<CheckResult> SaveAndConnectAsync(ProxyConfig proposed)
     {
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         _activeCheckCts = cts;
         int trialPort = GetFreePort();
         var trial = await Task.Run(() => StartCoreProcess(proposed, trialPort), cts.Token).ConfigureAwait(false);
@@ -762,11 +875,13 @@ public sealed class ProxyEngine
                 Persist();
                 SetSystemProxy(_routes.SystemProxy ? trialPort : null);
             }
+            WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, null, res);
             if (_routes.DiscordVoice) _ = Task.Run(EnsureWinwsStarted);
             return res;
         }
-        catch
+        catch (Exception ex)
         {
+            WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, ex);
             try { if (!trial.HasExited) trial.Kill(true); } catch { }
             throw;
         }
@@ -781,18 +896,33 @@ public sealed class ProxyEngine
     {
         if (_proxy is null) throw new InvalidOperationException("No proxy configured.");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
-        cts.CancelAfter(TimeSpan.FromSeconds(28));
+        cts.CancelAfter(TimeSpan.FromSeconds(25));
         _activeCheckCts = cts;
+        int port = 0;
         try
         {
-            int port;
             lock (_gate)
             {
                 _paused = false;
                 if (_core is null || _core.HasExited)
                 {
-                    _port = _port > 0 ? _port : GetFreePort();
-                    _core = StartCoreProcess(_proxy, _port);
+                    if (_port > 0)
+                    {
+                        try
+                        {
+                            _core = StartCoreProcess(_proxy, _port);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            _port = GetFreePort();
+                            _core = StartCoreProcess(_proxy, _port);
+                        }
+                    }
+                    else
+                    {
+                        _port = GetFreePort();
+                        _core = StartCoreProcess(_proxy, _port);
+                    }
                 }
                 port = _port;
             }
@@ -805,11 +935,13 @@ public sealed class ProxyEngine
                 Persist();
                 SetSystemProxy(_routes.SystemProxy ? port : null);
             }
+            WriteDiagnosticLog("ConnectOrCheck", _proxy, port, null, res);
             if (_routes.DiscordVoice) _ = Task.Run(EnsureWinwsStarted);
             return res;
         }
-        catch
+        catch (Exception ex)
         {
+            WriteDiagnosticLog("ConnectOrCheck", _proxy, port, ex);
             if (persistPauseOnFailure)
             {
                 Disconnect();

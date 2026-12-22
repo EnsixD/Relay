@@ -12,13 +12,19 @@ import javax.net.ssl.*;
  * MTS, Megafon, Tele2) cannot drop unfragmented or no-SNI handshakes.
  */
 final class SplitTlsSocket extends Socket {
-    static final int MODE_TLS13_REC_SPLIT = 0;
-    static final int MODE_TLS12_REC_SPLIT = 1;
-    static final int MODE_TLS12_REC_SPLIT_SNI = 2;
-    static final int MODE_TLS12_TCP_SPLIT = 3;
-    static final int MODE_COUNT = 4;
+    static final int MODE_TLS13_REC5_YA = 0;
+    static final int MODE_TLS13_UNSPLIT_YA = 1;
+    static final int MODE_TLS13_UNSPLIT_VK = 2;
+    static final int MODE_TLS12_REC5_OZON = 3;
+    static final int MODE_TLS12_RECMULTI_MAX = 4;
+    static final int MODE_TLS13_REC5_PLAIN = 5;
+    static final int MODE_TLS12_TCP2_GOS = 6;
+    static final int MODE_COUNT = 7;
 
-    private static final String COVER_SNI = "www.cloudflare.com";
+    private static final int SPLIT_NONE = 0;
+    private static final int SPLIT_REC5 = 1;
+    private static final int SPLIT_REC_MULTI = 2;
+    private static final int SPLIT_TCP2 = 3;
 
     private final Socket raw;
     private final InputStream rawIn;
@@ -39,9 +45,50 @@ final class SplitTlsSocket extends Socket {
         return host != null && (host.contains(":") || host.matches("[0-9.]+"));
     }
 
+    static String modeName(int mode) {
+        switch (mode) {
+            case MODE_TLS13_REC5_YA: return "t0-tls13-rec5-ya";
+            case MODE_TLS13_UNSPLIT_YA: return "t1-tls13-intact-ya";
+            case MODE_TLS13_UNSPLIT_VK: return "t2-tls13-intact-vk";
+            case MODE_TLS12_REC5_OZON: return "t3-tls12-rec5-ozon";
+            case MODE_TLS12_RECMULTI_MAX: return "t4-tls12-multi-max";
+            case MODE_TLS13_REC5_PLAIN: return "t5-tls13-rec5-plain";
+            case MODE_TLS12_TCP2_GOS: return "t6-tls12-tcp2-gos";
+            default: return "mode-" + mode;
+        }
+    }
+
+    private static String coverSniForMode(int mode) {
+        switch (mode) {
+            case MODE_TLS13_UNSPLIT_YA:
+            case MODE_TLS13_REC5_YA: return "ya.ru";
+            case MODE_TLS13_UNSPLIT_VK: return "vk.com";
+            case MODE_TLS12_REC5_OZON: return "ozon.ru";
+            case MODE_TLS12_RECMULTI_MAX: return "max.ru";
+            case MODE_TLS12_TCP2_GOS: return "gosuslugi.ru";
+            default: return null;
+        }
+    }
+
+    private static int splitKindForMode(int mode) {
+        switch (mode) {
+            case MODE_TLS13_UNSPLIT_YA:
+            case MODE_TLS13_UNSPLIT_VK: return SPLIT_NONE;
+            case MODE_TLS12_RECMULTI_MAX: return SPLIT_REC_MULTI;
+            case MODE_TLS12_TCP2_GOS: return SPLIT_TCP2;
+            default: return SPLIT_REC5;
+        }
+    }
+
+    private static boolean isTls12Only(int mode) {
+        return mode == MODE_TLS12_REC5_OZON
+                || mode == MODE_TLS12_RECMULTI_MAX
+                || mode == MODE_TLS12_TCP2_GOS;
+    }
+
     static boolean isModeApplicable(int mode, boolean pinned, String host) {
-        if (mode == MODE_TLS12_REC_SPLIT_SNI) return pinned && isIpLiteral(host);
-        return true;
+        if (mode == MODE_TLS13_REC5_PLAIN || mode == MODE_TLS12_TCP2_GOS) return true;
+        return pinned && isIpLiteral(host);
     }
 
     SplitTlsSocket(Socket raw, SSLContext ctx, String host, int port, boolean pinned, int mode, int timeoutMs)
@@ -52,18 +99,23 @@ final class SplitTlsSocket extends Socket {
         this.rawIn = raw.getInputStream();
         this.rawOut = raw.getOutputStream();
 
-        boolean useSni = (mode == MODE_TLS12_REC_SPLIT_SNI) && pinned && isIpLiteral(host);
-        String peerHost = useSni ? COVER_SNI : host;
+        String coverSni = (pinned && isIpLiteral(host)) ? coverSniForMode(mode) : null;
+        String peerHost = coverSni != null ? coverSni : host;
         this.engine = ctx.createSSLEngine(peerHost, port);
         this.engine.setUseClientMode(true);
 
-        if (mode == MODE_TLS12_REC_SPLIT || mode == MODE_TLS12_REC_SPLIT_SNI || mode == MODE_TLS12_TCP_SPLIT) {
+        if (isTls12Only(mode)) {
             this.engine.setEnabledProtocols(new String[]{"TLSv1.2"});
         }
 
         SSLParameters params = this.engine.getSSLParameters();
-        if (useSni) {
-            params.setServerNames(Collections.singletonList(new SNIHostName(COVER_SNI)));
+        if (coverSni != null) {
+            params.setServerNames(Collections.singletonList(new SNIHostName(coverSni)));
+            try {
+                params.setApplicationProtocols(new String[]{"http/1.1"});
+            } catch (Throwable ignored) {
+                // Older Android API (<29) without SSLParameters.setApplicationProtocols
+            }
         }
         if (!pinned) {
             params.setEndpointIdentificationAlgorithm("HTTPS");
@@ -90,8 +142,8 @@ final class SplitTlsSocket extends Socket {
     private void doHandshake(int mode) throws IOException {
         ByteBuffer empty = ByteBuffer.allocate(0);
         boolean sentClientHello = false;
-        boolean recordSplit = (mode != MODE_TLS12_TCP_SPLIT);
-        int delayMs = mode == MODE_TLS13_REC_SPLIT ? 15 : (mode == MODE_TLS12_REC_SPLIT_SNI ? 25 : 20);
+        int splitKind = splitKindForMode(mode);
+        int delayMs = splitKind == SPLIT_NONE ? 0 : (isTls12Only(mode) && splitKind != SPLIT_REC_MULTI ? 20 : 15);
 
         engine.beginHandshake();
         SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
@@ -119,10 +171,11 @@ final class SplitTlsSocket extends Socket {
                     if (netOut.hasRemaining()) {
                         byte[] pkt = new byte[netOut.remaining()];
                         netOut.get(pkt);
-                        if (!sentClientHello && pkt.length > 10 && pkt[0] == 0x16) {
+                        if (!sentClientHello && splitKind != SPLIT_NONE && pkt.length > 10 && pkt[0] == 0x16) {
                             sentClientHello = true;
-                            writeSplitClientHello(pkt, recordSplit, delayMs);
+                            writeSplitClientHello(pkt, splitKind, delayMs);
                         } else {
+                            sentClientHello = true;
                             rawOut.write(pkt);
                             rawOut.flush();
                         }
@@ -157,34 +210,37 @@ final class SplitTlsSocket extends Socket {
         }
     }
 
-    private void writeSplitClientHello(byte[] pkt, boolean recordSplit, int delayMs) throws IOException {
-        if (recordSplit) {
+    private void writeSplitClientHello(byte[] pkt, int splitKind, int delayMs) throws IOException {
+        if (splitKind == SPLIT_REC5 || splitKind == SPLIT_REC_MULTI) {
             int recLen = ((pkt[3] & 0xFF) << 8) | (pkt[4] & 0xFF);
-            int cut = 5; // Keep the 4-byte TLS Handshake header + 1 byte intact in Record 1
-            if (recLen > cut + 4 && 5 + recLen <= pkt.length) {
-                byte[] rec1 = new byte[5 + cut];
-                rec1[0] = pkt[0];
-                rec1[1] = pkt[1];
-                rec1[2] = pkt[2];
-                rec1[3] = 0;
-                rec1[4] = (byte) cut;
-                System.arraycopy(pkt, 5, rec1, 5, cut);
-
-                int rem = recLen - cut;
+            if (recLen > 9 && 5 + recLen <= pkt.length) {
+                int[] cuts = (splitKind == SPLIT_REC_MULTI && recLen > 50) ? new int[]{5, 45} : new int[]{5};
+                int pos = 0;
+                for (int cut : cuts) {
+                    int segLen = cut - pos;
+                    byte[] rec = new byte[5 + segLen];
+                    rec[0] = pkt[0];
+                    rec[1] = pkt[1];
+                    rec[2] = pkt[2];
+                    rec[3] = (byte) ((segLen >>> 8) & 0xFF);
+                    rec[4] = (byte) (segLen & 0xFF);
+                    System.arraycopy(pkt, 5 + pos, rec, 5, segLen);
+                    rawOut.write(rec);
+                    rawOut.flush();
+                    sleepQuietly(delayMs);
+                    pos = cut;
+                }
+                int rem = recLen - pos;
                 int tail = pkt.length - (5 + recLen);
-                byte[] rec2 = new byte[5 + rem + tail];
-                rec2[0] = pkt[0];
-                rec2[1] = pkt[1];
-                rec2[2] = pkt[2];
-                rec2[3] = (byte) ((rem >>> 8) & 0xFF);
-                rec2[4] = (byte) (rem & 0xFF);
-                System.arraycopy(pkt, 5 + cut, rec2, 5, rem);
-                if (tail > 0) System.arraycopy(pkt, 5 + recLen, rec2, 5 + rem, tail);
-
-                rawOut.write(rec1);
-                rawOut.flush();
-                sleepQuietly(delayMs);
-                rawOut.write(rec2);
+                byte[] last = new byte[5 + rem + tail];
+                last[0] = pkt[0];
+                last[1] = pkt[1];
+                last[2] = pkt[2];
+                last[3] = (byte) ((rem >>> 8) & 0xFF);
+                last[4] = (byte) (rem & 0xFF);
+                System.arraycopy(pkt, 5 + pos, last, 5, rem);
+                if (tail > 0) System.arraycopy(pkt, 5 + recLen, last, 5 + rem, tail);
+                rawOut.write(last);
                 rawOut.flush();
                 return;
             }

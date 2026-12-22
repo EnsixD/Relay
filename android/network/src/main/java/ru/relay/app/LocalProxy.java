@@ -43,7 +43,8 @@ final class LocalProxy implements Closeable {
     }
     private volatile JSONObject proxy;
     private volatile Routes routes;
-    private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC_SPLIT;
+    private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC5_YA;
+    private volatile boolean tierLocked;
     private volatile boolean checkAborted;
     private volatile long lastRttMs;
     private final String secret;
@@ -60,7 +61,10 @@ final class LocalProxy implements Closeable {
     void configure(JSONObject p,Routes r){
         boolean changed=proxy!=p;
         proxy=p;routes=r;
-        if(changed)resetConnections();
+        if(changed){
+            tierLocked=false;
+            resetConnections();
+        }
     }
     void resetConnections(){
         for(Socket s:sockets)drop(s);
@@ -262,11 +266,12 @@ final class LocalProxy implements Closeable {
         }
         return false;
     }
-    private Socket openRaw(String host,int port,int connectMs,int readMs,boolean isCheck)throws IOException{
+    private Socket openRaw(String host,int port,int connectMs,int readMs,boolean isCheck,Set<Socket> raceTrack)throws IOException{
         if(isCheck&&checkAborted)throw new IOException("aborted");
         Socket s=new Socket(Proxy.NO_PROXY);
         sockets.add(s);
         if(isCheck)checkSockets.add(s);
+        if(raceTrack!=null)raceTrack.add(s);
         try{
             s.setTcpNoDelay(true);
             s.setKeepAlive(true);
@@ -275,6 +280,7 @@ final class LocalProxy implements Closeable {
             s.setSoTimeout(readMs);
             return s;
         }catch(IOException ex){
+            if(raceTrack!=null)raceTrack.remove(s);
             drop(s);
             throw ex;
         }
@@ -289,37 +295,96 @@ final class LocalProxy implements Closeable {
         boolean direct="direct".equals(route);
         String host=direct?target:proxy.getString("server");
         int remote=direct?port:proxy.getInt("server_port");
-        if(direct)return openRaw(host,remote,connectMs,readMs,isCheck);
+        if(direct)return openRaw(host,remote,connectMs,readMs,isCheck,null);
         String scheme=proxy.getString("scheme");
         if(!"https".equals(scheme)){
-            return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,-1,isCheck);
+            return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,-1,isCheck,null);
         }
         boolean pinned=isPinned(proxy);
-        int[] tiers=tierOrder(pinned,host);
-        Exception lastErr=null;
-        for(int tier:tiers){
-            if(isCheck&&checkAborted)throw new IOException("aborted");
-            try{
-                Socket s=connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,tier,isCheck);
-                preferredTier=tier;
-                return s;
-            }catch(Exception ex){
-                lastErr=ex;
-                if(isFatalHandshakeError(ex))throw ex;
+        int skipTier=-1;
+        if(tierLocked){
+            int pref=preferredTier;
+            if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
+                try{
+                    return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,pref,isCheck,null);
+                }catch(Exception ex){
+                    if(isFatalHandshakeError(ex))throw ex;
+                    tierLocked=false;
+                    skipTier=pref;
+                }
             }
         }
-        throw lastErr!=null?lastErr:new SocketTimeoutException("Proxy handshake failed");
+        int[] all=tierOrder(pinned,host);
+        int[] tiers=new int[all.length];
+        int count=0;
+        for(int t:all){
+            if(t!=skipTier)tiers[count++]=t;
+        }
+        if(count==0)throw new SocketTimeoutException("Proxy handshake failed");
+        tiers=Arrays.copyOf(tiers,count);
+
+        CountDownLatch done=new CountDownLatch(1);
+        AtomicReference<Socket> winner=new AtomicReference<>();
+        AtomicReference<Exception> fatal=new AtomicReference<>();
+        AtomicReference<Exception> lastErr=new AtomicReference<>();
+        AtomicInteger remaining=new AtomicInteger(tiers.length);
+        Set<Socket> raceSockets=ConcurrentHashMap.newKeySet();
+        List<Future<?>> futures=new ArrayList<>(tiers.length);
+        for(int i=0;i<tiers.length;i++){
+            final int idx=i;
+            final int tier=tiers[i];
+            futures.add(pool.submit(()->{
+                try{
+                    if(idx>0&&done.await(idx*350L,TimeUnit.MILLISECONDS))return;
+                    if(done.getCount()==0||(isCheck&&checkAborted))return;
+                    Socket s=connectOnce(proxy,scheme,host,remote,target,port,
+                            Math.min(connectMs,5500),Math.min(readMs,6500),tier,isCheck,raceSockets);
+                    if(winner.compareAndSet(null,s)){
+                        raceSockets.remove(s);
+                        preferredTier=tier;
+                        tierLocked=true;
+                        done.countDown();
+                    }else{
+                        raceSockets.remove(s);
+                        drop(s);
+                    }
+                }catch(Exception ex){
+                    lastErr.set(ex);
+                    if(isFatalHandshakeError(ex)){
+                        fatal.compareAndSet(null,ex);
+                        done.countDown();
+                    }
+                }finally{
+                    if(remaining.decrementAndGet()==0)done.countDown();
+                }
+            }));
+        }
+        try{
+            done.await(15,TimeUnit.SECONDS);
+        }finally{
+            for(Future<?> f:futures)f.cancel(true);
+            Socket w=winner.get();
+            for(Socket rs:raceSockets)if(rs!=w)drop(rs);
+            raceSockets.clear();
+        }
+        Socket w=winner.get();
+        if(w!=null)return w;
+        if(fatal.get()!=null)throw fatal.get();
+        Exception ex=lastErr.get();
+        throw ex!=null?ex:new SocketTimeoutException("Proxy handshake failed");
     }
     private Socket connectOnce(JSONObject proxy,String scheme,String host,int remote,
-            String target,int port,int connectMs,int readMs,int tlsTier,boolean isCheck)throws Exception{
-        Socket s=openRaw(host,remote,connectMs,readMs,isCheck);
+            String target,int port,int connectMs,int readMs,int tlsTier,boolean isCheck,Set<Socket> raceTrack)throws Exception{
+        Socket s=openRaw(host,remote,connectMs,readMs,isCheck,raceTrack);
         try{
             if("https".equals(scheme)){
                 Socket ssl=new SplitTlsSocket(s,tlsContext(proxy),host,remote,isPinned(proxy),tlsTier,readMs);
                 sockets.remove(s);checkSockets.remove(s);
+                if(raceTrack!=null)raceTrack.remove(s);
                 s=ssl;
                 sockets.add(s);
                 if(isCheck)checkSockets.add(s);
+                if(raceTrack!=null)raceTrack.add(s);
             }
             DataInputStream in=new DataInputStream(s.getInputStream());
             DataOutputStream out=new DataOutputStream(s.getOutputStream());
@@ -388,7 +453,7 @@ final class LocalProxy implements Closeable {
     }
     private CheckResult checkHttpsSingleTier(JSONObject p,String server,int remote,String host,int tier)throws Exception{
         String username=p.optString("username"),password=p.optString("password");
-        Socket s=openRaw(server,remote,5500,6500,true);
+        Socket s=openRaw(server,remote,5500,6500,true,null);
         try{
             Socket ssl=new SplitTlsSocket(s,tlsContext(p),server,remote,isPinned(p),tier,6500);
             sockets.remove(s);checkSockets.remove(s);
@@ -417,9 +482,9 @@ final class LocalProxy implements Closeable {
         String server=p.getString("server");
         int remote=p.getInt("server_port");
         if("https".equals(scheme)){
-            // Staggered carrier-proof race across TLS record-split / compact TLS 1.2 / SNI tiers.
-            // On normal networks tier 0 wins in ~250ms before other tiers even start;
-            // on strict mobile carriers (Beeline/MTS/Megafon) the working tier wins in ~2-3s.
+            // Staggered carrier-proof race across intact/split domestic-SNI & fallback TLS tiers.
+            // On normal networks or strict mobile whitelists tier 0 wins in ~200-350ms before
+            // other tiers even start; on strict DPI carriers the working tier wins in ~0.5-2.5s.
             int[] tiers=tierOrder(isPinned(p),server);
             CountDownLatch done=new CountDownLatch(1);
             AtomicReference<CheckResult> winner=new AtomicReference<>();
@@ -434,17 +499,19 @@ final class LocalProxy implements Closeable {
                 futures.add(pool.submit(()->{
                     try{
                         if(idx>0){
-                            if(done.await(idx*1200L,TimeUnit.MILLISECONDS))return;
+                            if(done.await(idx*400L,TimeUnit.MILLISECONDS))return;
                         }
                         if(done.getCount()==0||checkAborted)return;
                         CheckResult res=checkHttpsSingleTier(p,server,remote,host,tier);
                         if(res!=null){
                             if(winner.compareAndSet(null,res)){
                                 preferredTier=tier;
+                                tierLocked=true;
                                 done.countDown();
                             }
                         }else{
                             preferredTier=tier;
+                            tierLocked=true;
                             fallbackConnect.set(true);
                             done.countDown();
                         }
@@ -460,7 +527,7 @@ final class LocalProxy implements Closeable {
                 }));
             }
             try{
-                done.await(20,TimeUnit.SECONDS);
+                done.await(18,TimeUnit.SECONDS);
             }finally{
                 for(Future<?> f:futures)f.cancel(true);
                 for(Socket s:checkSockets)drop(s);
@@ -474,7 +541,7 @@ final class LocalProxy implements Closeable {
             }
         }else if("http".equals(scheme)){
             String username=p.optString("username"),password=p.optString("password");
-            Socket s=openRaw(server,remote,6000,7000,true);
+            Socket s=openRaw(server,remote,6000,7000,true,null);
             try{
                 String auth=username.isEmpty()?"":"Proxy-Authorization: Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8))+"\r\n";
                 OutputStream out=s.getOutputStream();

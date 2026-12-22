@@ -3,6 +3,8 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
@@ -24,8 +26,8 @@ import (
 )
 
 type upstream struct {
-	Scheme, Server, Username, Password, Cert string
-	Port                                     int `json:"server_port"`
+	Scheme, Server, Username, Password, Cert, Pin string
+	Port                                          int `json:"server_port"`
 }
 type rule struct {
 	Action                           string
@@ -46,15 +48,42 @@ var cfg options
 var clientSessions = tls.NewLRUClientSessionCache(128)
 var copyBufPool = sync.Pool{New: func() any { b := make([]byte, 128*1024); return &b }}
 var preferredTier atomic.Int32
+var tierLocked atomic.Bool
 var pinnedCertDER []byte
+var pinnedSHA256 []byte
+var diagMu sync.Mutex
+var diagWindowStart time.Time
+var diagWindowCount int
 
-func initPinnedCert() {
-	if cfg.Proxy.Cert == "" {
+func diagLog(format string, args ...any) {
+	diagMu.Lock()
+	now := time.Now()
+	if now.Sub(diagWindowStart) > 30*time.Second {
+		diagWindowStart = now
+		diagWindowCount = 0
+	}
+	if diagWindowCount >= 40 {
+		diagMu.Unlock()
 		return
 	}
-	block, _ := pem.Decode([]byte(cfg.Proxy.Cert))
-	if block != nil && len(block.Bytes) > 0 {
-		pinnedCertDER = block.Bytes
+	diagWindowCount++
+	diagMu.Unlock()
+	fmt.Fprintf(os.Stderr, "[relay-net %s] "+format+"\n", append([]any{now.Format("15:04:05.000")}, args...)...)
+}
+
+func initPinnedCert() {
+	if cfg.Proxy.Cert != "" {
+		block, _ := pem.Decode([]byte(cfg.Proxy.Cert))
+		if block != nil && len(block.Bytes) > 0 {
+			pinnedCertDER = block.Bytes
+			sum := sha256.Sum256(block.Bytes)
+			pinnedSHA256 = sum[:]
+		}
+	}
+	if len(pinnedSHA256) == 0 && cfg.Proxy.Pin != "" {
+		if b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(cfg.Proxy.Pin, "=")); err == nil && len(b) == 32 {
+			pinnedSHA256 = b
+		}
 	}
 }
 
@@ -88,43 +117,69 @@ func relayStream(dst net.Conn, src io.Reader, srcConn net.Conn, idleAfterHalfClo
 	}
 }
 
-// splitHelloConn splits the initial TLS ClientHello at the TLS record layer (5-byte
-// first record keeping the 4-byte Handshake header intact) or TCP segment layer so
-// mobile carrier and ISP DPI (Beeline, MTS, Megafon, Tele2, etc.) cannot drop it.
+const (
+	splitNone     = 0
+	splitRec5     = 1
+	splitRecMulti = 2
+	splitTcp2     = 3
+)
+
+// splitHelloConn splits the initial TLS ClientHello at the TLS record layer (single
+// 5-byte or multi-record 5B+40B+rest keeping the 4-byte Handshake header intact) or
+// TCP segment layer so mobile carrier and ISP DPI (Beeline, MTS, Megafon, Tele2, etc.)
+// cannot drop it.
 type splitHelloConn struct {
 	net.Conn
-	delay       time.Duration
-	recordSplit bool
-	done        bool
+	delay time.Duration
+	mode  int
+	done  bool
+}
+
+func writeTLSRecordChunks(w io.Writer, hdr [3]byte, payload, tail []byte, cuts []int, delay time.Duration) error {
+	pos := 0
+	for _, cut := range cuts {
+		if cut <= pos || cut >= len(payload) {
+			continue
+		}
+		seg := payload[pos:cut]
+		rec := make([]byte, 5+len(seg))
+		rec[0], rec[1], rec[2] = hdr[0], hdr[1], hdr[2]
+		rec[3], rec[4] = byte(len(seg)>>8), byte(len(seg))
+		copy(rec[5:], seg)
+		if _, err := w.Write(rec); err != nil {
+			return err
+		}
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		pos = cut
+	}
+	rem := payload[pos:]
+	rec := make([]byte, 5+len(rem)+len(tail))
+	rec[0], rec[1], rec[2] = hdr[0], hdr[1], hdr[2]
+	rec[3], rec[4] = byte(len(rem)>>8), byte(len(rem))
+	copy(rec[5:], rem)
+	if len(tail) > 0 {
+		copy(rec[5+len(rem):], tail)
+	}
+	_, err := w.Write(rec)
+	return err
 }
 
 func (s *splitHelloConn) Write(p []byte) (int, error) {
-	if !s.done && len(p) > 10 && p[0] == 0x16 {
+	if !s.done && s.mode != splitNone && len(p) > 10 && p[0] == 0x16 {
 		s.done = true
-		if s.recordSplit {
+		if s.mode == splitRec5 || s.mode == splitRecMulti {
 			recLen := int(p[3])<<8 | int(p[4])
-			const cut = 5
-			if recLen > cut+4 && 5+recLen <= len(p) {
-				rec1 := make([]byte, 5+cut)
-				rec1[0], rec1[1], rec1[2] = p[0], p[1], p[2]
-				rec1[3], rec1[4] = 0, byte(cut)
-				copy(rec1[5:], p[5:5+cut])
-
-				rem := recLen - cut
-				tail := len(p) - (5 + recLen)
-				rec2 := make([]byte, 5+rem+tail)
-				rec2[0], rec2[1], rec2[2] = p[0], p[1], p[2]
-				rec2[3], rec2[4] = byte(rem>>8), byte(rem)
-				copy(rec2[5:], p[5+cut:5+recLen])
-				if tail > 0 {
-					copy(rec2[5+rem:], p[5+recLen:])
+			if recLen > 9 && 5+recLen <= len(p) {
+				hdr := [3]byte{p[0], p[1], p[2]}
+				payload := p[5 : 5+recLen]
+				tail := p[5+recLen:]
+				cuts := []int{5}
+				if s.mode == splitRecMulti && recLen > 50 {
+					cuts = []int{5, 45}
 				}
-
-				if _, err := s.Conn.Write(rec1); err != nil {
-					return 0, err
-				}
-				time.Sleep(s.delay)
-				if _, err := s.Conn.Write(rec2); err != nil {
+				if err := writeTLSRecordChunks(s.Conn, hdr, payload, tail, cuts, s.delay); err != nil {
 					return 0, err
 				}
 				return len(p), nil
@@ -134,7 +189,9 @@ func (s *splitHelloConn) Write(p []byte) (int, error) {
 		if err != nil {
 			return n1, err
 		}
-		time.Sleep(s.delay)
+		if s.delay > 0 {
+			time.Sleep(s.delay)
+		}
 		n2, err := s.Conn.Write(p[2:])
 		return n1 + n2, err
 	}
@@ -311,6 +368,128 @@ func socks(c net.Conn, host string, port int) bool {
 	_, e = readN(c, 2)
 	return e == nil
 }
+type tlsTier struct {
+	name       string
+	delay      time.Duration
+	timeout    time.Duration
+	maxVer     uint16
+	split      int
+	coverSNI   string
+	requirePin bool
+}
+
+var allTiers = []tlsTier{
+	{"t0-tls13-rec5-ya", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "ya.ru", true},
+	{"t1-tls13-intact-ya", 0, 6 * time.Second, 0, splitNone, "ya.ru", true},
+	{"t2-tls13-intact-vk", 0, 6 * time.Second, 0, splitNone, "vk.com", true},
+	{"t3-tls12-rec5-ozon", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRec5, "ozon.ru", true},
+	{"t4-tls12-multi-max", 15 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRecMulti, "max.ru", true},
+	{"t5-tls13-rec5-plain", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "", false},
+	{"t6-tls12-tcp2-gos", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitTcp2, "gosuslugi.ru", false},
+}
+
+func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, canCoverSNI bool) (net.Conn, *bufio.Reader, int, error) {
+	start := time.Now()
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	raw, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)))
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("tcp(%dms): %w", time.Since(start).Milliseconds(), err)
+	}
+	tuneTCP(raw)
+	raw.SetDeadline(time.Now().Add(a.timeout))
+
+	var finished atomic.Bool
+	doneWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if !finished.Load() {
+				raw.Close()
+			}
+		case <-doneWatch:
+		}
+	}()
+	cleanupWatch := func() {
+		finished.Store(true)
+		close(doneWatch)
+	}
+
+	var c net.Conn = raw
+	if p.Scheme == "https" {
+		t := &tls.Config{
+			ServerName:         p.Server,
+			MinVersion:         tls.VersionTLS12,
+			MaxVersion:         a.maxVer,
+			CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
+			ClientSessionCache: clientSessions,
+		}
+		verifyPinned := func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("no server certificate")
+			}
+			if len(pinnedCertDER) > 0 {
+				if subtle.ConstantTimeCompare(rawCerts[0], pinnedCertDER) != 1 {
+					return fmt.Errorf("pinned certificate mismatch")
+				}
+				return nil
+			}
+			sum := sha256.Sum256(rawCerts[0])
+			if subtle.ConstantTimeCompare(sum[:], pinnedSHA256) != 1 {
+				return fmt.Errorf("pinned sha256 mismatch")
+			}
+			return nil
+		}
+		if a.coverSNI != "" && canCoverSNI {
+			// Exact leaf certificate pin verified below; domestic whitelisted cover SNI bypasses carrier DPI/whitelists.
+			t.ServerName = a.coverSNI
+			t.NextProtos = []string{"http/1.1"}
+			t.InsecureSkipVerify = true
+			t.VerifyPeerCertificate = verifyPinned
+		} else if p.Cert != "" {
+			t.RootCAs = x509.NewCertPool()
+			t.RootCAs.AppendCertsFromPEM([]byte(p.Cert))
+		} else if len(pinnedSHA256) == 32 {
+			t.InsecureSkipVerify = true
+			t.VerifyPeerCertificate = verifyPinned
+		}
+		var transport net.Conn = raw
+		if a.split != splitNone {
+			transport = &splitHelloConn{Conn: raw, delay: a.delay, mode: a.split}
+		}
+		tc := tls.Client(transport, t)
+		if err := tc.Handshake(); err != nil {
+			cleanupWatch()
+			raw.Close()
+			return nil, nil, 0, fmt.Errorf("tls(%dms): %w", time.Since(start).Milliseconds(), err)
+		}
+		c = tc
+	}
+
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
+	if p.Username != "" {
+		fmt.Fprintf(c, "Proxy-Authorization: %s\r\n", auth())
+	}
+	io.WriteString(c, "\r\n")
+	br := bufio.NewReaderSize(c, 64*1024)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		cleanupWatch()
+		c.Close()
+		return nil, nil, 0, fmt.Errorf("http(%dms): %w", time.Since(start).Milliseconds(), err)
+	}
+	if res.StatusCode != 200 {
+		cleanupWatch()
+		c.Close()
+		return nil, nil, res.StatusCode, fmt.Errorf("http status %d", res.StatusCode)
+	}
+	cleanupWatch()
+	if ctx.Err() != nil {
+		c.Close()
+		return nil, nil, 0, ctx.Err()
+	}
+	return c, br, 200, nil
+}
+
 func dial(host string, port int) (net.Conn, io.Reader) {
 	if len(host) == 0 || len(host) > 253 || port < 1 || port > 65535 || strings.ContainsAny(host, "\r\n\t /@?#%\\") {
 		return nil, nil
@@ -338,90 +517,162 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		return nil, nil
 	}
 	p := cfg.Proxy
-	type tlsTier struct {
-		delay       time.Duration
-		timeout     time.Duration
-		maxVer      uint16
-		recordSplit bool
-		coverSNI    bool
+	if p.Scheme == "socks5" {
+		c, e := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 6*time.Second)
+		if e != nil {
+			diagLog("socks5 tcp failed: %v", e)
+			return nil, nil
+		}
+		tuneTCP(c)
+		c.SetDeadline(time.Now().Add(8 * time.Second))
+		if !socks(c, host, port) {
+			diagLog("socks5 handshake failed")
+			c.Close()
+			return nil, nil
+		}
+		return c, c
 	}
-	allTiers := []tlsTier{
-		{15 * time.Millisecond, 5 * time.Second, 0, true, false},
-		{20 * time.Millisecond, 5 * time.Second, tls.VersionTLS12, true, false},
-		{25 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, true, true},
-		{20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, false, false},
+	if p.Scheme != "https" {
+		plain := tlsTier{name: "plain-http", timeout: 8 * time.Second, split: splitNone}
+		c, br, _, err := dialUpstreamTier(context.Background(), p, dst, plain, false)
+		if err != nil {
+			diagLog("http proxy failed: %v", err)
+			return nil, nil
+		}
+		return c, br
 	}
-	_, isIP := netip.ParseAddr(p.Server)
-	canCoverSNI := len(pinnedCertDER) > 0 && isIP == nil
 
-	pref := int(preferredTier.Load())
-	order := make([]int, 0, len(allTiers))
-	if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].coverSNI || canCoverSNI) {
-		order = append(order, pref)
+	_, isIP := netip.ParseAddr(p.Server)
+	hasPin := len(pinnedCertDER) > 0 || len(pinnedSHA256) == 32
+	canCoverSNI := hasPin && isIP == nil
+
+	if forced := os.Getenv("RELAY_FORCE_TIER"); forced != "" {
+		if idx, err := strconv.Atoi(forced); err == nil && idx >= 0 && idx < len(allTiers) {
+			a := allTiers[idx]
+			if !a.requirePin || canCoverSNI {
+				t0 := time.Now()
+				c, br, _, err := dialUpstreamTier(context.Background(), p, dst, a, canCoverSNI)
+				if err != nil {
+					diagLog("forced %s failed: %v", a.name, err)
+					return nil, nil
+				}
+				diagLog("forced %s ok in %dms", a.name, time.Since(t0).Milliseconds())
+				return c, br
+			}
+		}
 	}
-	for i := range allTiers {
-		if i == pref || (allTiers[i].coverSNI && !canCoverSNI) {
+
+	// Fast path when a working carrier tier is already locked.
+	skipIdx := -1
+	if tierLocked.Load() {
+		pref := int(preferredTier.Load())
+		if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
+			c, br, code, err := dialUpstreamTier(context.Background(), p, dst, allTiers[pref], canCoverSNI)
+			if err == nil {
+				return c, br
+			}
+			if code == 407 {
+				diagLog("tier %s rejected credentials (407)", allTiers[pref].name)
+				return nil, nil
+			}
+			diagLog("locked %s failed (%v); unlocking and racing", allTiers[pref].name, err)
+			tierLocked.Store(false)
+			skipIdx = pref
+		}
+	}
+
+	// Build staggered parallel race order across all applicable carrier-proof tiers.
+	order := make([]int, 0, len(allTiers))
+	for i, a := range allTiers {
+		if i == skipIdx || (a.requirePin && !canCoverSNI) {
 			continue
 		}
 		order = append(order, i)
 	}
+	if len(order) == 0 {
+		return nil, nil
+	}
 
-	for _, tierIdx := range order {
-		a := allTiers[tierIdx]
-		c, e := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 6*time.Second)
-		if e != nil {
-			return nil, nil
-		}
-		tuneTCP(c)
-		c.SetDeadline(time.Now().Add(a.timeout))
-		if p.Scheme == "socks5" {
-			if !socks(c, host, port) {
-				c.Close()
-				return nil, nil
-			}
-			return c, c
-		}
-		if p.Scheme == "https" {
-			t := &tls.Config{
-				ServerName:         p.Server,
-				MinVersion:         tls.VersionTLS12,
-				MaxVersion:         a.maxVer,
-				CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
-				ClientSessionCache: clientSessions,
-			}
-			if a.coverSNI && canCoverSNI {
-				// Exact leaf certificate pin verified below; cover SNI bypasses carrier no-SNI DPI.
-				t.ServerName = "www.cloudflare.com"
-				t.InsecureSkipVerify = true
-				t.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-					if len(rawCerts) == 0 || subtle.ConstantTimeCompare(rawCerts[0], pinnedCertDER) != 1 {
-						return fmt.Errorf("pinned certificate mismatch")
-					}
-					return nil
+	type raceWin struct {
+		tierIdx int
+		conn    net.Conn
+		br      *bufio.Reader
+		ms      int64
+	}
+	raceCtx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	defer cancel()
+
+	winCh := make(chan raceWin, 1)
+	authFailCh := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	raceStart := time.Now()
+
+	for pos, idx := range order {
+		wg.Add(1)
+		go func(staggerPos, tierIdx int) {
+			defer wg.Done()
+			if staggerPos > 0 {
+				timer := time.NewTimer(time.Duration(staggerPos) * 350 * time.Millisecond)
+				select {
+				case <-raceCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
 				}
-			} else if p.Cert != "" {
-				t.RootCAs = x509.NewCertPool()
-				t.RootCAs.AppendCertsFromPEM([]byte(p.Cert))
 			}
-			c = tls.Client(&splitHelloConn{Conn: c, delay: a.delay, recordSplit: a.recordSplit}, t)
-		}
-		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
-		if p.Username != "" {
-			fmt.Fprintf(c, "Proxy-Authorization: %s\r\n", auth())
-		}
-		io.WriteString(c, "\r\n")
-		br := bufio.NewReaderSize(c, 64*1024)
-		res, e := http.ReadResponse(br, nil)
-		if e == nil && res.StatusCode == 200 {
-			preferredTier.Store(int32(tierIdx))
-			return c, br
-		}
-		c.Close()
-		if p.Scheme != "https" || (e == nil && res.StatusCode != 200) {
+			if raceCtx.Err() != nil {
+				return
+			}
+			a := allTiers[tierIdx]
+			c, br, code, err := dialUpstreamTier(raceCtx, p, dst, a, canCoverSNI)
+			if err != nil {
+				if raceCtx.Err() == nil {
+					diagLog("%s failed: %v", a.name, err)
+				}
+				if code == 407 {
+					select {
+					case authFailCh <- struct{}{}:
+					default:
+					}
+				}
+				return
+			}
+			select {
+			case winCh <- raceWin{tierIdx, c, br, time.Since(raceStart).Milliseconds()}:
+			default:
+				c.Close()
+			}
+		}(pos, idx)
+	}
+
+	allDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(allDone)
+	}()
+
+	select {
+	case w := <-winCh:
+		cancel()
+		preferredTier.Store(int32(w.tierIdx))
+		tierLocked.Store(true)
+		diagLog("connected via %s in %dms", allTiers[w.tierIdx].name, w.ms)
+		return w.conn, w.br
+	case <-authFailCh:
+		cancel()
+		return nil, nil
+	case <-allDone:
+		select {
+		case w := <-winCh:
+			preferredTier.Store(int32(w.tierIdx))
+			tierLocked.Store(true)
+			diagLog("connected via %s in %dms", allTiers[w.tierIdx].name, w.ms)
+			return w.conn, w.br
+		default:
+			diagLog("all %d tiers failed in %dms", len(order), time.Since(raceStart).Milliseconds())
 			return nil, nil
 		}
 	}
-	return nil, nil
 }
 func handle(c net.Conn) {
 	defer c.Close()

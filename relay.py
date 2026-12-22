@@ -19,6 +19,7 @@ import socket
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit, unquote, quote
 
@@ -197,38 +198,71 @@ def vps_link(proxy, compact=False):
     host=f"[{proxy['server']}]" if ':' in proxy['server'] else proxy['server']
     return f"{proxy['scheme']}://{auth}{host}:{proxy['server_port']}"+(f"#pin={cert}" if cert else "")
 
-def _split_tls_record(hello, cut=5):
-    if len(hello) > 5 + cut + 4 and hello[0] == 0x16:
+def _split_tls_chunks(hello, split_mode):
+    if split_mode == 'none' or len(hello) <= 10 or hello[0] != 0x16:
+        return [hello]
+    if split_mode in ('rec5', 'multi'):
         rlen = int.from_bytes(hello[3:5], 'big')
-        if rlen > cut + 4 and 5 + rlen <= len(hello):
+        if rlen > 9 and 5 + rlen <= len(hello):
+            hdr = hello[:3]
             payload = hello[5:5 + rlen]
             tail = hello[5 + rlen:]
-            rec1 = hello[:3] + cut.to_bytes(2, 'big') + payload[:cut]
-            rec2 = hello[:3] + (len(payload) - cut).to_bytes(2, 'big') + payload[cut:] + tail
-            return rec1, rec2
-    return hello[:2], hello[2:]
+            cuts = (5, 45) if (split_mode == 'multi' and rlen > 50) else (5,)
+            chunks = []
+            pos = 0
+            for cut in cuts:
+                seg = payload[pos:cut]
+                chunks.append(hdr + len(seg).to_bytes(2, 'big') + seg)
+                pos = cut
+            rem = payload[pos:]
+            chunks.append(hdr + len(rem).to_bytes(2, 'big') + rem + tail)
+            return chunks
+    return [hello[:2], hello[2:]]
 
 
-def fetch_pinned_cert(host, port, timeout=7):
-    """Fetch leaf certificate with multi-tier TLS record/TCP split + SNI fallback for strict ISP/mobile DPI."""
+def fetch_pinned_cert(host, port, timeout=6):
+    """Fetch leaf certificate with staggered 7-tier carrier-proof TLS racing."""
     try:
         ipaddress.ip_address(host)
         is_ip = True
     except ValueError:
         is_ip = False
-    modes = [
-        (None, True, 0.015, None if is_ip else host),
-        (ssl.TLSVersion.TLSv1_2, True, 0.02, None if is_ip else host),
-    ]
     if is_ip:
-        modes.append((ssl.TLSVersion.TLSv1_2, True, 0.025, 'www.cloudflare.com'))
-    modes.append((ssl.TLSVersion.TLSv1_2, False, 0.02, None if is_ip else host))
+        modes = [
+            ('rec5', None, 0.015, 'ya.ru', True),
+            ('none', None, 0.0, 'ya.ru', True),
+            ('none', None, 0.0, 'vk.com', True),
+            ('rec5', ssl.TLSVersion.TLSv1_2, 0.02, 'ozon.ru', True),
+            ('multi', ssl.TLSVersion.TLSv1_2, 0.015, 'max.ru', True),
+            ('rec5', None, 0.015, None, False),
+            ('tcp2', ssl.TLSVersion.TLSv1_2, 0.02, 'gosuslugi.ru', True),
+        ]
+    else:
+        modes = [
+            ('rec5', None, 0.015, host, False),
+            ('none', None, 0.0, host, False),
+            ('tcp2', ssl.TLSVersion.TLSv1_2, 0.02, host, False),
+        ]
 
-    last_err = None
-    for max_ver, rec_split, delay, sni in modes:
+    done = threading.Event()
+    lock = threading.Lock()
+    result = {'pem': None, 'err': None}
+    active_socks = []
+
+    def try_mode(idx, spec):
+        split_mode, max_ver, delay, sni, use_alpn = spec
+        if idx > 0 and done.wait(idx * 0.35):
+            return
+        if done.is_set():
+            return
         sock = None
         try:
             sock = socket.create_connection((host, port), timeout=timeout)
+            with lock:
+                if done.is_set():
+                    sock.close()
+                    return
+                active_socks.append(sock)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.settimeout(timeout)
             in_bio = ssl.MemoryBIO()
@@ -238,19 +272,23 @@ def fetch_pinned_cert(host, port, timeout=7):
             ctx.verify_mode = ssl.CERT_NONE
             if max_ver is not None:
                 ctx.maximum_version = max_ver
+            if use_alpn:
+                try:
+                    ctx.set_alpn_protocols(['http/1.1'])
+                except (AttributeError, NotImplementedError):
+                    pass
             obj = ctx.wrap_bio(in_bio, out_bio, server_hostname=sni)
             try:
                 obj.do_handshake()
             except ssl.SSLWantReadError:
                 pass
             hello = out_bio.read()
-            if len(hello) > 5 and hello[0] == 0x16:
-                p1, p2 = _split_tls_record(hello, 5) if rec_split else (hello[:2], hello[2:])
-                sock.sendall(p1)
-                time.sleep(delay)
-                sock.sendall(p2)
-            elif hello:
-                sock.sendall(hello)
+            if hello:
+                chunks = _split_tls_chunks(hello, split_mode)
+                for i, part in enumerate(chunks):
+                    sock.sendall(part)
+                    if delay > 0 and i + 1 < len(chunks):
+                        time.sleep(delay)
             while True:
                 try:
                     obj.do_handshake()
@@ -266,16 +304,38 @@ def fetch_pinned_cert(host, port, timeout=7):
             der = obj.getpeercert(True)
             if not der:
                 raise OSError('No peer certificate')
-            return ssl.DER_cert_to_PEM_cert(der)
+            pem = ssl.DER_cert_to_PEM_cert(der)
+            with lock:
+                if result['pem'] is None:
+                    result['pem'] = pem
+                    done.set()
         except OSError as exc:
-            last_err = exc
+            with lock:
+                if not done.is_set():
+                    result['err'] = exc
         finally:
             if sock is not None:
                 try:
                     sock.close()
                 except OSError:
                     pass
-    raise last_err or OSError('TLS handshake failed')
+
+    threads = [threading.Thread(target=try_mode, args=(i, m), daemon=True) for i, m in enumerate(modes)]
+    for t in threads:
+        t.start()
+    done.wait(timeout=14.0)
+    done.set()
+    with lock:
+        for s in active_socks:
+            try:
+                s.close()
+            except OSError:
+                pass
+    for t in threads:
+        t.join(timeout=0.3)
+    if result['pem']:
+        return result['pem']
+    raise result['err'] or OSError('TLS handshake failed')
 
 
 def parse(value, default='http'):
@@ -446,11 +506,20 @@ def start(proxy, port):
         raise Problem('Адрес совпадает с локальным портом Relay.')
     args=[HERE/'relay-net']
     payload=config(proxy,port)
+    log_file = None
     try:
+        ROOT.mkdir(parents=True, exist_ok=True)
+        log_file = open(ROOT / 'relay-net.log', 'wb')
         proc = sp.Popen(args,
-                        stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+                        stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=log_file, start_new_session=True)
     except FileNotFoundError:
         raise Problem('Сетевой модуль не установлен.')
+    finally:
+        if log_file is not None:
+            try:
+                log_file.close()
+            except OSError:
+                pass
     try:
         proc.stdin.write(json.dumps(payload).encode())
         proc.stdin.close()
