@@ -14,19 +14,19 @@ import javax.net.ssl.*;
  */
 final class SplitTlsSocket extends Socket {
     static final int MODE_TLS13_REC5_KAS = 0;
-    static final int MODE_TLS13_INTACT_2GIS = 1;
-    static final int MODE_TLS13_INTACT_CDEK = 2;
+    static final int MODE_TLS13_INTACT_BEELINE = 1;
+    static final int MODE_TLS13_INTACT_TBANK = 2;
     static final int MODE_TLS12_REC5_WB = 3;
     static final int MODE_TLS12_MIDSNI_FOTA = 4;
-    static final int MODE_TLS13_MIDSNI_HH = 5;
-    static final int MODE_TLS12_TCP2_STEAM = 6;
+    static final int MODE_TLS13_MIDSNI_RUTUBE = 5;
+    static final int MODE_TLS12_TCP3_CDEK = 6;
     static final int MODE_TLS13_REC5_PLAIN = 7;
     static final int MODE_COUNT = 8;
 
     private static final int SPLIT_NONE = 0;
     private static final int SPLIT_REC5 = 1;
     private static final int SPLIT_REC_MULTI = 2;
-    private static final int SPLIT_TCP2 = 3;
+    private static final int SPLIT_TCP3 = 3;
 
     private final Socket raw;
     private final InputStream rawIn;
@@ -49,13 +49,13 @@ final class SplitTlsSocket extends Socket {
 
     static String modeName(int mode) {
         switch (mode) {
-            case MODE_TLS13_REC5_KAS: return "t0-tls13-rec5-kas";
-            case MODE_TLS13_INTACT_2GIS: return "t1-tls13-intact-2gis";
-            case MODE_TLS13_INTACT_CDEK: return "t2-tls13-intact-cdek";
-            case MODE_TLS12_REC5_WB: return "t3-tls12-rec5-wb";
+            case MODE_TLS13_REC5_KAS: return "t0-tls13-rec5-sprint";
+            case MODE_TLS13_INTACT_BEELINE: return "t1-tls13-intact-sprint";
+            case MODE_TLS13_INTACT_TBANK: return "t2-tls13-intact-beget";
+            case MODE_TLS12_REC5_WB: return "t3-tls12-rec5-timeweb";
             case MODE_TLS12_MIDSNI_FOTA: return "t4-tls12-midsni-fota";
-            case MODE_TLS13_MIDSNI_HH: return "t5-tls13-midsni-hh";
-            case MODE_TLS12_TCP2_STEAM: return "t6-tls12-tcp2-steam";
+            case MODE_TLS13_MIDSNI_RUTUBE: return "t5-tls13-midsni-kas";
+            case MODE_TLS12_TCP3_CDEK: return "t6-tls12-tcp3-selectel";
             case MODE_TLS13_REC5_PLAIN: return "t7-tls13-rec5-plain";
             default: return "mode-" + mode;
         }
@@ -63,24 +63,24 @@ final class SplitTlsSocket extends Socket {
 
     private static String coverSniForMode(int mode) {
         switch (mode) {
-            case MODE_TLS13_REC5_KAS: return "dnl-01.geo.kaspersky.com";
-            case MODE_TLS13_INTACT_2GIS: return "tile2.maps.2gis.com";
-            case MODE_TLS13_INTACT_CDEK: return "cdn.cdek.ru";
-            case MODE_TLS12_REC5_WB: return "basket-01.wbbasket.net";
+            case MODE_TLS13_REC5_KAS:
+            case MODE_TLS13_INTACT_BEELINE: return "sprinthost.ru";
+            case MODE_TLS13_INTACT_TBANK: return "beget.com";
+            case MODE_TLS12_REC5_WB: return "timeweb.ru";
             case MODE_TLS12_MIDSNI_FOTA: return "fota-cloud-dn.ospserver.net";
-            case MODE_TLS13_MIDSNI_HH: return "i.hh.ru";
-            case MODE_TLS12_TCP2_STEAM: return "shared.fastly.steamstatic.com";
+            case MODE_TLS13_MIDSNI_RUTUBE: return "dnl-01.geo.kaspersky.com";
+            case MODE_TLS12_TCP3_CDEK: return "selectel.ru";
             default: return null;
         }
     }
 
     private static int splitKindForMode(int mode) {
         switch (mode) {
-            case MODE_TLS13_INTACT_2GIS:
-            case MODE_TLS13_INTACT_CDEK: return SPLIT_NONE;
+            case MODE_TLS13_INTACT_BEELINE:
+            case MODE_TLS13_INTACT_TBANK: return SPLIT_NONE;
             case MODE_TLS12_MIDSNI_FOTA:
-            case MODE_TLS13_MIDSNI_HH: return SPLIT_REC_MULTI;
-            case MODE_TLS12_TCP2_STEAM: return SPLIT_TCP2;
+            case MODE_TLS13_MIDSNI_RUTUBE: return SPLIT_REC_MULTI;
+            case MODE_TLS12_TCP3_CDEK: return SPLIT_TCP3;
             default: return SPLIT_REC5;
         }
     }
@@ -88,11 +88,11 @@ final class SplitTlsSocket extends Socket {
     private static boolean isTls12Only(int mode) {
         return mode == MODE_TLS12_REC5_WB
                 || mode == MODE_TLS12_MIDSNI_FOTA
-                || mode == MODE_TLS12_TCP2_STEAM;
+                || mode == MODE_TLS12_TCP3_CDEK;
     }
 
     static boolean isModeApplicable(int mode, boolean pinned, String host) {
-        if (mode == MODE_TLS13_REC5_PLAIN || mode == MODE_TLS12_TCP2_STEAM) return true;
+        if (mode == MODE_TLS13_REC5_PLAIN || mode == MODE_TLS12_TCP3_CDEK) return true;
         return pinned && isIpLiteral(host);
     }
 
@@ -116,10 +116,12 @@ final class SplitTlsSocket extends Socket {
         SSLParameters params = this.engine.getSSLParameters();
         if (coverSni != null) {
             params.setServerNames(Collections.singletonList(new SNIHostName(coverSni)));
-            try {
-                params.setApplicationProtocols(new String[]{"http/1.1"});
-            } catch (Throwable ignored) {
-                // Older Android API (<29) without SSLParameters.setApplicationProtocols
+            if (mode != MODE_TLS13_INTACT_BEELINE) {
+                try {
+                    params.setApplicationProtocols(new String[]{"http/1.1"});
+                } catch (Throwable ignored) {
+                    // Older Android API (<29) without SSLParameters.setApplicationProtocols
+                }
             }
         }
         if (!pinned) {
@@ -275,11 +277,24 @@ final class SplitTlsSocket extends Socket {
                 return;
             }
         }
-        // TCP-level 2-byte segment split fallback
-        rawOut.write(pkt, 0, 2);
-        rawOut.flush();
-        sleepQuietly(delayMs);
-        rawOut.write(pkt, 2, pkt.length - 2);
+        // TCP-level 3-segment (1B + mid-SNI + rest) or 2-byte segment split fallback
+        int[] tcpCuts = new int[]{2};
+        if (splitKind == SPLIT_TCP3 && coverSni != null && !coverSni.isEmpty()) {
+            byte[] needle = coverSni.getBytes(StandardCharsets.US_ASCII);
+            int idx = indexOfBytes(pkt, 0, pkt.length, needle);
+            if (idx > 10 && idx + needle.length < pkt.length) {
+                tcpCuts = new int[]{1, idx + needle.length / 2};
+            }
+        }
+        int pos = 0;
+        for (int cut : tcpCuts) {
+            if (cut <= pos || cut >= pkt.length) continue;
+            rawOut.write(pkt, pos, cut - pos);
+            rawOut.flush();
+            sleepQuietly(delayMs);
+            pos = cut;
+        }
+        rawOut.write(pkt, pos, pkt.length - pos);
         rawOut.flush();
     }
 

@@ -50,6 +50,8 @@ var clientSessions = tls.NewLRUClientSessionCache(128)
 var copyBufPool = sync.Pool{New: func() any { b := make([]byte, 128*1024); return &b }}
 var preferredTier atomic.Int32
 var tierLocked atomic.Bool
+var raceMu sync.Mutex
+var raceWait chan struct{}
 var pinnedCertDER []byte
 var pinnedSHA256 []byte
 var diagMu sync.Mutex
@@ -194,6 +196,32 @@ func (s *splitHelloConn) Write(p []byte) (int, error) {
 				}
 				return len(p), nil
 			}
+		}
+		if s.mode == splitTcp2 {
+			cuts := []int{2}
+			if s.coverSNI != "" {
+				if idx := bytes.Index(p, []byte(s.coverSNI)); idx > 10 && idx+len(s.coverSNI) < len(p) {
+					cuts = []int{1, idx + len(s.coverSNI)/2}
+				}
+			}
+			pos := 0
+			total := 0
+			for _, cut := range cuts {
+				if cut <= pos || cut >= len(p) {
+					continue
+				}
+				n, err := s.Conn.Write(p[pos:cut])
+				total += n
+				if err != nil {
+					return total, err
+				}
+				if s.delay > 0 {
+					time.Sleep(s.delay)
+				}
+				pos = cut
+			}
+			n, err := s.Conn.Write(p[pos:])
+			return total + n, err
 		}
 		n1, err := s.Conn.Write(p[:2])
 		if err != nil {
@@ -389,13 +417,13 @@ type tlsTier struct {
 }
 
 var allTiers = []tlsTier{
-	{"t0-tls13-rec5-kas", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "dnl-01.geo.kaspersky.com", true},
-	{"t1-tls13-intact-2gis", 0, 6 * time.Second, 0, splitNone, "tile2.maps.2gis.com", true},
-	{"t2-tls13-intact-cdek", 0, 6 * time.Second, 0, splitNone, "cdn.cdek.ru", true},
-	{"t3-tls12-rec5-wb", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRec5, "basket-01.wbbasket.net", true},
+	{"t0-tls13-rec5-sprint", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "sprinthost.ru", true},
+	{"t1-tls13-intact-sprint", 0, 6 * time.Second, 0, splitNone, "sprinthost.ru", true},
+	{"t2-tls13-intact-beget", 0, 6 * time.Second, 0, splitNone, "beget.com", true},
+	{"t3-tls12-rec5-timeweb", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRec5, "timeweb.ru", true},
 	{"t4-tls12-midsni-fota", 15 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRecMulti, "fota-cloud-dn.ospserver.net", true},
-	{"t5-tls13-midsni-hh", 15 * time.Millisecond, 6 * time.Second, 0, splitRecMulti, "i.hh.ru", true},
-	{"t6-tls12-tcp2-steam", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitTcp2, "shared.fastly.steamstatic.com", false},
+	{"t5-tls13-midsni-kas", 15 * time.Millisecond, 6 * time.Second, 0, splitRecMulti, "dnl-01.geo.kaspersky.com", true},
+	{"t6-tls12-tcp3-selectel", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitTcp2, "selectel.ru", false},
 	{"t7-tls13-rec5-plain", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "", false},
 }
 
@@ -406,6 +434,7 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("tcp(%dms): %w", time.Since(start).Milliseconds(), err)
 	}
+	tcpMs := time.Since(start).Milliseconds()
 	tuneTCP(raw)
 	raw.SetDeadline(time.Now().Add(a.timeout))
 
@@ -451,9 +480,11 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 			return nil
 		}
 		if a.coverSNI != "" && canCoverSNI {
-			// Exact leaf certificate pin verified below; domestic whitelisted cover SNI bypasses carrier DPI/whitelists.
+			// Exact leaf certificate pin verified below; hosting/fronting cover SNI bypasses carrier DPI.
 			t.ServerName = a.coverSNI
-			t.NextProtos = []string{"http/1.1"}
+			if a.name != "t1-tls13-intact-sprint" {
+				t.NextProtos = []string{"http/1.1"}
+			}
 			t.InsecureSkipVerify = true
 			t.VerifyPeerCertificate = verifyPinned
 		} else if p.Cert != "" {
@@ -471,11 +502,12 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 			}
 			transport = &splitHelloConn{Conn: raw, delay: a.delay, mode: a.split, coverSNI: sni}
 		}
+		tlsStart := time.Now()
 		tc := tls.Client(transport, t)
 		if err := tc.Handshake(); err != nil {
 			cleanupWatch()
 			raw.Close()
-			return nil, nil, 0, fmt.Errorf("tls(%dms): %w", time.Since(start).Milliseconds(), err)
+			return nil, nil, 0, fmt.Errorf("tcp=%dms tls(%dms): %w", tcpMs, time.Since(tlsStart).Milliseconds(), err)
 		}
 		c = tc
 	}
@@ -596,6 +628,49 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		}
 	}
 
+	// Singleflight discovery gate: if multiple local apps (e.g. Telegram + browser) connect
+	// at once while tier is unlocked, only ONE goroutine runs the 8-tier race while others
+	// wait for its result instead of flooding the carrier/VPS with parallel races.
+	raceMu.Lock()
+	if !tierLocked.Load() {
+		if raceWait != nil {
+			waitCh := raceWait
+			raceMu.Unlock()
+			<-waitCh
+			if tierLocked.Load() {
+				pref := int(preferredTier.Load())
+				if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
+					c, br, _, err := dialUpstreamTier(context.Background(), p, dst, allTiers[pref], canCoverSNI)
+					if err == nil {
+						return c, br
+					}
+				}
+			}
+			return nil, nil
+		}
+		myWait := make(chan struct{})
+		raceWait = myWait
+		raceMu.Unlock()
+		defer func() {
+			raceMu.Lock()
+			if raceWait == myWait {
+				raceWait = nil
+			}
+			raceMu.Unlock()
+			close(myWait)
+		}()
+	} else {
+		raceMu.Unlock()
+		pref := int(preferredTier.Load())
+		if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
+			c, br, _, err := dialUpstreamTier(context.Background(), p, dst, allTiers[pref], canCoverSNI)
+			if err == nil {
+				return c, br
+			}
+		}
+		return nil, nil
+	}
+
 	// Build staggered parallel race order across all applicable carrier-proof tiers.
 	order := make([]int, 0, len(allTiers))
 	for i, a := range allTiers {
@@ -627,7 +702,7 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		go func(staggerPos, tierIdx int) {
 			defer wg.Done()
 			if staggerPos > 0 {
-				timer := time.NewTimer(time.Duration(staggerPos) * 500 * time.Millisecond)
+				timer := time.NewTimer(time.Duration(staggerPos) * 400 * time.Millisecond)
 				select {
 				case <-raceCtx.Done():
 					timer.Stop()

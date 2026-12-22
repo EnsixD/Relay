@@ -45,6 +45,8 @@ final class LocalProxy implements Closeable {
     private volatile Routes routes;
     private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC5_KAS;
     private volatile boolean tierLocked;
+    private final Object raceGate=new Object();
+    private CountDownLatch activeRace;
     private volatile boolean checkAborted;
     private volatile long lastRttMs;
     private final String secret;
@@ -314,64 +316,98 @@ final class LocalProxy implements Closeable {
                 }
             }
         }
-        int[] all=tierOrder(pinned,host);
-        int[] tiers=new int[all.length];
-        int count=0;
-        for(int t:all){
-            if(t!=skipTier)tiers[count++]=t;
-        }
-        if(count==0)throw new SocketTimeoutException("Proxy handshake failed");
-        tiers=Arrays.copyOf(tiers,count);
-
-        CountDownLatch done=new CountDownLatch(1);
-        AtomicReference<Socket> winner=new AtomicReference<>();
-        AtomicReference<Exception> fatal=new AtomicReference<>();
-        AtomicReference<Exception> lastErr=new AtomicReference<>();
-        AtomicInteger remaining=new AtomicInteger(tiers.length);
-        Set<Socket> raceSockets=ConcurrentHashMap.newKeySet();
-        List<Future<?>> futures=new ArrayList<>(tiers.length);
-        for(int i=0;i<tiers.length;i++){
-            final int idx=i;
-            final int tier=tiers[i];
-            futures.add(pool.submit(()->{
-                try{
-                    if(idx>0&&done.await(idx*500L,TimeUnit.MILLISECONDS))return;
-                    if(done.getCount()==0||(isCheck&&checkAborted))return;
-                    Socket s=connectOnce(proxy,scheme,host,remote,target,port,
-                            Math.min(connectMs,5500),Math.min(readMs,6500),tier,isCheck,raceSockets);
-                    if(winner.compareAndSet(null,s)){
-                        raceSockets.remove(s);
-                        preferredTier=tier;
-                        tierLocked=true;
-                        done.countDown();
-                    }else{
-                        raceSockets.remove(s);
-                        drop(s);
-                    }
-                }catch(Exception ex){
-                    lastErr.set(ex);
-                    if(isFatalHandshakeError(ex)){
-                        fatal.compareAndSet(null,ex);
-                        done.countDown();
-                    }
-                }finally{
-                    if(remaining.decrementAndGet()==0)done.countDown();
+        CountDownLatch myRace;
+        synchronized(raceGate){
+            if(tierLocked){
+                int pref=preferredTier;
+                if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
+                    return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,pref,isCheck,null);
                 }
-            }));
+            }
+            if(activeRace!=null){
+                CountDownLatch waitLatch=activeRace;
+                // Release monitor while waiting for the in-flight discovery race
+                myRace=null;
+                try{waitLatch.await(15,TimeUnit.SECONDS);}catch(InterruptedException ie){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+            }else{
+                myRace=new CountDownLatch(1);
+                activeRace=myRace;
+            }
+        }
+        if(myRace==null){
+            if(tierLocked){
+                int pref=preferredTier;
+                if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
+                    return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,pref,isCheck,null);
+                }
+            }
+            throw new SocketTimeoutException("Proxy handshake failed");
         }
         try{
-            done.await(15,TimeUnit.SECONDS);
-        }finally{
-            for(Future<?> f:futures)f.cancel(true);
+            int[] all=tierOrder(pinned,host);
+            int[] tiers=new int[all.length];
+            int count=0;
+            for(int t:all){
+                if(t!=skipTier)tiers[count++]=t;
+            }
+            if(count==0)throw new SocketTimeoutException("Proxy handshake failed");
+            tiers=Arrays.copyOf(tiers,count);
+
+            CountDownLatch done=new CountDownLatch(1);
+            AtomicReference<Socket> winner=new AtomicReference<>();
+            AtomicReference<Exception> fatal=new AtomicReference<>();
+            AtomicReference<Exception> lastErr=new AtomicReference<>();
+            AtomicInteger remaining=new AtomicInteger(tiers.length);
+            Set<Socket> raceSockets=ConcurrentHashMap.newKeySet();
+            List<Future<?>> futures=new ArrayList<>(tiers.length);
+            for(int i=0;i<tiers.length;i++){
+                final int idx=i;
+                final int tier=tiers[i];
+                futures.add(pool.submit(()->{
+                    try{
+                        if(idx>0&&done.await(idx*400L,TimeUnit.MILLISECONDS))return;
+                        if(done.getCount()==0||(isCheck&&checkAborted))return;
+                        Socket s=connectOnce(proxy,scheme,host,remote,target,port,
+                                Math.min(connectMs,5500),Math.min(readMs,6500),tier,isCheck,raceSockets);
+                        if(winner.compareAndSet(null,s)){
+                            raceSockets.remove(s);
+                            preferredTier=tier;
+                            tierLocked=true;
+                            done.countDown();
+                        }else{
+                            raceSockets.remove(s);
+                            drop(s);
+                        }
+                    }catch(Exception ex){
+                        lastErr.set(ex);
+                        if(isFatalHandshakeError(ex)){
+                            fatal.compareAndSet(null,ex);
+                            done.countDown();
+                        }
+                    }finally{
+                        if(remaining.decrementAndGet()==0)done.countDown();
+                    }
+                }));
+            }
+            try{
+                done.await(15,TimeUnit.SECONDS);
+            }finally{
+                for(Future<?> f:futures)f.cancel(true);
+                Socket w=winner.get();
+                for(Socket rs:raceSockets)if(rs!=w)drop(rs);
+                raceSockets.clear();
+            }
             Socket w=winner.get();
-            for(Socket rs:raceSockets)if(rs!=w)drop(rs);
-            raceSockets.clear();
+            if(w!=null)return w;
+            if(fatal.get()!=null)throw fatal.get();
+            Exception ex=lastErr.get();
+            throw ex!=null?ex:new SocketTimeoutException("Proxy handshake failed");
+        }finally{
+            synchronized(raceGate){
+                if(activeRace==myRace)activeRace=null;
+            }
+            myRace.countDown();
         }
-        Socket w=winner.get();
-        if(w!=null)return w;
-        if(fatal.get()!=null)throw fatal.get();
-        Exception ex=lastErr.get();
-        throw ex!=null?ex:new SocketTimeoutException("Proxy handshake failed");
     }
     private Socket connectOnce(JSONObject proxy,String scheme,String host,int remote,
             String target,int port,int connectMs,int readMs,int tlsTier,boolean isCheck,Set<Socket> raceTrack)throws Exception{

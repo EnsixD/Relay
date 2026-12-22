@@ -13,7 +13,8 @@ public partial class App : System.Windows.Application
         if (e.Args.Length >= 3 && e.Args[0].Equals("--winws-host", StringComparison.OrdinalIgnoreCase)
             && int.TryParse(e.Args[1], out int parentPid))
         {
-            ProxyEngine.RunWinwsHost(parentPid, e.Args[2]);
+            int proxyPort = (e.Args.Length >= 4 && int.TryParse(e.Args[3], out int pp)) ? pp : 0;
+            ProxyEngine.RunWinwsHost(parentPid, e.Args[2], proxyPort);
             Environment.Exit(0);
             return;
         }

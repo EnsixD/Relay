@@ -228,6 +228,12 @@ def _split_tls_chunks(hello, split_mode, cover_sni=None):
             rem = payload[pos:]
             chunks.append(hdr + len(rem).to_bytes(2, 'big') + rem + tail)
             return chunks
+    if split_mode == 'tcp3' and cover_sni:
+        needle = cover_sni.encode('ascii', 'ignore')
+        idx = hello.find(needle)
+        if idx > 10 and idx + len(needle) < len(hello):
+            mid = idx + len(needle) // 2
+            return [hello[:1], hello[1:mid], hello[mid:]]
     return [hello[:2], hello[2:]]
 
 
@@ -240,13 +246,13 @@ def fetch_pinned_cert(host, port, timeout=6):
         is_ip = False
     if is_ip:
         modes = [
-            ('rec5', None, 0.015, 'dnl-01.geo.kaspersky.com', True),
-            ('none', None, 0.0, 'tile2.maps.2gis.com', True),
-            ('none', None, 0.0, 'cdn.cdek.ru', True),
-            ('rec5', ssl.TLSVersion.TLSv1_2, 0.02, 'basket-01.wbbasket.net', True),
+            ('rec5', None, 0.015, 'sprinthost.ru', True),
+            ('none', None, 0.0, 'sprinthost.ru', False),
+            ('none', None, 0.0, 'beget.com', True),
+            ('rec5', ssl.TLSVersion.TLSv1_2, 0.02, 'timeweb.ru', True),
             ('multi', ssl.TLSVersion.TLSv1_2, 0.015, 'fota-cloud-dn.ospserver.net', True),
-            ('multi', None, 0.015, 'i.hh.ru', True),
-            ('tcp2', ssl.TLSVersion.TLSv1_2, 0.02, 'shared.fastly.steamstatic.com', True),
+            ('multi', None, 0.015, 'dnl-01.geo.kaspersky.com', True),
+            ('tcp3', ssl.TLSVersion.TLSv1_2, 0.02, 'selectel.ru', True),
             ('rec5', None, 0.015, None, False),
         ]
     else:

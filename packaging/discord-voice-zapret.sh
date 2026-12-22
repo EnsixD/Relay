@@ -29,8 +29,25 @@ start_bypass() {
   nft add chain $TABLE postrouting '{ type filter hook postrouting priority mangle; policy accept; }'
   nft add rule $TABLE postrouting meta mark and 0x40000000 == 0 udp dport '{ 19294-19344, 50000-65535 }' ct original packets 1-6 queue num $QUEUE bypass
 
-  "$NFQWS_BIN" --qnum=$QUEUE --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-any-protocol=1 --dpi-desync-cutoff=d4 --daemon --pidfile="$PIDFILE"
-  echo "Discord Voice UDP bypass started ($NFQWS_BIN on NFQUEUE $QUEUE)."
+  RELAY_PORT="${RELAY_PORT:-}"
+  if [ -z "$RELAY_PORT" ] && [ -n "${SUDO_USER:-}" ]; then
+    USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+    if [ -f "$USER_HOME/.config/relay-ai/proxy.json" ]; then
+      RELAY_PORT="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('proxy',{}).get('server_port',''))" "$USER_HOME/.config/relay-ai/proxy.json" 2>/dev/null || true)"
+    fi
+  fi
+  if [[ "$RELAY_PORT" =~ ^[0-9]+$ ]] && [ "$RELAY_PORT" -ge 1 ] && [ "$RELAY_PORT" -le 65535 ]; then
+    nft add rule $TABLE postrouting meta mark and 0x40000000 == 0 tcp dport "$RELAY_PORT" ct original packets 1-6 queue num $QUEUE bypass
+    "$NFQWS_BIN" --qnum=$QUEUE \
+      --filter-udp=19294-19344,50000-65535 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-any-protocol=1 --dpi-desync-cutoff=d4 \
+      --new \
+      --filter-tcp="$RELAY_PORT" --dpi-desync=fake,multidisorder --dpi-desync-split-pos=1,midsld --dpi-desync-fooling=badseq --dpi-desync-repeats=6 \
+      --daemon --pidfile="$PIDFILE"
+    echo "Discord Voice + Relay upstream TCP ($RELAY_PORT) DPI bypass started ($NFQWS_BIN on NFQUEUE $QUEUE)."
+  else
+    "$NFQWS_BIN" --qnum=$QUEUE --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-any-protocol=1 --dpi-desync-cutoff=d4 --daemon --pidfile="$PIDFILE"
+    echo "Discord Voice UDP bypass started ($NFQWS_BIN on NFQUEUE $QUEUE)."
+  fi
 }
 
 case "${1:-start}" in
