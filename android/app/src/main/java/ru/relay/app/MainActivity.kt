@@ -1,11 +1,13 @@
 package ru.relay.app
 
+import android.app.Activity
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.*
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -59,7 +61,51 @@ private fun Home(s: Screen,m: RelayModel) {
     var web by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
     val p=Colors.current
-    val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val ctx=LocalContext.current
+    var pendingAfterVpn by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var autoAskedVpn by rememberSaveable { mutableStateOf(false) }
+    var waitingNotifPerm by remember { mutableStateOf(false) }
+    val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        waitingNotifPerm = false
+    }
+    val vpnConsent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val next = pendingAfterVpn
+        pendingAfterVpn = null
+        if(res.resultCode == Activity.RESULT_OK) {
+            m.activateSystemProxy { ok ->
+                if(ok) next?.invoke()
+                else m.notice(s.t("Не удалось включить прокси Android.","Could not enable Android proxy."))
+            }
+        } else {
+            m.notice(s.t("Разрешите «Прокси Android», чтобы браузер и приложения работали через Relay.","Allow Android proxy so browsers and apps use Relay."))
+        }
+    }
+    fun ensureSystemProxy(after: (() -> Unit)? = null) {
+        if(s.active) { after?.invoke(); return }
+        if(s.permitted || s.vpnPrepared) {
+            m.activateSystemProxy { ok ->
+                if(ok) after?.invoke()
+                else m.notice(s.t("Не удалось применить прокси Android.","Could not apply Android proxy."))
+            }
+            return
+        }
+        val intent = ProxyVpnService.prepareIntent(ctx)
+        if(intent != null) {
+            pendingAfterVpn = after
+            vpnConsent.launch(intent)
+        } else if(s.vpnSupported) {
+            m.activateSystemProxy { ok -> if(ok) after?.invoke() }
+        } else {
+            m.notice(s.t("Включите прокси Android в настройках Relay.","Enable Android proxy in Relay settings."))
+            dialog = "settings"
+        }
+    }
+    LaunchedEffect(waitingNotifPerm, s.running, s.paused, s.active, s.permitted, s.vpnSupported, s.vpnPrepared, s.rules.system, s.busy) {
+        if(!waitingNotifPerm && !autoAskedVpn && s.hasProxy && s.running && !s.paused && !s.busy && s.rules.system && !s.active && !s.permitted && s.vpnSupported && !s.vpnPrepared) {
+            autoAskedVpn = true
+            ensureSystemProxy()
+        }
+    }
     val edit={ m.notice("");dialog="edit" }
     val settings={ m.notice("");dialog="settings" }
     val close={ m.notice("");dialog="" }
@@ -67,9 +113,16 @@ private fun Home(s: Screen,m: RelayModel) {
     val motion=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val moving=motion.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && dialog.isEmpty()
     fun launch(item: Service?,website: Boolean) {
+        val url = address.takeIf { item==null }.orEmpty()
         if(!s.hasProxy && (website || s.installed.containsKey(item?.pkg))) edit()
-        else if(website && s.running && !s.active) settings()
-        else m.open(item,website,address.takeIf { item==null }.orEmpty())
+        else if(website && s.running && !s.paused && !s.active) {
+            if(s.rules.system && (s.permitted || s.vpnSupported)) ensureSystemProxy { m.open(item,true,url) }
+            else {
+                m.notice(s.t("Включите «Прокси Android» в настройках.","Enable Android proxy in Settings."))
+                settings()
+            }
+        }
+        else m.open(item,website,url)
     }
     BackHandler(web && dialog.isEmpty()) { web=false }
     BackHandler(dialog=="settings" || dialog=="help") { if(!s.busy)close() }
@@ -81,7 +134,7 @@ private fun Home(s: Screen,m: RelayModel) {
         enter togetherWith exit
     },label="page") { destination ->
     when(destination) {
-        "settings" -> Settings(s,m,close)
+        "settings" -> Settings(s,m,close,{ ensureSystemProxy() })
         "help" -> Help(s,close)
         else -> Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding().padding(horizontal=11.dp)) {
         Row(Modifier.fillMaxWidth().height(57.dp).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -100,10 +153,19 @@ private fun Home(s: Screen,m: RelayModel) {
                     Text(s.modeTitle(),Modifier.weight(1f).padding(horizontal=10.dp),fontWeight=FontWeight.SemiBold,fontSize=14.sp)
                     Text("›",color=p.muted,fontSize=24.sp)
                 }
-                if(s.hasProxy && s.running && s.rules.system && !s.active && !s.busy)
-                    Text(if(!s.permitted) s.t("Прокси Android требует разрешения ADB ›","Android proxy needs ADB permission ›")
-                         else s.t("Прокси Android не применён ›","Android proxy not applied ›"),
-                        Modifier.clickable(onClick=settings).padding(10.dp),color=MaterialTheme.colorScheme.error,fontSize=14.sp)
+                if(s.hasProxy && s.running && s.rules.system && !s.active && !s.busy) {
+                    val prompt = when {
+                        !s.permitted && s.vpnSupported -> s.t("Разрешите «Прокси Android» в 1 нажатие ›","Allow Android proxy in 1 tap ›")
+                        !s.permitted -> s.t("Прокси Android требует разрешения ADB ›","Android proxy needs ADB permission ›")
+                        else -> s.t("Прокси Android не применён ›","Android proxy not applied ›")
+                    }
+                    val bannerColor = if(!s.permitted && s.vpnSupported) p.accent else MaterialTheme.colorScheme.error
+                    Text(prompt,
+                        Modifier.clickable {
+                            if(s.permitted || s.vpnSupported) ensureSystemProxy()
+                            else settings()
+                        }.padding(10.dp),color=bannerColor,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                }
                 if(s.error.isNotBlank()) Text(s.error,Modifier.padding(9.dp),color=MaterialTheme.colorScheme.error,fontSize=14.sp)
             }
             item("tabs") {
@@ -167,7 +229,11 @@ private fun Home(s: Screen,m: RelayModel) {
     if(dialog=="edit") {
         Editor(s,m,close) {
             close()
-            if(Build.VERSION.SDK_INT>=33) notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            autoAskedVpn = false
+            if(Build.VERSION.SDK_INT>=33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                waitingNotifPerm = true
+                notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 }

@@ -41,7 +41,8 @@ data class Screen(
     val ru: Boolean, val light: Boolean, val ready: Boolean = false,
     val name: String = "", val address: String = "", val scheme: String = "http", val port: Int = 0,
     val running: Boolean = false, val paused: Boolean = false, val permitted: Boolean = false,
-    val active: Boolean = false, val busy: Boolean = false, val details: String = "",
+    val active: Boolean = false, val vpnSupported: Boolean = false, val vpnPrepared: Boolean = false,
+    val vpnActive: Boolean = false, val busy: Boolean = false, val details: String = "",
     val error: String = "", val progress: String = "", val rules: Rules = Rules(),
     val installed: Map<String,String> = emptyMap()
 ) {
@@ -109,6 +110,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 port=result.optInt("port"),running=isRunning,
                 paused=isPaused,active=result.optBoolean("systemActive"),
                 permitted=result.optBoolean("permitted"),
+                vpnSupported=result.optBoolean("vpnSupported"),
+                vpnPrepared=result.optBoolean("vpnPrepared"),
+                vpnActive=result.optBoolean("vpnActive"),
                 details=if(isPaused || !isRunning) "" else if(old.details.isNotBlank()) old.details else cachedDetails,
                 rules=Rules(p.optBoolean("system",true),p.optBoolean("auto",true),
                     p.optBoolean("bypass",true),p.optBoolean("priority",true),
@@ -121,9 +125,26 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             refreshInstalled()
             if(!current.busy) {
-                val latest=snapshot()
+                var latest=snapshot()
+                if(latest.running && !latest.paused && latest.rules.system && !latest.active && SystemProxy.canApply(app)) {
+                    engine.syncSystem(app)
+                    val end = SystemClock.elapsedRealtime()+700
+                    while(!latest.active && SystemClock.elapsedRealtime()<end) { delay(70); latest=snapshot() }
+                }
                 if(latest.paused) state.update { it.copy(details="") }
             }
+        }
+    }
+    fun activateSystemProxy(onReady: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val active = withContext(Dispatchers.IO) {
+                engine.syncSystem(app)
+                var latest = snapshot()
+                val end = SystemClock.elapsedRealtime()+1200
+                while(!latest.active && SystemClock.elapsedRealtime()<end) { delay(70); latest = snapshot() }
+                latest.active
+            }
+            onReady(active)
         }
     }
     fun notice(message: String) { state.update { it.copy(error=message) } }
@@ -151,9 +172,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             } else null
             val result = runCatching { withContext(Dispatchers.IO) {
                 val data = try { job() } finally { snapshot() }
-                if(current.rules.system && current.permitted && current.running && !current.active) {
-                    val end = SystemClock.elapsedRealtime()+900
-                    while(!current.active && SystemClock.elapsedRealtime()<end) { delay(80);snapshot() }
+                if(current.rules.system && SystemProxy.canApply(app) && current.running && !current.active) {
+                    val end = SystemClock.elapsedRealtime()+1000
+                    while(!current.active && SystemClock.elapsedRealtime()<end) { delay(70);snapshot() }
                 }
                 data
             } }
@@ -235,7 +256,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 install -> Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id="+item!!.pkg))
                 telegram -> Intent(Intent.ACTION_VIEW,Uri.parse(engine.telegramUrl())).setPackage(pkg)
                 web -> {
-                    if(!s.active || !SystemProxy.active(app,s.port)){
+                    if(!s.active && !SystemProxy.active(app,s.port)){
                         notice(s.t("Включите прокси Android в настройках Relay.","Enable Android proxy in Relay settings."));return
                     }
                     val url=address.ifBlank { item!!.url }.trim()
@@ -243,11 +264,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                     require(uri.scheme=="https" && !uri.host.isNullOrBlank() && uri.userInfo==null)
                     val firefox=Intent(Intent.ACTION_VIEW,uri).setPackage("org.mozilla.firefox")
                     if(firefox.resolveActivity(app.packageManager)!=null) firefox
-                    else Intent.makeMainSelectorActivity(Intent.ACTION_MAIN,Intent.CATEGORY_APP_BROWSER).apply {
-                        action=Intent.ACTION_VIEW
-                        data=uri
-                        removeCategory(Intent.CATEGORY_LAUNCHER)
-                    }
+                    else Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE)
                 }
                 else -> app.packageManager.getLaunchIntentForPackage(pkg!!) ?: throw ActivityNotFoundException()
             }

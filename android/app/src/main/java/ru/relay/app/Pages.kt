@@ -78,8 +78,8 @@ fun Help(s: Screen,close: ()->Unit) {
                 "The card shows latency. Use the pencil to change the address and the circular arrow to check connectivity."))
         }
         Section(s.t("Приложения и сайты","Apps and sites"),R.drawable.ic_grid) {
-            Note(s.t("В настройках включите «Прокси Android». Ему нужно разрешение через ADB. На вкладке «Сайты» ссылки открываются в Firefox, если он установлен.",
-                "Enable Android proxy in Settings. It needs ADB permission. Web opens links in Firefox when installed."))
+            Note(s.t("На Android 10+ «Прокси Android» включается в 1 нажатие без ПК и ADB (локальный прокси-профиль без туннелирования). На вкладке «Сайты» ссылки открываются в Firefox, если он установлен.",
+                "On Android 10+, Android proxy activates in one tap without PC or ADB (proxy-only profile without tunneling). Web opens links in Firefox when installed."))
             Note(s.t("Relay работает с приложениями, которые учитывают системный HTTP-прокси. Прямые UDP-соединения он не перехватывает.",
                 "Apps must respect the system HTTP proxy. Direct UDP connections are unaffected."))
         }

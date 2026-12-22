@@ -30,5 +30,8 @@
         <service android:name=".ProxyService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated local HTTP and SOCKS5 proxy for Android apps"/>
         </service>
+        <service android:name=".ProxyVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
+            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+        </service>
     </application>
 </manifest>

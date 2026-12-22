@@ -49,7 +49,7 @@ private fun Feature(icon: Int,title: String,summary: String,on: Boolean,change:(
 }
 
 @Composable
-fun Settings(s: Screen,m: RelayModel,close: ()->Unit) {
+fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) {
     val p=Colors.current
     var r by remember { mutableStateOf(s.rules) }
     var raw by remember { mutableStateOf("") }
@@ -122,7 +122,13 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit) {
                         Group {
                             Feature(R.drawable.ic_globe,s.t("Прокси Android","Android proxy"),
                                 s.t("Браузер и совместимые приложения","Browser and supported apps"),r.system) {r=r.copy(system=it)}
-                            if(r.system && !s.permitted) SelectionContainer {
+                            if(r.system && !s.permitted && s.vpnSupported) {
+                                Note(s.t("Работает без ПК и ADB через локальный прокси-профиль Android (без туннелирования). Чтобы убрать значок VPN в статус-баре, можно один раз выдать право через ADB.",
+                                    "Works without PC or ADB via Android's local proxy profile (no tunneling). Grant ADB permission once if you prefer hiding the VPN icon."))
+                                if(!s.vpnPrepared && s.running) {
+                                    Action(s.t("Разрешить прокси Android","Allow Android proxy"),requestVpn,Modifier.fillMaxWidth(),primary=true,compact=true)
+                                }
+                            } else if(r.system && !s.permitted) SelectionContainer {
                                 Note(s.t("Разрешите через ADB","Grant permission via ADB")+"\nadb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS")
                             }
                             if(r.system && s.rules.system && s.running && s.permitted && !s.active)

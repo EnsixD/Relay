@@ -16,7 +16,7 @@ public class ProxyService extends Service {
             Network old=previous;
             previous=network;
             if(old!=null&&!old.equals(network)&&!closing){
-                try{worker.execute(()->Engine.instance.networkChanged());}
+                try{worker.execute(()->Engine.instance.networkChanged(ProxyService.this));}
                 catch(RejectedExecutionException ignored){}
             }
         }

@@ -213,9 +213,11 @@ final class Engine {
         stop();
         c.stopService(new Intent(c,ProxyService.class));
     }
-    void networkChanged(){
+    void networkChanged(Context c){
         LocalProxy current=local;
         if(current!=null)current.networkChanged();
+        ProxyVpnService.refreshUnderlying();
+        if(c!=null&&local!=null&&wantsService()&&prefs.optBoolean("system"))syncSystem(c);
     }
     synchronized void stop(){
         if(local!=null)local.close();
@@ -231,6 +233,8 @@ final class Engine {
     }
     JSONObject state(Context c,JSONObject result)throws Exception{
         result.put("permitted",SystemProxy.permitted(c)).put("systemActive",local!=null&&SystemProxy.active(c,port))
+              .put("vpnSupported",ProxyVpnService.supported()).put("vpnPrepared",ProxyVpnService.prepared(c))
+              .put("vpnActive",local!=null&&ProxyVpnService.isActive(port))
               .put("packageName",c.getPackageName())
               .put("lastIp",lastIp).put("lastMs",lastMs);
         if(proxy!=null)result.put("proxy",new JSONObject(proxy,new String[]{"scheme","server","server_port"}));
