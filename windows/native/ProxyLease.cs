@@ -1,0 +1,134 @@
+using Microsoft.Win32;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Relay;
+
+// WinINet and the environment can belong to another proxy. Preserve the previous
+// settings across restarts, including arbitrary user values. Only restore values
+// that still match what Relay applied. The snapshot can contain proxy credentials.
+internal sealed class ProxyLease
+{
+    private const string Internet = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    private const string Connections = Internet + @"\Connections";
+    internal static readonly string[] EnvironmentNames = ["HTTP_PROXY", "HTTPS_PROXY", "WSS_PROXY", "NO_PROXY"];
+    private static readonly (string Key, string[] Names)[] Groups =
+    [
+        (Internet, ["ProxyEnable", "ProxyServer", "ProxyOverride", "AutoConfigURL"]),
+        (Connections, ["DefaultConnectionSettings", "SavedLegacySettings"]),
+        ("Environment", EnvironmentNames)
+    ];
+
+    public sealed record Entry(RegistryValueKind Kind, string Value)
+    {
+        internal static Entry? Read(RegistryKey? key, string name)
+        {
+            if (key?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not { } val)
+                return null;
+            var kind = key.GetValueKind(name);
+            return val switch
+            {
+                string text => new(kind, text),
+                int number => new(kind, number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                byte[] bytes => new(kind, Convert.ToBase64String(bytes)),
+                _ => throw new InvalidDataException("Unexpected system proxy value type.")
+            };
+        }
+
+        internal void Restore(RegistryKey key, string name)
+        {
+            object value = Kind switch
+            {
+                RegistryValueKind.Binary => Convert.FromBase64String(Value),
+                RegistryValueKind.DWord => int.Parse(Value, System.Globalization.CultureInfo.InvariantCulture),
+                _ => Value
+            };
+            key.SetValue(name, value, Kind);
+        }
+    }
+
+    public Dictionary<string, Entry?> Previous { get; set; } = new();
+    public Dictionary<string, Entry?> Applied { get; set; } = new();
+    public int Port { get; set; }
+
+    private static Dictionary<string, Entry?> Snapshot()
+    {
+        var result = new Dictionary<string, Entry?>();
+        foreach (var (path, names) in Groups)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(path);
+            foreach (var name in names) result[name] = Entry.Read(key, name);
+        }
+        return result;
+    }
+
+    private static ProxyLease? Load(string path)
+    {
+        if (!File.Exists(path)) return null;
+        byte[] raw = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+        return JsonSerializer.Deserialize<ProxyLease>(raw) ?? throw new InvalidDataException("Invalid proxy snapshot.");
+    }
+
+    private void Save(string path)
+    {
+        var raw = JsonSerializer.SerializeToUtf8Bytes(this);
+        var data = ProtectedData.Protect(raw, null, DataProtectionScope.CurrentUser);
+        File.WriteAllBytes(path + ".tmp", data);
+        File.Move(path + ".tmp", path, true);
+    }
+
+    private bool Owns(Dictionary<string, Entry?> current) =>
+        current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}" &&
+        current.GetValueOrDefault("ProxyEnable")?.Value == "1";
+
+    internal static void Apply(string path, int port, Action set)
+    {
+        var lease = Load(path) ?? new();
+        var current = Snapshot();
+        bool owned = lease.Owns(current);
+        foreach (var (name, value) in current)
+        {
+            if (!lease.Applied.TryGetValue(name, out var saved) || saved != value ||
+                (!owned && !EnvironmentNames.Contains(name)))
+                lease.Previous[name] = value;
+        }
+        lease.Port = port;
+        lease.Applied.Clear();
+        lease.Save(path);
+        try { set(); }
+        finally
+        {
+            lease.Applied = Snapshot();
+            lease.Save(path);
+        }
+    }
+
+    internal static bool Release(string path)
+    {
+        var lease = Load(path);
+        if (lease is null) return false;
+        var current = Snapshot();
+        bool owned = lease.Owns(current);
+        foreach (var (group, names) in Groups)
+        {
+            if (group != "Environment" && !owned) continue;
+            using var key = Registry.CurrentUser.OpenSubKey(group, writable: true);
+            if (key is null) continue;
+            foreach (var name in names)
+            {
+                if (!lease.Previous.TryGetValue(name, out var previous)) continue;
+                var value = Entry.Read(key, name);
+                if (lease.Applied.TryGetValue(name, out var expected))
+                {
+                    if (value != expected || previous == value) continue;
+                }
+                else if (group == "Environment" && value?.Value != $"http://127.0.0.1:{lease.Port}") continue;
+                if (previous is null) key.DeleteValue(name, false);
+                else previous.Restore(key, name);
+            }
+        }
+        File.Delete(path);
+        return true;
+    }
+}

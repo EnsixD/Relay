@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -69,7 +68,8 @@ public sealed class CheckResult
 
 public sealed class ProxyEngine
 {
-    public static readonly ProxyEngine Instance = new();
+    private static readonly Lazy<ProxyEngine> Singleton = new(() => new ProxyEngine());
+    public static ProxyEngine Instance => Singleton.Value;
 
     private const string RelayLinkPrefix = "relay://v1/";
     private static readonly string[] LabelDigests =
@@ -219,8 +219,9 @@ public sealed class ProxyEngine
     private int _port;
     private bool _paused;
     private volatile bool _shuttingDown;
-    private bool _systemProxyOwned;
-    private string? _envProxyOwnedValue;
+    private int _coreGeneration;
+    private int _networkGeneration;
+    private readonly Queue<long> _restartTimes = new();
     private ProxyConfig? _proxy;
     private RoutingPrefs _routes = new();
     private CancellationTokenSource? _activeCheckCts;
@@ -247,32 +248,11 @@ public sealed class ProxyEngine
     public string ProxyName => _proxy is null ? "" : GetLabel(_proxy.Scheme, _proxy.Server, _proxy.ServerPort);
     public event Action? ConnectionDropped;
 
-    private static string? WriteUpstreamIpset(string dir, string? proxyHost)
+    private static string BuildWinwsArgs()
     {
-        if (string.IsNullOrWhiteSpace(proxyHost)) return null;
-        if (!IPAddress.TryParse(proxyHost.Trim(), out var ip)) return null;
-        try
-        {
-            Directory.CreateDirectory(dir);
-            var path = Path.Combine(dir, "winws-upstream.ipset");
-            var cidr = ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"{ip}/128\n" : $"{ip}/32\n";
-            File.WriteAllText(path, cidr, new UTF8Encoding(false));
-            return path;
-        }
-        catch { return null; }
-    }
-
-    private static string BuildWinwsArgs(int proxyPort, string? upstreamIpsetPath = null)
-    {
-        // On standard port 443, NEVER intercept global HTTPS traffic: only enable the
-        // Relay Upstream desync rule when strictly scoped to the VPS IP via --ipset.
-        bool addRelayUpstream = proxyPort is > 0 and <= 65535
-            && (proxyPort != 443 || !string.IsNullOrEmpty(upstreamIpsetPath));
-        var tcpPorts = new List<int> { 2053, 2083, 2087, 2096, 8443 };
-        if (addRelayUpstream && !tcpPorts.Contains(proxyPort))
-            tcpPorts.Insert(0, proxyPort);
+        // Only Discord Voice/Media. The Go transport owns its TLS handshake.
         var sb = new StringBuilder();
-        sb.Append($"--wf-tcp-out={string.Join(',', tcpPorts)} ");
+        sb.Append("--wf-tcp-out=2053,2083,2087,2096,8443 ");
         sb.Append("--wf-udp-out=19294-19344,50000-65535 ");
         sb.Append("--blob=zero4:0x00000000 ");
         sb.Append("--lua-init=@discord_blobs.lua ");
@@ -290,17 +270,6 @@ public sealed class ProxyEngine
         sb.Append("--hostlist-domains=discord.media ");
         sb.Append("--payload=tls_client_hello ");
         sb.Append("--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google");
-        if (addRelayUpstream)
-        {
-            sb.Append(" --new ");
-            sb.Append("--name=\"Relay Upstream\" ");
-            sb.Append($"--filter-tcp={proxyPort} ");
-            if (!string.IsNullOrEmpty(upstreamIpsetPath))
-                sb.Append($"--ipset=\"{upstreamIpsetPath}\" ");
-            sb.Append("--out-range=-n4 ");
-            sb.Append("--payload=tls_client_hello ");
-            sb.Append("--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda");
-        }
         return sb.ToString();
     }
 
@@ -355,7 +324,8 @@ public sealed class ProxyEngine
         _relayNetPath = Path.Combine(AppContext.BaseDirectory, "relay-net.exe");
         _winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
         Load();
-        if (_paused && _port > 0)
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+        if ((_paused && _port > 0) || (_proxy is null && File.Exists(Path.Combine(_root, "native-system-lease.dat"))))
             SetSystemProxy(null);
     }
 
@@ -407,9 +377,16 @@ public sealed class ProxyEngine
             if (File.Exists(_configPath)) File.Delete(_configPath);
             return;
         }
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new StoredState { Proxy = _proxy, Port = _port, Paused = _paused });
+        PersistConnection(_proxy, _port, _paused);
+    }
+
+    private void PersistConnection(ProxyConfig proxy, int port, bool paused)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new StoredState { Proxy = proxy, Port = port, Paused = paused });
         var enc = ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser);
-        File.WriteAllBytes(_configPath, enc);
+        var temp = _configPath + ".tmp";
+        File.WriteAllBytes(temp, enc);
+        File.Move(temp, _configPath, overwrite: true);
     }
 
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -487,7 +464,7 @@ public sealed class ProxyEngine
     public static ProxyConfig ParseLink(string input, string defaultScheme = "http")
     {
         var raw = ExpandRelayLink((input ?? "").Trim());
-        if (string.IsNullOrEmpty(raw) || raw.Length > 2048)
+        if (string.IsNullOrEmpty(raw) || raw.Length > 2048 || raw.Any(char.IsControl))
             throw new ArgumentException("Empty or oversized proxy link.");
 
         string scheme = defaultScheme.ToLowerInvariant();
@@ -507,7 +484,7 @@ public sealed class ProxyEngine
         if (pinIdx >= 0)
         {
             pin = raw[(pinIdx + 5)..];
-            if (scheme != "https" || !Regex.IsMatch(pin, "^[A-Za-z0-9_-]{43}$"))
+            if (scheme != "https" || !Regex.IsMatch(pin, "^[A-Za-z0-9_-]{43}$") || Base64UrlEncode(Base64UrlDecode(pin)) != pin)
                 throw new ArgumentException("Invalid TLS pin.");
             raw = raw[..pinIdx];
         }
@@ -515,10 +492,11 @@ public sealed class ProxyEngine
         if (certIdx >= 0)
         {
             var encoded = raw[(certIdx + 12)..];
-            if (scheme != "https" || !Regex.IsMatch(encoded, "^[A-Za-z0-9_-]+$"))
+            if (pin is not null || scheme != "https" || !Regex.IsMatch(encoded, "^[A-Za-z0-9_-]+$"))
                 throw new ArgumentException("Invalid TLS certificate.");
             var der = Base64UrlDecode(encoded);
-            cert = PemEncoding.WriteString("CERTIFICATE", der);
+            using var parsedCert = X509CertificateLoader.LoadCertificate(der);
+            cert = PemEncoding.WriteString("CERTIFICATE", parsedCert.RawData);
             raw = raw[..certIdx];
         }
 
@@ -539,8 +517,12 @@ public sealed class ProxyEngine
             raw = raw[(at + 1)..];
         }
 
+        if (user.Any(char.IsControl) || pass.Any(char.IsControl) || (user.Length == 0 && pass.Length > 0) ||
+            (scheme == "socks5" && (Encoding.UTF8.GetByteCount(user) > 255 || Encoding.UTF8.GetByteCount(pass) > 255)) ||
+            !Regex.IsMatch(raw, @"^(?:\[[^\]]+\]|[^@:/?#\\\s]+):[0-9]{1,5}/?$"))
+            throw new ArgumentException("Invalid proxy authority.");
         var uri = new Uri($"http://{raw}");
-        var host = uri.Host;
+        var host = uri.IdnHost;
         if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
         if (string.IsNullOrEmpty(host) || uri.Port is < 1 or > 65535)
             throw new ArgumentException("Invalid host or port.");
@@ -548,212 +530,6 @@ public sealed class ProxyEngine
         // When a 32-byte leaf pin is present (e.g. relay://v1/...), pass it straight to relay-net
         // without blocking import on a pre-flight TLS ClientHello (which carrier DPI may drop).
         return new ProxyConfig(scheme, host, uri.Port, user, pass, cert, pin);
-    }
-
-    private enum TlsSplitMode { None, Rec5, RecMulti, Tcp2 }
-
-    private sealed class SplitFirstWriteStream(Stream inner, TlsSplitMode mode, int delayMs, string? coverSni = null) : Stream
-    {
-        private bool _done;
-        public override bool CanRead => inner.CanRead;
-        public override bool CanSeek => false;
-        public override bool CanWrite => inner.CanWrite;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() => inner.Flush();
-        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            if (!_done && mode != TlsSplitMode.None && count > 10 && buffer[offset] == 0x16)
-            {
-                _done = true;
-                if (mode is TlsSplitMode.Rec5 or TlsSplitMode.RecMulti)
-                {
-                    int recLen = (buffer[offset + 3] << 8) | buffer[offset + 4];
-                    if (recLen > 9 && 5 + recLen <= count)
-                    {
-                        int[] cuts = [5];
-                        if (mode == TlsSplitMode.RecMulti)
-                        {
-                            int sniMid = -1;
-                            if (!string.IsNullOrEmpty(coverSni))
-                            {
-                                var needle = Encoding.ASCII.GetBytes(coverSni);
-                                var payloadSpan = buffer.AsSpan(offset + 5, recLen);
-                                int idx = payloadSpan.IndexOf(needle);
-                                if (idx > 10 && idx + needle.Length < recLen)
-                                    sniMid = idx + needle.Length / 2;
-                            }
-                            if (sniMid > 5) cuts = [5, sniMid];
-                            else if (recLen > 50) cuts = [5, 45];
-                        }
-                        int pos = 0;
-                        foreach (int cut in cuts)
-                        {
-                            int segLen = cut - pos;
-                            var rec = new byte[5 + segLen];
-                            rec[0] = buffer[offset]; rec[1] = buffer[offset + 1]; rec[2] = buffer[offset + 2];
-                            rec[3] = (byte)(segLen >> 8); rec[4] = (byte)(segLen & 0xFF);
-                            Buffer.BlockCopy(buffer, offset + 5 + pos, rec, 5, segLen);
-                            inner.Write(rec, 0, rec.Length);
-                            inner.Flush();
-                            if (delayMs > 0) Thread.Sleep(delayMs);
-                            pos = cut;
-                        }
-                        int rem = recLen - pos;
-                        int tail = count - (5 + recLen);
-                        var last = new byte[5 + rem + tail];
-                        last[0] = buffer[offset]; last[1] = buffer[offset + 1]; last[2] = buffer[offset + 2];
-                        last[3] = (byte)(rem >> 8); last[4] = (byte)(rem & 0xFF);
-                        Buffer.BlockCopy(buffer, offset + 5 + pos, last, 5, rem);
-                        if (tail > 0) Buffer.BlockCopy(buffer, offset + 5 + recLen, last, 5 + rem, tail);
-                        inner.Write(last, 0, last.Length);
-                        return;
-                    }
-                }
-                int[] tcpCuts = [2];
-                if (mode == TlsSplitMode.Tcp2 && !string.IsNullOrEmpty(coverSni))
-                {
-                    var needle = Encoding.ASCII.GetBytes(coverSni);
-                    var span = buffer.AsSpan(offset, count);
-                    int idx = span.IndexOf(needle);
-                    if (idx > 10 && idx + needle.Length < count)
-                        tcpCuts = [1, idx + needle.Length / 2];
-                }
-                int tcpPos = 0;
-                foreach (int cut in tcpCuts)
-                {
-                    if (cut <= tcpPos || cut >= count) continue;
-                    inner.Write(buffer, offset + tcpPos, cut - tcpPos);
-                    inner.Flush();
-                    if (delayMs > 0) Thread.Sleep(delayMs);
-                    tcpPos = cut;
-                }
-                inner.Write(buffer, offset + tcpPos, count - tcpPos);
-                return;
-            }
-            _done = true;
-            inner.Write(buffer, offset, count);
-        }
-    }
-
-    private static string FetchAndVerifyCert(string host, int port, string expectedPin)
-    {
-        var expected = Base64UrlDecode(expectedPin);
-        bool isIp = IPAddress.TryParse(host, out _);
-        const System.Security.Authentication.SslProtocols tls13 =
-            System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
-        const System.Security.Authentication.SslProtocols tls12 =
-            System.Security.Authentication.SslProtocols.Tls12;
-
-        (System.Security.Authentication.SslProtocols Proto, TlsSplitMode Split, int DelayMs, string TargetHost, bool Cover, bool Alpn)[] modes = isIp
-            ? [
-                (tls13, TlsSplitMode.Rec5, 90, "sprinthost.ru", true, true),
-                (tls13, TlsSplitMode.Rec5, 180, "sprinthost.ru", true, true),
-                (tls13, TlsSplitMode.None, 0, "sprinthost.ru", true, false),
-                (tls12, TlsSplitMode.Rec5, 120, "beget.com", true, true),
-                (tls13, TlsSplitMode.RecMulti, 100, "sprinthost.ru", true, true),
-                (tls12, TlsSplitMode.RecMulti, 120, "timeweb.ru", true, true),
-                (tls12, TlsSplitMode.Tcp2, 100, "fota-cloud-dn.ospserver.net", true, true),
-                (tls13, TlsSplitMode.Rec5, 120, host, false, false),
-              ]
-            : [
-                (tls13, TlsSplitMode.Rec5, 90, host, false, false),
-                (tls13, TlsSplitMode.None, 0, host, false, false),
-                (tls12, TlsSplitMode.Tcp2, 100, host, false, false),
-              ];
-
-        using var raceCts = new CancellationTokenSource(TimeSpan.FromSeconds(14));
-        string? winnerPem = null;
-        Exception? fatalErr = null;
-        Exception? lastErr = null;
-        var winnerLock = new object();
-
-        var tasks = modes.Select((m, idx) => Task.Run(() =>
-        {
-            if (idx > 0 && raceCts.Token.WaitHandle.WaitOne(idx * 350))
-                return;
-            if (raceCts.IsCancellationRequested) return;
-
-            string? pem = null;
-            bool matched = false;
-            bool sawCert = false;
-            TcpClient? tcp = null;
-            try
-            {
-                tcp = new TcpClient { NoDelay = true };
-                using var cancelReg = raceCts.Token.Register(() => { try { tcp.Dispose(); } catch { } });
-                if (!tcp.ConnectAsync(host, port).Wait(4000, raceCts.Token))
-                    throw new TimeoutException("Proxy server did not respond.");
-                tcp.ReceiveTimeout = 4000;
-                tcp.SendTimeout = 4000;
-                Stream baseStream = m.Split == TlsSplitMode.None
-                    ? tcp.GetStream()
-                    : new SplitFirstWriteStream(tcp.GetStream(), m.Split, m.DelayMs, m.Cover ? m.TargetHost : null);
-                using var ssl = new SslStream(baseStream, false, (_, certificate, _, _) =>
-                {
-                    if (certificate is null) return false;
-                    sawCert = true;
-                    var der = certificate.Export(X509ContentType.Cert);
-                    var digest = SHA256.HashData(der);
-                    matched = CryptographicOperations.FixedTimeEquals(expected, digest);
-                    if (matched) pem = PemEncoding.WriteString("CERTIFICATE", der);
-                    return matched;
-                });
-                var opts = new SslClientAuthenticationOptions
-                {
-                    TargetHost = m.TargetHost,
-                    EnabledSslProtocols = m.Proto,
-                };
-                if (m.Alpn)
-                    opts.ApplicationProtocols = [SslApplicationProtocol.Http11];
-                ssl.AuthenticateAsClient(opts);
-                if (!matched || pem is null)
-                    throw new InvalidOperationException("TLS fingerprint mismatch.");
-                lock (winnerLock)
-                {
-                    if (winnerPem is null)
-                    {
-                        winnerPem = pem;
-                        raceCts.Cancel();
-                    }
-                }
-            }
-            catch (InvalidOperationException ex)
-            {
-                lock (winnerLock)
-                {
-                    fatalErr ??= ex;
-                    raceCts.Cancel();
-                }
-            }
-            catch (Exception ex)
-            {
-                if (sawCert && !matched)
-                {
-                    lock (winnerLock)
-                    {
-                        fatalErr ??= new InvalidOperationException("TLS fingerprint mismatch.");
-                        raceCts.Cancel();
-                    }
-                }
-                else if (!raceCts.IsCancellationRequested)
-                {
-                    lock (winnerLock) lastErr = ex;
-                }
-            }
-            finally
-            {
-                try { tcp?.Dispose(); } catch { }
-            }
-        })).ToArray();
-
-        try { Task.WaitAll(tasks); } catch { }
-        if (winnerPem is not null) return winnerPem;
-        if (fatalErr is not null) throw fatalErr;
-        throw lastErr ?? new TimeoutException("Proxy server did not respond.");
     }
 
     private static int GetFreePort()
@@ -850,28 +626,29 @@ public sealed class ProxyEngine
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        psi.ArgumentList.Add("managed");
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start relay-net.exe.");
-        proc.OutputDataReceived += (_, _) => { };
-        proc.ErrorDataReceived += (_, e) => AppendCoreLog(e.Data);
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-        proc.StandardInput.Write(BuildCoreConfigJson(proxy, port));
-        proc.StandardInput.Close();
-        proc.EnableRaisingEvents = true;
-        proc.Exited += (_, _) => OnCoreExited(proc);
-        for (int i = 0; i < 80; i++)
+        try
         {
-            Thread.Sleep(25);
-            if (proc.HasExited) break;
-            try
-            {
-                using var test = new TcpClient();
-                if (test.ConnectAsync(IPAddress.Loopback, port).Wait(100)) return proc;
-            }
-            catch { }
+            // A TCP probe can succeed against a different application that won the port race.
+            // Accept readiness only from this child after bind, and keep stdin open as a lease.
+            proc.ErrorDataReceived += (_, e) => AppendCoreLog(e.Data);
+            proc.BeginErrorReadLine();
+            proc.StandardInput.WriteLine(BuildCoreConfigJson(proxy, port));
+            proc.StandardInput.Flush();
+            var ready = proc.StandardOutput.ReadLineAsync();
+            if (!ready.Wait(TimeSpan.FromSeconds(4)) || ready.Result != $"READY {port}" || proc.HasExited)
+                throw new InvalidOperationException("Local proxy failed to bind.");
+            proc.Exited += (_, _) => OnCoreExited(proc);
+            proc.EnableRaisingEvents = true;
+            return proc;
         }
-        try { if (!proc.HasExited) proc.Kill(true); } catch { }
-        throw new InvalidOperationException("Local proxy failed to start.");
+        catch
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+            proc.Dispose();
+            throw;
+        }
     }
 
     private async Task<CheckResult> ProbeLocalPortAsync(int port, CancellationToken ct)
@@ -922,9 +699,18 @@ public sealed class ProxyEngine
                         var st2 = await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false);
                         long ms2 = Math.Max(1, sw2.ElapsedMilliseconds);
                         if (st2 is not null && st2.Contains(" 200 "))
-                            ms = Math.Min(ms, ms2);
+                        {
+                            while (await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false) is { Length: > 0 }) { }
+                            var warmIp = (await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false))?.Trim();
+                            if (IPAddress.TryParse(warmIp, out var warmAddress))
+                            {
+                                parsed = warmAddress;
+                                ms = ms2;
+                            }
+                        }
                     }
-                    catch { }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
                 }
                 return new CheckResult { Ip = parsed.ToString(), Ms = ms };
             }
@@ -947,19 +733,20 @@ public sealed class ProxyEngine
 
     public async Task<CheckResult> SaveAndConnectAsync(ProxyConfig proposed)
     {
-        if (_routes.DiscordVoice && proposed.Scheme == "https")
-        {
-            await Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, proposed.Server, requireCore: false, waitReady: true)).ConfigureAwait(false);
-        }
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         _activeCheckCts = cts;
-        int trialPort = GetFreePort();
-        var trial = await Task.Run(() => StartCoreProcess(proposed, trialPort), cts.Token).ConfigureAwait(false);
+        int trialPort = 0;
+        Process? trial = null;
         try
         {
+            trialPort = GetFreePort();
+            trial = await Task.Run(() => StartCoreProcess(proposed, trialPort), cts.Token).ConfigureAwait(false);
             var res = await ProbeLocalPortAsync(trialPort, cts.Token).ConfigureAwait(false);
+            cts.Token.ThrowIfCancellationRequested();
             lock (_gate)
             {
+                if (_shuttingDown || trial.HasExited) throw new OperationCanceledException();
+                PersistConnection(proposed, trialPort, false);
                 StopCoreUnsafe();
                 _proxy = proposed;
                 _port = trialPort;
@@ -967,7 +754,6 @@ public sealed class ProxyEngine
                 _core = trial;
                 LastIp = res.Ip;
                 LastMs = res.Ms;
-                Persist();
                 SetSystemProxy(_routes.SystemProxy ? trialPort : null);
             }
             WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, null, res);
@@ -977,7 +763,8 @@ public sealed class ProxyEngine
         catch (Exception ex)
         {
             WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, ex);
-            try { if (!trial.HasExited) trial.Kill(true); } catch { }
+            try { if (trial is { HasExited: false }) trial.Kill(true); } catch { }
+            trial?.Dispose();
             throw;
         }
         finally
@@ -987,14 +774,15 @@ public sealed class ProxyEngine
         }
     }
 
-    public async Task<CheckResult> ConnectOrCheckAsync(bool persistPauseOnFailure = true, CancellationToken externalCt = default, bool preStartWinws = true)
+    public async Task<CheckResult> ConnectOrCheckAsync(bool persistPauseOnFailure = true, CancellationToken externalCt = default)
     {
         if (_proxy is null) throw new InvalidOperationException("No proxy configured.");
         var proxySnap = _proxy;
-        lock (_gate) { _paused = false; }
-        if (preStartWinws && _routes.DiscordVoice && proxySnap.Scheme == "https")
+        bool existingSession;
+        lock (_gate)
         {
-            await Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, proxySnap.Server, requireCore: false, waitReady: true), externalCt).ConfigureAwait(false);
+            existingSession = !_paused && _core is { HasExited: false };
+            _paused = false;
         }
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
         cts.CancelAfter(TimeSpan.FromSeconds(25));
@@ -1030,7 +818,8 @@ public sealed class ProxyEngine
             var res = await ProbeLocalPortAsync(port, cts.Token).ConfigureAwait(false);
             lock (_gate)
             {
-                if (_paused) throw new OperationCanceledException();
+                if (_paused || _shuttingDown || !ReferenceEquals(_proxy, proxySnap) || _port != port)
+                    throw new OperationCanceledException();
                 LastIp = res.Ip;
                 LastMs = res.Ms;
                 Persist();
@@ -1043,6 +832,8 @@ public sealed class ProxyEngine
         catch (Exception ex)
         {
             WriteDiagnosticLog("ConnectOrCheck", _proxy, port, ex);
+            // An IP-check endpoint can be unavailable while application streams are healthy.
+            if (existingSession || externalCt.IsCancellationRequested) throw;
             if (persistPauseOnFailure)
             {
                 Disconnect();
@@ -1079,7 +870,7 @@ public sealed class ProxyEngine
             ct.ThrowIfCancellationRequested();
             try
             {
-                return await ConnectOrCheckAsync(persistPauseOnFailure: false, externalCt: ct, preStartWinws: IsElevated()).ConfigureAwait(false);
+                return await ConnectOrCheckAsync(persistPauseOnFailure: false, externalCt: ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -1157,31 +948,73 @@ public sealed class ProxyEngine
         if (wantWinws) _ = Task.Run(() => EnsureWinwsStarted(proxyPort, proxyHost, requireCore: true, waitReady: false));
     }
 
-    private void OnCoreExited(Process exited)
+    private async void OnNetworkChanged(object? sender, EventArgs args)
     {
-        if (_shuttingDown) return;
-        bool dropped = false;
+        int revision = Interlocked.Increment(ref _networkGeneration);
+        await Task.Delay(600).ConfigureAwait(false);
         lock (_gate)
         {
-            if (ReferenceEquals(_core, exited) && !_paused)
+            if (_shuttingDown || _paused || revision != _networkGeneration || _core is null) return;
+            try
             {
-                _core = null;
-                _paused = true;
-                LastIp = "";
-                LastMs = 0;
-                StopWinwsUnsafe();
-                SetSystemProxy(null);
-                dropped = true;
+                _core.StandardInput.WriteLine("network");
+                _core.StandardInput.Flush();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+        }
+    }
+
+    private void OnCoreExited(Process exited)
+    {
+        int generation;
+        lock (_gate)
+        {
+            if (_shuttingDown || !ReferenceEquals(_core, exited) || _paused) return;
+            _core = null;
+            exited.Dispose();
+            generation = ++_coreGeneration;
+        }
+        _ = RecoverCoreAsync(generation);
+    }
+
+    private async Task RecoverCoreAsync(int generation)
+    {
+        // Preserve the port used by running apps. Never restart after a deliberate stop,
+        // configuration replacement, or shutdown. Limit crashes across restarts.
+        foreach (int delay in new[] { 200, 750, 2000 })
+        {
+            await Task.Delay(delay).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_shuttingDown || _paused || _proxy is null || generation != _coreGeneration || _core is not null) return;
+                long now = Environment.TickCount64;
+                while (_restartTimes.Count > 0 && now - _restartTimes.Peek() > 60000) _restartTimes.Dequeue();
+                if (_restartTimes.Count >= 3) break;
+                _restartTimes.Enqueue(now);
+                try
+                {
+                    _core = StartCoreProcess(_proxy, _port);
+                    AppendCoreLog("Network process restarted on the existing loopback port.");
+                    return;
+                }
+                catch (Exception ex) { AppendCoreLog("Network restart failed: " + ex.GetType().Name); }
             }
         }
-        if (dropped)
+        lock (_gate)
         {
-            try { ConnectionDropped?.Invoke(); } catch { }
+            if (_shuttingDown || _paused || generation != _coreGeneration || _core is not null) return;
+            _paused = true;
+            LastIp = "";
+            LastMs = 0;
+            StopWinwsUnsafe();
+            SetSystemProxy(null);
         }
+        try { ConnectionDropped?.Invoke(); } catch { }
     }
 
     private void StopCoreUnsafe()
     {
+        ++_coreGeneration;
         if (_core is not null)
         {
             var proc = _core;
@@ -1249,8 +1082,7 @@ public sealed class ProxyEngine
             {
                 try
                 {
-                    var ipset = WriteUpstreamIpset(_root, safeHost);
-                    var psi = new ProcessStartInfo(winwsExe, BuildWinwsArgs(proxyPort, ipset))
+                    var psi = new ProcessStartInfo(winwsExe, BuildWinwsArgs())
                     {
                         WorkingDirectory = _winwsDir,
                         UseShellExecute = false,
@@ -1316,40 +1148,6 @@ public sealed class ProxyEngine
         }
     }
 
-    private static void UnloadWinDivertDriver()
-    {
-        try
-        {
-            if (Process.GetProcessesByName("winws2").Length > 0 || Process.GetProcessesByName("winws").Length > 0)
-                return;
-        }
-        catch { }
-
-        foreach (var svc in new[] { "WinDivert", "WinDivert14" })
-        {
-            try
-            {
-                using var stop = Process.Start(new ProcessStartInfo("sc.exe", $"stop {svc}")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                });
-                stop?.WaitForExit(2000);
-            }
-            catch { }
-            try
-            {
-                using var del = Process.Start(new ProcessStartInfo("sc.exe", $"delete {svc}")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                });
-                del?.WaitForExit(2000);
-            }
-            catch { }
-        }
-    }
-
     private void StopWinwsUnsafe()
     {
         if (!string.IsNullOrEmpty(_winwsStopFile))
@@ -1358,7 +1156,6 @@ public sealed class ProxyEngine
             _winwsStopFile = null;
         }
         _winwsTarget = null;
-        bool hadDirectElevated = false;
         if (_winws is not null)
         {
             try
@@ -1367,36 +1164,41 @@ public sealed class ProxyEngine
                 {
                     _winws.Kill(true);
                     _winws.WaitForExit(2000);
-                    hadDirectElevated = true;
                 }
             }
             catch { }
             try { _winws.Dispose(); } catch { }
             _winws = null;
         }
-        if (hadDirectElevated)
-        {
-            UnloadWinDivertDriver();
-        }
     }
 
     // Elevated background helper: runs winws2.exe invisibly and terminates it automatically
-    // (including unloading WinDivert64.sys) when Relay stops or exits — zero UAC on disconnect/uninstall.
+    // when Relay exits. Shared driver services belong to the system.
     public static void RunWinwsHost(int parentPid, string stopFilePath, int proxyPort = 0, string? proxyHost = null)
     {
         var winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
         var winwsExe = Path.Combine(winwsDir, "winws2.exe");
         if (!File.Exists(winwsExe)) return;
 
+        string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "relay-ai");
+        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(stopFilePath)), dataRoot, StringComparison.OrdinalIgnoreCase) ||
+            !Regex.IsMatch(Path.GetFileName(stopFilePath), @"^winws-stop-[0-9a-f]{32}\.flag$")) return;
         Process? parent = null;
-        try { parent = Process.GetProcessById(parentPid); } catch { return; }
+        try
+        {
+            parent = Process.GetProcessById(parentPid);
+            if (!string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            {
+                parent.Dispose();
+                return;
+            }
+        }
+        catch { parent?.Dispose(); return; }
 
         Process? proc = null;
         try
         {
-            var dataDir = Path.GetDirectoryName(stopFilePath) ?? winwsDir;
-            var ipset = WriteUpstreamIpset(dataDir, proxyHost);
-            var args = BuildWinwsArgs(proxyPort, ipset);
+            var args = BuildWinwsArgs();
             var psi = new ProcessStartInfo(winwsExe, args)
             {
                 WorkingDirectory = winwsDir,
@@ -1445,7 +1247,6 @@ public sealed class ProxyEngine
             catch { }
             try { proc?.Dispose(); } catch { }
             try { parent?.Dispose(); } catch { }
-            UnloadWinDivertDriver();
             try { if (File.Exists(stopFilePath)) File.Delete(stopFilePath); } catch { }
         }
     }
@@ -1492,54 +1293,15 @@ public sealed class ProxyEngine
         catch { }
     }
 
-    private static readonly string[] ManagedEnvVars = ["HTTP_PROXY", "HTTPS_PROXY", "WSS_PROXY"];
-
-    private void SetUserProxyEnv(int? port)
+    private static void NotifySystemProxy()
     {
-        try
+        InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+        InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+        _ = Task.Run(() =>
         {
-            using var key = Registry.CurrentUser.OpenSubKey("Environment", writable: true);
-            if (key is null) return;
-
-            bool changed = false;
-            if (port is > 0)
-            {
-                var url = $"http://127.0.0.1:{port}";
-                foreach (var name in ManagedEnvVars)
-                    key.SetValue(name, url, RegistryValueKind.String);
-                key.SetValue("NO_PROXY", "localhost,127.0.0.1,::1,.local", RegistryValueKind.String);
-                _envProxyOwnedValue = url;
-                changed = true;
-            }
-            else
-            {
-                var owned = _envProxyOwnedValue ?? (_port > 0 ? $"http://127.0.0.1:{_port}" : null);
-                if (owned is not null)
-                {
-                    foreach (var name in ManagedEnvVars)
-                    {
-                        if (string.Equals(key.GetValue(name) as string, owned, StringComparison.OrdinalIgnoreCase))
-                        {
-                            key.DeleteValue(name, throwOnMissingValue: false);
-                            changed = true;
-                        }
-                    }
-                    if (changed && string.Equals(key.GetValue("NO_PROXY") as string, "localhost,127.0.0.1,::1,.local", StringComparison.OrdinalIgnoreCase))
-                        key.DeleteValue("NO_PROXY", throwOnMissingValue: false);
-                }
-                _envProxyOwnedValue = null;
-            }
-
-            if (changed)
-            {
-                _ = Task.Run(() =>
-                {
-                    try { SendMessageTimeoutW(new IntPtr(0xFFFF), 0x001A, UIntPtr.Zero, "Environment", 0x0002, 1000, out _); }
-                    catch { }
-                });
-            }
-        }
-        catch { }
+            try { SendMessageTimeoutW(new IntPtr(0xFFFF), 0x001A, UIntPtr.Zero, "Environment", 0x0002, 1000, out _); }
+            catch { }
+        });
     }
 
     private static bool ApplyWinInetPerConnectionProxy(int? port)
@@ -1593,56 +1355,53 @@ public sealed class ProxyEngine
         }
     }
 
-    private bool IsOurSystemProxyInRegistry(RegistryKey key)
-    {
-        if (_port <= 0) return false;
-        var cur = key.GetValue("ProxyServer") as string ?? "";
-        var ours = $"127.0.0.1:{_port}";
-        return cur.Contains(ours, StringComparison.OrdinalIgnoreCase);
-    }
-
     private void SetSystemProxy(int? port)
     {
+        string lease = Path.Combine(_root, "native-system-lease.dat");
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
             if (port is > 0)
             {
-                ApplyWinInetPerConnectionProxy(port);
-                if (key is not null)
+                ProxyLease.Apply(lease, port.Value, () =>
                 {
+                    ApplyWinInetPerConnectionProxy(port);
+                    using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKey);
                     key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                     key.SetValue("ProxyServer", $"127.0.0.1:{port}", RegistryValueKind.String);
                     key.SetValue("ProxyOverride", BypassList, RegistryValueKind.String);
-                }
-                _systemProxyOwned = true;
+                    using var env = Registry.CurrentUser.CreateSubKey("Environment");
+                    foreach (var name in ProxyLease.EnvironmentNames)
+                        env.SetValue(name, name == "NO_PROXY" ? "localhost,127.0.0.1,::1,.local" : $"http://127.0.0.1:{port}",
+                            RegistryValueKind.String);
+                });
                 EnsureFirefoxSystemProxy();
-                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+                NotifySystemProxy();
             }
-            else if (_systemProxyOwned || (key is not null && IsOurSystemProxyInRegistry(key)))
+            else if (ProxyLease.Release(lease))
             {
-                // Atomically resets both Internet Settings and Connections\DefaultConnectionSettings
-                // to PROXY_TYPE_DIRECT so Firefox immediately resumes normal direct browsing.
+                NotifySystemProxy();
+            }
+            else if (_port > 0)
+            {
+                // Older builds did not write a lease. An exact endpoint match is required.
+                using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
+                if (key?.GetValue("ProxyServer") as string != $"127.0.0.1:{_port}") return;
                 ApplyWinInetPerConnectionProxy(null);
-                if (key is not null)
-                {
-                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
-                    if (IsOurSystemProxyInRegistry(key))
-                        key.SetValue("ProxyServer", "", RegistryValueKind.String);
-                }
-                _systemProxyOwned = false;
-                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+                using var env = Registry.CurrentUser.OpenSubKey("Environment", writable: true);
+                foreach (var name in ProxyLease.EnvironmentNames)
+                    if (env?.GetValue(name) as string == $"http://127.0.0.1:{_port}")
+                        env.DeleteValue(name, false);
+                NotifySystemProxy();
             }
         }
-        catch { }
-        SetUserProxyEnv(port);
+        catch (Exception ex) { AppendCoreLog("System proxy update failed: " + ex.GetType().Name); }
     }
 
     public void ReleaseOnExit()
     {
         _shuttingDown = true;
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+        CancelCheck();
         lock (_gate)
         {
             StopCoreUnsafe();

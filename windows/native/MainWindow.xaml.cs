@@ -102,7 +102,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += (_, _) => SyncArtLoop();
         _engine.ConnectionDropped += () => Dispatcher.BeginInvoke(UpdateHero);
 
-        if (_startedInTray && _engine.Proxy is not null && !_engine.IsRunning)
+        if (_startedInTray && _engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
             _ = RunBootConnectAsync();
 
         Loaded += (_, _) =>
