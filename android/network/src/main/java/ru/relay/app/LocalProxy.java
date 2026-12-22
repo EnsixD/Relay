@@ -59,6 +59,7 @@ final class LocalProxy implements Closeable {
     private CountDownLatch muxDialLatch;
     private final AtomicInteger muxLaneFilling=new AtomicInteger();
     private volatile boolean muxUnsupported;
+    private volatile boolean plainAeadUnsupported;
     private final Object warmLock=new Object();
     private final ArrayDeque<WarmTls> warmPool=new ArrayDeque<>();
     private final AtomicInteger warmFilling=new AtomicInteger();
@@ -81,6 +82,7 @@ final class LocalProxy implements Closeable {
         if(changed){
             tierLocked=false;
             muxUnsupported=false;
+            plainAeadUnsupported=false;
             resetConnections();
         }
     }
@@ -565,7 +567,52 @@ final class LocalProxy implements Closeable {
         }
         throw lastErrFinal!=null?lastErrFinal:new SocketTimeoutException("Proxy handshake failed");
     }
+    private static byte[] pinBytesFor(JSONObject proxy){
+        try{
+            if(proxy.has("pin")){
+                byte[] b=Base64.getUrlDecoder().decode(proxy.getString("pin"));
+                if(b.length==32)return b;
+            }
+            if(proxy.has("cert")){
+                byte[] der=Base64.getUrlDecoder().decode(proxy.getString("cert"));
+                return MessageDigest.getInstance("SHA-256").digest(der);
+            }
+        }catch(Exception ignored){}
+        return null;
+    }
+    private MuxClient dialPlainAeadLane(JSONObject proxy,String host,int remote,boolean isCheck){
+        if(plainAeadUnsupported)return null;
+        String password=proxy.optString("password");
+        byte[] pinBytes=pinBytesFor(proxy);
+        if(password.isEmpty()||pinBytes==null||pinBytes.length!=32)return null;
+        String[] hosts={"sprinthost.ru","beget.com"};
+        boolean[] splits={false,true};
+        for(int i=0;i<hosts.length;i++){
+            if(isCheck&&checkAborted)return null;
+            Socket raw=null;
+            try{
+                raw=openRaw(host,remote,3000,3500,isCheck,null);
+                MuxClient mc=MuxClient.dialPlainAead(raw,hosts[i],password,pinBytes,splits[i]);
+                checkSockets.remove(raw);
+                if(this.proxy!=proxy||server.isClosed()){
+                    mc.close();
+                    return null;
+                }
+                tierLocked=true;
+                return mc;
+            }catch(MuxClient.UnsupportedMuxException unsup){
+                drop(raw);
+                plainAeadUnsupported=true;
+                return null;
+            }catch(Exception ignored){
+                drop(raw);
+            }
+        }
+        return null;
+    }
     private MuxClient dialOneMuxLane(JSONObject proxy,String host,int remote,boolean isCheck)throws Exception{
+        MuxClient plain=dialPlainAeadLane(proxy,host,remote,isCheck);
+        if(plain!=null)return plain;
         Socket tls=null;
         boolean pinned=isPinned(proxy);
         if(tierLocked){

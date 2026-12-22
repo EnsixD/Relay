@@ -5,6 +5,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -1049,10 +1053,98 @@ const (
 	muxInitWin     = 2 * 1024 * 1024
 	muxWindowBatch = 256 * 1024
 	muxMaxChunk    = 32 * 1024
-	muxMaxFrame    = 131072
+	muxMaxFrame    = 131072 + 64
 	muxPoolSize    = 4
 	nginx404Body   = "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 )
+
+type muxAead struct {
+	enc    cipher.AEAD
+	encIV  [12]byte
+	encSeq uint64
+	dec    cipher.AEAD
+	decIV  [12]byte
+	decSeq uint64
+}
+
+func (a *muxAead) seal(dst, plain []byte) []byte {
+	var nonce [12]byte
+	copy(nonce[:], a.encIV[:])
+	v := binary.BigEndian.Uint64(nonce[4:12]) ^ a.encSeq
+	binary.BigEndian.PutUint64(nonce[4:12], v)
+	a.encSeq++
+	return a.enc.Seal(dst[:0], nonce[:], plain, nil)
+}
+
+func (a *muxAead) open(ct []byte) ([]byte, error) {
+	var nonce [12]byte
+	copy(nonce[:], a.decIV[:])
+	v := binary.BigEndian.Uint64(nonce[4:12]) ^ a.decSeq
+	binary.BigEndian.PutUint64(nonce[4:12], v)
+	a.decSeq++
+	return a.dec.Open(ct[:0], nonce[:], ct, nil)
+}
+
+func aeadPsk(password string, pin []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(password))
+	h.Write(pin)
+	return h.Sum(nil)
+}
+
+func hmacSha256(key []byte, parts ...[]byte) []byte {
+	m := hmac.New(sha256.New, key)
+	for _, p := range parts {
+		m.Write(p)
+	}
+	return m.Sum(nil)
+}
+
+func deriveMuxAead(psk, shared []byte, wsKey string, tsBytes []byte, isClient bool) (*muxAead, error) {
+	prk := hmacSha256(psk, shared, []byte(wsKey), tsBytes)
+	c2sKey := hmacSha256(prk, []byte("c2s-key"))
+	c2sIV := hmacSha256(prk, []byte("c2s-iv"))[:12]
+	s2cKey := hmacSha256(prk, []byte("s2c-key"))
+	s2cIV := hmacSha256(prk, []byte("s2c-iv"))[:12]
+	c2sBlk, err := aes.NewCipher(c2sKey)
+	if err != nil {
+		return nil, err
+	}
+	c2sGcm, err := cipher.NewGCM(c2sBlk)
+	if err != nil {
+		return nil, err
+	}
+	s2cBlk, err := aes.NewCipher(s2cKey)
+	if err != nil {
+		return nil, err
+	}
+	s2cGcm, err := cipher.NewGCM(s2cBlk)
+	if err != nil {
+		return nil, err
+	}
+	a := &muxAead{}
+	if isClient {
+		a.enc, a.dec = c2sGcm, s2cGcm
+		copy(a.encIV[:], c2sIV)
+		copy(a.decIV[:], s2cIV)
+	} else {
+		a.enc, a.dec = s2cGcm, c2sGcm
+		copy(a.encIV[:], s2cIV)
+		copy(a.decIV[:], c2sIV)
+	}
+	return a, nil
+}
+
+func extractCookieValue(header, name string) string {
+	prefix := name + "="
+	for _, part := range strings.Split(header, ";") {
+		p := strings.TrimSpace(part)
+		if strings.HasPrefix(p, prefix) {
+			return strings.TrimSpace(p[len(prefix):])
+		}
+	}
+	return ""
+}
 
 func wsAcceptKey(key string) string {
 	h := sha1.Sum([]byte(strings.TrimSpace(key) + wsGUID))
@@ -1442,6 +1534,7 @@ type muxSession struct {
 	conn          net.Conn
 	br            *bufio.Reader
 	bw            *bufio.Writer
+	aead          *muxAead
 	isClient      bool
 	highCh        chan muxOutItem
 	bulkCh        chan muxOutItem
@@ -1456,12 +1549,13 @@ type muxSession struct {
 	closed        atomic.Bool
 }
 
-func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool) *muxSession {
+func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool, aead *muxAead) *muxSession {
 	now := time.Now().UnixNano()
 	s := &muxSession{
 		conn:     conn,
 		br:       br,
 		bw:       bufio.NewWriterSize(conn, 64*1024),
+		aead:     aead,
 		isClient: isClient,
 		highCh:   make(chan muxOutItem, 256),
 		bulkCh:   make(chan muxOutItem, 64),
@@ -1495,6 +1589,7 @@ func (m *muxSession) loadScore() int64 {
 func (m *muxSession) writeLoop() {
 	rng := newFastRng()
 	var payloadBuf []byte
+	var encBuf []byte
 	var frameBuf []byte
 	writeOne := func(item muxOutItem) error {
 		if item.wsOpcode != 0x02 {
@@ -1516,7 +1611,12 @@ func (m *muxSession) writeLoop() {
 		if padLen > 0 {
 			rng.fill(buf[10+len(item.data):])
 		}
-		return wsWriteFrameFast(m.bw, &rng, 0x02, buf, m.isClient, &frameBuf)
+		wire := buf
+		if m.aead != nil {
+			encBuf = m.aead.seal(encBuf, buf)
+			wire = encBuf
+		}
+		return wsWriteFrameFast(m.bw, &rng, 0x02, wire, m.isClient, &frameBuf)
 	}
 
 	batch := 0
@@ -1660,6 +1760,12 @@ func (m *muxSession) readLoop() {
 		raw, err := wsReadBinary(m.br, m.sendWsPong)
 		if err != nil {
 			return
+		}
+		if m.aead != nil {
+			raw, err = m.aead.open(raw)
+			if err != nil {
+				return
+			}
 		}
 		now := time.Now().UnixNano()
 		m.lastRecv.Store(now)
@@ -1817,12 +1923,146 @@ func serveMuxTarget(m *muxSession, st *muxStream, dst string) {
 }
 
 var (
-	muxClientMu    sync.Mutex
-	muxLanes       []*muxSession
-	muxDialWait    chan struct{}
-	muxLaneFilling atomic.Int32
-	muxUnsupported atomic.Bool
+	muxClientMu          sync.Mutex
+	muxLanes             []*muxSession
+	muxDialWait          chan struct{}
+	muxLaneFilling       atomic.Int32
+	muxUnsupported       atomic.Bool
+	plainAeadUnsupported atomic.Bool
 )
+
+func dialPlainAeadOnce(p upstream, hostHdr string, splitFirst bool) (*muxSession, int, error) {
+	t0 := time.Now()
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 3000*time.Millisecond)
+	if err != nil {
+		return nil, 0, err
+	}
+	tuneTCP(c)
+	c.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+
+	var keyBytes [16]byte
+	rand.Read(keyBytes[:])
+	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])
+
+	cPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		c.Close()
+		return nil, 0, err
+	}
+	clientPub := cPriv.PublicKey().Bytes()
+	var tsBytes [8]byte
+	binary.BigEndian.PutUint64(tsBytes[:], uint64(time.Now().Unix()))
+	psk := aeadPsk(p.Password, pinnedSHA256)
+	clientMac := hmacSha256(psk, []byte("relay-aead-v1-c2s"), []byte(wsKey), tsBytes[:], clientPub)
+	sidRaw := make([]byte, 0, 8+65+32)
+	sidRaw = append(sidRaw, tsBytes[:]...)
+	sidRaw = append(sidRaw, clientPub...)
+	sidRaw = append(sidRaw, clientMac...)
+	sid := base64.RawURLEncoding.EncodeToString(sidRaw)
+
+	var req strings.Builder
+	req.WriteString("GET /ws HTTP/1.1\r\n")
+	req.WriteString("Host: " + hostHdr + "\r\n")
+	req.WriteString("Upgrade: websocket\r\n")
+	req.WriteString("Connection: Upgrade\r\n")
+	req.WriteString("Sec-WebSocket-Key: " + wsKey + "\r\n")
+	req.WriteString("Sec-WebSocket-Version: 13\r\n")
+	req.WriteString("Cookie: _sid=" + sid + "\r\n")
+	req.WriteString("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n\r\n")
+	reqBytes := []byte(req.String())
+	if splitFirst && len(reqBytes) > 4 {
+		if _, err := c.Write(reqBytes[:1]); err != nil {
+			c.Close()
+			return nil, 0, err
+		}
+		time.Sleep(60 * time.Millisecond)
+		if _, err := c.Write(reqBytes[1:]); err != nil {
+			c.Close()
+			return nil, 0, err
+		}
+	} else {
+		if _, err := c.Write(reqBytes); err != nil {
+			c.Close()
+			return nil, 0, err
+		}
+	}
+
+	br := bufio.NewReaderSize(c, 64*1024)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		c.Close()
+		return nil, 0, err
+	}
+	if res.StatusCode != 101 {
+		c.Close()
+		return nil, res.StatusCode, fmt.Errorf("ws-aead status %d", res.StatusCode)
+	}
+	if strings.TrimSpace(res.Header.Get("Sec-WebSocket-Accept")) != wsAcceptKey(wsKey) {
+		c.Close()
+		return nil, 101, fmt.Errorf("ws-aead accept mismatch")
+	}
+	respSid := extractCookieValue(res.Header.Get("Set-Cookie"), "_sid")
+	respRaw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(respSid, "="))
+	if err != nil || len(respRaw) != 97 {
+		c.Close()
+		return nil, 101, fmt.Errorf("ws-aead bad server sid")
+	}
+	serverPub := respRaw[:65]
+	serverMac := respRaw[65:97]
+	wantMac := hmacSha256(psk, []byte("relay-aead-v1-s2c"), []byte(wsKey), tsBytes[:], clientPub, serverPub)
+	if subtle.ConstantTimeCompare(serverMac, wantMac) != 1 {
+		c.Close()
+		return nil, 101, fmt.Errorf("ws-aead server auth mismatch")
+	}
+	sPub, err := ecdh.P256().NewPublicKey(serverPub)
+	if err != nil {
+		c.Close()
+		return nil, 101, err
+	}
+	shared, err := cPriv.ECDH(sPub)
+	if err != nil {
+		c.Close()
+		return nil, 101, err
+	}
+	aead, err := deriveMuxAead(psk, shared, wsKey, tsBytes[:], true)
+	if err != nil {
+		c.Close()
+		return nil, 101, err
+	}
+	c.SetDeadline(time.Time{})
+	sess := newMuxSession(c, br, true, aead)
+	go sess.readLoop()
+	go sess.keepaliveLoop()
+	_ = t0
+	return sess, 101, nil
+}
+
+func dialPlainAeadMux(p upstream) (*muxSession, int64) {
+	if len(pinnedSHA256) != 32 || len(p.Password) == 0 || plainAeadUnsupported.Load() || os.Getenv("RELAY_NO_AEAD") != "" {
+		return nil, 0
+	}
+	t0 := time.Now()
+	attempts := []struct {
+		host  string
+		split bool
+	}{
+		{"sprinthost.ru", false},
+		{"beget.com", true},
+	}
+	for _, a := range attempts {
+		sess, code, err := dialPlainAeadOnce(p, a.host, a.split)
+		if err == nil {
+			return sess, time.Since(t0).Milliseconds()
+		}
+		if code == 400 || code == 404 || code == 405 || code == 501 || code == 502 {
+			plainAeadUnsupported.Store(true)
+			diagLog("ws-aead returned %d; falling back to TLS", code)
+			return nil, 0
+		}
+		diagLog("ws-aead (%s split=%v) failed: %v", a.host, a.split, err)
+	}
+	return nil, 0
+}
 
 func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int, error) {
 	c.SetDeadline(time.Now().Add(5 * time.Second))
@@ -1859,13 +2099,20 @@ func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int,
 		return nil, res.StatusCode, fmt.Errorf("ws accept mismatch")
 	}
 	c.SetDeadline(time.Time{})
-	sess := newMuxSession(c, br, true)
+	sess := newMuxSession(c, br, true, nil)
 	go sess.readLoop()
 	go sess.keepaliveLoop()
 	return sess, 101, nil
 }
 
 func dialOneMuxLane(p upstream, canCoverSNI bool) (*muxSession, int) {
+	// Primary: Zero-TLS-ClientHello encrypted WebSocket (WS-AEAD-MUX: P-256 ECDH + AES-256-GCM).
+	// Completely invisible to TSPU TLS-ClientHello reassembly/SNI blocks on Beeline & mobile LTE.
+	if sess, ms := dialPlainAeadMux(p); sess != nil {
+		tierLocked.Store(true)
+		_ = ms
+		return sess, -2
+	}
 	var c net.Conn
 	winIdx := -1
 	if tierLocked.Load() {
@@ -1955,7 +2202,9 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 			muxLanes = append(muxLanes, sess)
 			cnt := len(muxLanes)
 			muxClientMu.Unlock()
-			if winIdx >= 0 && winIdx < len(allTiers) {
+			if winIdx == -2 {
+				diagLog("ws-aead-mux lane %d/%d ready", cnt, muxPoolSize)
+			} else if winIdx >= 0 && winIdx < len(allTiers) {
 				diagLog("wss-mux lane %d/%d ready via %s", cnt, muxPoolSize, allTiers[winIdx].name)
 			}
 			if cnt < 3 {
@@ -2009,7 +2258,9 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 	if sess == nil {
 		return nil
 	}
-	if winIdx >= 0 && winIdx < len(allTiers) {
+	if winIdx == -2 {
+		diagLog("ws-aead-mux active (zero-TLS P-256+AES-256-GCM)")
+	} else if winIdx >= 0 && winIdx < len(allTiers) {
 		diagLog("wss-mux active via %s", allTiers[winIdx].name)
 	}
 	muxClientMu.Lock()
@@ -2076,7 +2327,7 @@ func handle(c net.Conn) {
 				fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
 				limit.N = 1 << 62
 				c.SetDeadline(time.Time{})
-				sess := newMuxSession(c, br, false)
+				sess := newMuxSession(c, br, false, nil)
 				sess.readLoop()
 				return
 			}
@@ -2139,6 +2390,102 @@ func handle(c net.Conn) {
 	}()
 	relayStream(c, in, peer, &clientHalfClosed)
 }
+type prefixConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (p *prefixConn) Read(b []byte) (int, error) {
+	return p.r.Read(b)
+}
+
+func sendNginx404(c net.Conn) {
+	fmt.Fprintf(c, "HTTP/1.1 404 Not Found\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(nginx404Body), nginx404Body)
+}
+
+func handlePlainWS(c net.Conn, rawBr *bufio.Reader) {
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+	limit := &io.LimitedReader{R: rawBr, N: 65536}
+	br := bufio.NewReaderSize(limit, 64*1024)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return
+	}
+	if req.Method != "GET" || req.URL.Path != "/ws" || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") || len(pinnedSHA256) != 32 {
+		sendNginx404(c)
+		return
+	}
+	wsKey := strings.TrimSpace(req.Header.Get("Sec-WebSocket-Key"))
+	sid := extractCookieValue(req.Header.Get("Cookie"), "_sid")
+	sidRaw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(sid, "="))
+	if err != nil || len(sidRaw) != 105 || wsKey == "" {
+		sendNginx404(c)
+		return
+	}
+	tsBytes := sidRaw[:8]
+	clientPub := sidRaw[8:73]
+	clientMac := sidRaw[73:105]
+	ts := int64(binary.BigEndian.Uint64(tsBytes))
+	diff := time.Now().Unix() - ts
+	if diff < -300 || diff > 300 {
+		sendNginx404(c)
+		return
+	}
+	psk := aeadPsk(cfg.Proxy.Password, pinnedSHA256)
+	wantMac := hmacSha256(psk, []byte("relay-aead-v1-c2s"), []byte(wsKey), tsBytes, clientPub)
+	if subtle.ConstantTimeCompare(clientMac, wantMac) != 1 {
+		sendNginx404(c)
+		return
+	}
+	cPub, err := ecdh.P256().NewPublicKey(clientPub)
+	if err != nil {
+		sendNginx404(c)
+		return
+	}
+	sPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return
+	}
+	serverPub := sPriv.PublicKey().Bytes()
+	shared, err := sPriv.ECDH(cPub)
+	if err != nil {
+		return
+	}
+	aead, err := deriveMuxAead(psk, shared, wsKey, tsBytes, false)
+	if err != nil {
+		return
+	}
+	serverMac := hmacSha256(psk, []byte("relay-aead-v1-s2c"), []byte(wsKey), tsBytes, clientPub, serverPub)
+	respRaw := make([]byte, 0, 97)
+	respRaw = append(respRaw, serverPub...)
+	respRaw = append(respRaw, serverMac...)
+	respSid := base64.RawURLEncoding.EncodeToString(respRaw)
+
+	fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\nSet-Cookie: _sid=%s; Path=/; HttpOnly\r\n\r\n", wsAcceptKey(wsKey), respSid)
+	limit.N = 1 << 62
+	c.SetDeadline(time.Time{})
+	sess := newMuxSession(c, br, false, aead)
+	sess.readLoop()
+}
+
+func handleRemoteConn(raw net.Conn, tlsCfg *tls.Config) {
+	tuneTCP(raw)
+	raw.SetDeadline(time.Now().Add(15 * time.Second))
+	br := bufio.NewReaderSize(raw, 64*1024)
+	b, err := br.Peek(1)
+	if err != nil {
+		raw.Close()
+		return
+	}
+	if b[0] == 0x16 {
+		tc := tls.Server(&prefixConn{Conn: raw, r: br}, tlsCfg)
+		handle(tc)
+		return
+	}
+	handlePlainWS(raw, br)
+}
+
 func main() {
 	key := "server.key"
 	input := os.Stdin
@@ -2166,6 +2513,10 @@ func main() {
 		}
 		cert, e := tls.LoadX509KeyPair("server.crt", key)
 		check(e)
+		if len(cert.Certificate) > 0 {
+			sum := sha256.Sum256(cert.Certificate[0])
+			pinnedSHA256 = sum[:]
+		}
 		tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 		ports := []int{cfg.Port}
 		seen := map[int]bool{cfg.Port: true}
@@ -2177,7 +2528,7 @@ func main() {
 		}
 		var listeners []net.Listener
 		for _, pt := range ports {
-			ln, err := tls.Listen("tcp", ":"+strconv.Itoa(pt), tlsCfg)
+			ln, err := net.Listen("tcp", ":"+strconv.Itoa(pt))
 			check(err)
 			listeners = append(listeners, ln)
 		}
@@ -2188,7 +2539,7 @@ func main() {
 					if err != nil {
 						return
 					}
-					go handle(c)
+					go handleRemoteConn(c, tlsCfg)
 				}
 			}(listeners[i])
 		}
@@ -2197,7 +2548,7 @@ func main() {
 			if err != nil {
 				return
 			}
-			go handle(c)
+			go handleRemoteConn(c, tlsCfg)
 		}
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(cfg.Port))

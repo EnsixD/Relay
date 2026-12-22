@@ -545,11 +545,8 @@ public sealed class ProxyEngine
         if (string.IsNullOrEmpty(host) || uri.Port is < 1 or > 65535)
             throw new ArgumentException("Invalid host or port.");
 
-        if (pin is not null)
-        {
-            cert = FetchAndVerifyCert(host, uri.Port, pin);
-        }
-
+        // When a 32-byte leaf pin is present (e.g. relay://v1/...), pass it straight to relay-net
+        // without blocking import on a pre-flight TLS ClientHello (which carrier DPI may drop).
         return new ProxyConfig(scheme, host, uri.Port, user, pass, cert, pin);
     }
 

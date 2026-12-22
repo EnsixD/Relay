@@ -186,6 +186,14 @@ def vps_link(proxy, compact=False):
         der=ssl.PEM_cert_to_DER_cert(proxy['cert'])
         pin_raw=hashlib.sha256(der).digest()
         cert=base64.urlsafe_b64encode(pin_raw).decode('ascii').rstrip('=')
+    elif proxy.get('pin'):
+        cert=proxy['pin']
+        try:
+            pin_raw=base64.urlsafe_b64decode(cert+'='*(-len(cert)%4))
+            if len(pin_raw)!=32:
+                pin_raw=None
+        except ValueError:
+            pin_raw=None
     if compact and pin_raw and proxy.get('scheme')=='https' and proxy.get('username')=='relay':
         try:
             ip_bytes=socket.inet_aton(proxy['server'])
@@ -407,13 +415,7 @@ def parse(value, default='http'):
             raise ValueError
         result=dict(scheme=scheme, server=host, server_port=url.port, username=user, password=password)
         if pin:
-            # Fetch only the public leaf certificate before sending any credentials.
-            try:
-                cert=fetch_pinned_cert(host,url.port,timeout=7)
-            except OSError:
-                raise Problem('Не удалось получить сертификат прокси.') from None
-            if not hmac.compare_digest(hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).digest(),pin):
-                raise Problem('Отпечаток сертификата прокси не совпал.')
+            result['pin']=base64.urlsafe_b64encode(pin).decode('ascii').rstrip('=')
         if cert:
             result['cert']=cert
         return result
