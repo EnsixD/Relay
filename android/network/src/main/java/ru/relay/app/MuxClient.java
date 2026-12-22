@@ -25,7 +25,7 @@ final class MuxClient implements Closeable {
     private static final int MUX_PONG = 7;
     private static final int MUX_WINDOW = 8;
 
-    private static final int INIT_WIN = 1024 * 1024;
+    private static final int INIT_WIN = 2 * 1024 * 1024;
     private static final int WIN_BATCH = 256 * 1024;
     private static final int MAX_CHUNK = 32 * 1024;
     private static final int MAX_FRAME = 131072;
@@ -34,13 +34,33 @@ final class MuxClient implements Closeable {
         UnsupportedMuxException(String msg) { super(msg); }
     }
 
+    private static final class OutItem {
+        final int wsOpcode;
+        final int type;
+        final int streamId;
+        final byte[] data;
+        final int frameNum;
+        OutItem(int wsOpcode, int type, int streamId, byte[] data, int frameNum) {
+            this.wsOpcode = wsOpcode;
+            this.type = type;
+            this.streamId = streamId;
+            this.data = data;
+            this.frameNum = frameNum;
+        }
+    }
+
     private final Socket transport;
     private final DataInputStream in;
-    private final OutputStream out;
-    private final Object writeLock = new Object();
-    private final SecureRandom rng = new SecureRandom();
+    private final BufferedOutputStream out;
+    private final Object queueLock = new Object();
+    private final ArrayDeque<OutItem> highQ = new ArrayDeque<>();
+    private final ArrayDeque<OutItem> bulkQ = new ArrayDeque<>();
+    private long rngState;
     private final ConcurrentHashMap<Integer, MuxSocket> streams = new ConcurrentHashMap<>();
     private final AtomicInteger nextId = new AtomicInteger(0);
+    private final AtomicInteger activeStreams = new AtomicInteger(0);
+    private final AtomicLong recentBytes = new AtomicLong(0);
+    private final AtomicLong lastActivityNanos = new AtomicLong(System.nanoTime());
     private final AtomicLong lastRecvNanos = new AtomicLong(System.nanoTime());
     private volatile boolean closed;
 
@@ -49,10 +69,12 @@ final class MuxClient implements Closeable {
         this.transport.setTcpNoDelay(true);
         this.transport.setSoTimeout(6000);
         this.in = new DataInputStream(new BufferedInputStream(tlsSocket.getInputStream(), 65536));
-        this.out = tlsSocket.getOutputStream();
+        this.out = new BufferedOutputStream(tlsSocket.getOutputStream(), 65536);
 
+        SecureRandom sr = new SecureRandom();
+        this.rngState = sr.nextLong() | 1L;
         byte[] keyBytes = new byte[16];
-        rng.nextBytes(keyBytes);
+        sr.nextBytes(keyBytes);
         String wsKey = Base64.getEncoder().encodeToString(keyBytes);
 
         StringBuilder req = new StringBuilder();
@@ -93,6 +115,10 @@ final class MuxClient implements Closeable {
         }
         this.transport.setSoTimeout(0);
 
+        Thread writer = new Thread(this::writeLoop, "relay-mux-write");
+        writer.setDaemon(true);
+        writer.start();
+
         Thread reader = new Thread(this::readLoop, "relay-mux-read");
         reader.setDaemon(true);
         reader.start();
@@ -100,6 +126,29 @@ final class MuxClient implements Closeable {
         Thread ka = new Thread(this::keepaliveLoop, "relay-mux-ka");
         ka.setDaemon(true);
         ka.start();
+    }
+
+    private long nextRand() {
+        long x = rngState;
+        x ^= (x << 13);
+        x ^= (x >>> 7);
+        x ^= (x << 17);
+        rngState = x;
+        return x;
+    }
+
+    long loadScore() {
+        int active = activeStreams.get();
+        if (active == 0) return 0L;
+        long bytes = recentBytes.get();
+        if (System.nanoTime() - lastActivityNanos.get() > 500_000_000L) {
+            recentBytes.set(0L);
+            bytes = 0L;
+        }
+        long bulkPenalty = Math.min(64L, bytes / (128L * 1024L));
+        int bulkQueued;
+        synchronized (queueLock) { bulkQueued = bulkQ.size(); }
+        return active * 4L + bulkPenalty + bulkQueued * 2L;
     }
 
     private static String wsAccept(String key) throws IOException {
@@ -117,7 +166,7 @@ final class MuxClient implements Closeable {
     }
 
     private int randIn(int minV, int maxV) {
-        return minV + rng.nextInt(maxV - minV + 1);
+        return minV + (int) (Math.floorMod(nextRand(), (long) (maxV - minV + 1)));
     }
 
     private int padLenFor(int type, int dataLen, int frameNum) {
@@ -131,7 +180,7 @@ final class MuxClient implements Closeable {
         return randIn(8, 48);
     }
 
-    private void wsWriteFrame(int opcode, byte[] payload) throws IOException {
+    private void writeWsFrameUnflushed(int opcode, byte[] payload) throws IOException {
         int plen = payload.length;
         int hdrLen = 2 + (plen >= 126 ? (plen <= 65535 ? 2 : 8) : 0) + 4;
         byte[] frame = new byte[hdrLen + plen];
@@ -150,45 +199,112 @@ final class MuxClient implements Closeable {
             for (int i = 0; i < 8; i++) frame[2 + i] = (byte) ((l >>> (56 - 8 * i)) & 0xFF);
             pos = 10;
         }
-        byte[] mask = new byte[4];
-        rng.nextBytes(mask);
-        System.arraycopy(mask, 0, frame, pos, 4);
+        long r = nextRand();
+        byte m0 = (byte) r, m1 = (byte) (r >>> 8), m2 = (byte) (r >>> 16), m3 = (byte) (r >>> 24);
+        frame[pos] = m0; frame[pos + 1] = m1; frame[pos + 2] = m2; frame[pos + 3] = m3;
         pos += 4;
-        for (int i = 0; i < plen; i++) {
-            frame[pos + i] = (byte) (payload[i] ^ mask[i & 3]);
+        int i = 0;
+        for (; i + 4 <= plen; i += 4) {
+            frame[pos + i] = (byte) (payload[i] ^ m0);
+            frame[pos + i + 1] = (byte) (payload[i + 1] ^ m1);
+            frame[pos + i + 2] = (byte) (payload[i + 2] ^ m2);
+            frame[pos + i + 3] = (byte) (payload[i + 3] ^ m3);
         }
-        synchronized (writeLock) {
-            if (closed) throw new IOException("Mux closed");
-            out.write(frame);
-            out.flush();
+        for (; i < plen; i++) {
+            int k = i & 3;
+            byte mk = k == 0 ? m0 : k == 1 ? m1 : k == 2 ? m2 : m3;
+            frame[pos + i] = (byte) (payload[i] ^ mk);
+        }
+        out.write(frame);
+    }
+
+    private void writeLoop() {
+        try {
+            int batch = 0;
+            while (!closed) {
+                OutItem item;
+                boolean emptyAfter;
+                synchronized (queueLock) {
+                    while (!closed && highQ.isEmpty() && bulkQ.isEmpty()) {
+                        try { queueLock.wait(); } catch (InterruptedException ie) { return; }
+                    }
+                    if (closed) return;
+                    if (!highQ.isEmpty()) {
+                        item = highQ.pollFirst();
+                    } else {
+                        item = bulkQ.pollFirst();
+                        queueLock.notifyAll();
+                    }
+                    emptyAfter = highQ.isEmpty() && bulkQ.isEmpty();
+                }
+                if (item.wsOpcode != 0x02) {
+                    writeWsFrameUnflushed(item.wsOpcode, item.data);
+                } else {
+                    int len = item.data.length;
+                    int pad = padLenFor(item.type, len, item.frameNum);
+                    byte[] buf = new byte[10 + len + pad];
+                    buf[0] = (byte) item.type;
+                    buf[1] = (byte) ((item.streamId >>> 24) & 0xFF);
+                    buf[2] = (byte) ((item.streamId >>> 16) & 0xFF);
+                    buf[3] = (byte) ((item.streamId >>> 8) & 0xFF);
+                    buf[4] = (byte) (item.streamId & 0xFF);
+                    buf[5] = (byte) ((len >>> 24) & 0xFF);
+                    buf[6] = (byte) ((len >>> 16) & 0xFF);
+                    buf[7] = (byte) ((len >>> 8) & 0xFF);
+                    buf[8] = (byte) (len & 0xFF);
+                    buf[9] = (byte) pad;
+                    if (len > 0) System.arraycopy(item.data, 0, buf, 10, len);
+                    for (int p = 0; p < pad; p += 8) {
+                        long rv = nextRand();
+                        int rem = Math.min(8, pad - p);
+                        for (int j = 0; j < rem; j++) buf[10 + len + p + j] = (byte) (rv >>> (j * 8));
+                    }
+                    writeWsFrameUnflushed(0x02, buf);
+                }
+                batch++;
+                if (emptyAfter || batch >= 4) {
+                    out.flush();
+                    batch = 0;
+                }
+            }
+        } catch (IOException ignored) {
+            close();
+        }
+    }
+
+    private void enqueueWsPong(byte[] payload) {
+        synchronized (queueLock) {
+            if (closed) return;
+            highQ.addLast(new OutItem(0x0A, 0, 0, payload, 0));
+            queueLock.notifyAll();
         }
     }
 
     private void sendMuxFrame(int type, int streamId, byte[] data, int off, int len, int frameNum) throws IOException {
         if (closed) throw new IOException("Mux closed");
-        int pad = padLenFor(type, len, frameNum);
-        byte[] buf = new byte[10 + len + pad];
-        buf[0] = (byte) type;
-        buf[1] = (byte) ((streamId >>> 24) & 0xFF);
-        buf[2] = (byte) ((streamId >>> 16) & 0xFF);
-        buf[3] = (byte) ((streamId >>> 8) & 0xFF);
-        buf[4] = (byte) (streamId & 0xFF);
-        buf[5] = (byte) ((len >>> 24) & 0xFF);
-        buf[6] = (byte) ((len >>> 16) & 0xFF);
-        buf[7] = (byte) ((len >>> 8) & 0xFF);
-        buf[8] = (byte) (len & 0xFF);
-        buf[9] = (byte) pad;
-        if (len > 0) System.arraycopy(data, off, buf, 10, len);
-        if (pad > 0) {
-            byte[] rp = new byte[pad];
-            rng.nextBytes(rp);
-            System.arraycopy(rp, 0, buf, 10 + len, pad);
+        byte[] cp = len == 0 ? new byte[0] : Arrays.copyOfRange(data, off, off + len);
+        // Only out-of-band control frames bypass bulkQ; all MUX_DATA and MUX_FIN stay strictly in-order.
+        boolean isControl = type == MUX_OPEN || type == MUX_OPEN_OK || type == MUX_WINDOW
+                || type == MUX_PING || type == MUX_PONG || type == MUX_CLOSE;
+        if (type == MUX_DATA && len > 0) {
+            recentBytes.addAndGet(len);
+            lastActivityNanos.set(System.nanoTime());
         }
-        try {
-            wsWriteFrame(0x02, buf);
-        } catch (IOException e) {
-            close();
-            throw e;
+        synchronized (queueLock) {
+            if (!isControl) {
+                while (!closed && bulkQ.size() >= 64) {
+                    try { queueLock.wait(); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException();
+                    }
+                }
+                if (closed) throw new IOException("Mux closed");
+                bulkQ.addLast(new OutItem(0x02, type, streamId, cp, frameNum));
+            } else {
+                if (closed) throw new IOException("Mux closed");
+                highQ.addLast(new OutItem(0x02, type, streamId, cp, frameNum));
+            }
+            queueLock.notifyAll();
         }
     }
 
@@ -219,7 +335,7 @@ final class MuxClient implements Closeable {
             }
             if (opcode == 0x08) return null;
             if (opcode == 0x09) {
-                try { wsWriteFrame(0x0A, payload); } catch (IOException ignored) {}
+                enqueueWsPong(payload);
                 continue;
             }
             if (opcode == 0x0A) continue;
@@ -248,6 +364,10 @@ final class MuxClient implements Closeable {
                     MuxSocket s = streams.get(id);
                     if (s != null) s.completeOpen(true);
                 } else if (type == MUX_DATA) {
+                    if (dlen > 0) {
+                        recentBytes.addAndGet(dlen);
+                        lastActivityNanos.set(System.nanoTime());
+                    }
                     MuxSocket s = streams.get(id);
                     if (s != null && dlen > 0) {
                         byte[] copy = new byte[dlen];
@@ -259,7 +379,10 @@ final class MuxClient implements Closeable {
                     if (s != null) s.markRemoteFin();
                 } else if (type == MUX_CLOSE) {
                     MuxSocket s = streams.remove(id);
-                    if (s != null) s.forceClose();
+                    if (s != null) {
+                        activeStreams.decrementAndGet();
+                        s.forceClose();
+                    }
                 } else if (type == MUX_WINDOW && dlen >= 4) {
                     int delta = ((raw[10] & 0xFF) << 24) | ((raw[11] & 0xFF) << 16) | ((raw[12] & 0xFF) << 8) | (raw[13] & 0xFF);
                     MuxSocket s = streams.get(id);
@@ -295,20 +418,21 @@ final class MuxClient implements Closeable {
         int id = nextId.incrementAndGet();
         MuxSocket s = new MuxSocket(id);
         streams.put(id, s);
+        activeStreams.incrementAndGet();
         if (closed) {
-            streams.remove(id);
+            if (streams.remove(id) != null) activeStreams.decrementAndGet();
             throw new IOException("Mux closed");
         }
         byte[] dstBytes = dst.getBytes(StandardCharsets.UTF_8);
         try {
             sendMuxFrame(MUX_OPEN, id, dstBytes, 0, dstBytes.length, 0);
         } catch (IOException ex) {
-            streams.remove(id);
+            if (streams.remove(id) != null) activeStreams.decrementAndGet();
             s.forceClose();
             throw ex;
         }
         if (!s.awaitOpen(timeoutMs)) {
-            streams.remove(id);
+            if (streams.remove(id) != null) activeStreams.decrementAndGet();
             s.forceClose();
             try { sendMuxFrame(MUX_CLOSE, id, new byte[0], 0, 0, 0); } catch (IOException ignored) {}
             throw new IOException("Mux open failed");
@@ -320,9 +444,15 @@ final class MuxClient implements Closeable {
     public void close() {
         if (closed) return;
         closed = true;
+        synchronized (queueLock) {
+            highQ.clear();
+            bulkQ.clear();
+            queueLock.notifyAll();
+        }
         try { transport.close(); } catch (IOException ignored) {}
         for (MuxSocket s : streams.values()) s.forceClose();
         streams.clear();
+        activeStreams.set(0);
     }
 
     private final class MuxSocket extends Socket {
@@ -509,7 +639,7 @@ final class MuxClient implements Closeable {
         @Override
         public void close() {
             if (!sockClosed.compareAndSet(false, true)) return;
-            streams.remove(id);
+            if (streams.remove(id) != null) activeStreams.decrementAndGet();
             forceClose();
             if (!closed) {
                 try { sendMuxFrame(MUX_CLOSE, id, new byte[0], 0, 0, 0); } catch (IOException ignored) {}

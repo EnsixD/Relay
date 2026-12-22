@@ -51,11 +51,13 @@ final class LocalProxy implements Closeable {
     private volatile Routes routes;
     private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC5_SPRINT_90;
     private volatile boolean tierLocked;
+    private static final int MUX_POOL_SIZE=3;
     private final Object raceGate=new Object();
     private CountDownLatch activeRace;
     private final Object muxLock=new Object();
-    private volatile MuxClient muxClient;
+    private final List<MuxClient> muxLanes=new ArrayList<>();
     private CountDownLatch muxDialLatch;
+    private final AtomicInteger muxLaneFilling=new AtomicInteger();
     private volatile boolean muxUnsupported;
     private final Object warmLock=new Object();
     private final ArrayDeque<WarmTls> warmPool=new ArrayDeque<>();
@@ -88,12 +90,56 @@ final class LocalProxy implements Closeable {
         for(Socket s:sockets)drop(s);
     }
     private void closeMux(){
-        MuxClient old;
+        List<MuxClient> old;
         synchronized(muxLock){
-            old=muxClient;
-            muxClient=null;
+            old=new ArrayList<>(muxLanes);
+            muxLanes.clear();
         }
-        if(old!=null)old.close();
+        for(MuxClient c:old)c.close();
+    }
+    private MuxClient pickBestMuxLaneLocked(){
+        MuxClient best=null;
+        long bestScore=Long.MAX_VALUE;
+        for(Iterator<MuxClient> it=muxLanes.iterator();it.hasNext();){
+            MuxClient c=it.next();
+            if(c==null||!c.isAlive()){
+                it.remove();
+                continue;
+            }
+            long sc=c.loadScore();
+            if(best==null||sc<bestScore){
+                best=c;
+                bestScore=sc;
+            }
+        }
+        return best;
+    }
+    private void scheduleMuxLaneWarm(JSONObject p,String host,int remote){
+        if(muxUnsupported||!tierLocked||!"https".equals(p.optString("scheme"))||server.isClosed())return;
+        if(muxLaneFilling.incrementAndGet()>1){muxLaneFilling.decrementAndGet();return;}
+        try{
+            pool.execute(()->{
+                try{
+                    int have;
+                    synchronized(muxLock){pickBestMuxLaneLocked();have=muxLanes.size();}
+                    if(have>=MUX_POOL_SIZE||this.proxy!=p||server.isClosed())return;
+                    if(have>=2)Thread.sleep(250);
+                    MuxClient mc=dialOneMuxLane(p,host,remote,false);
+                    if(mc==null)return;
+                    synchronized(muxLock){
+                        pickBestMuxLaneLocked();
+                        if(muxLanes.size()<MUX_POOL_SIZE&&this.proxy==p&&!server.isClosed()){
+                            muxLanes.add(mc);
+                            mc=null;
+                        }
+                    }
+                    if(mc!=null)mc.close();
+                }catch(Exception ignored){
+                }finally{muxLaneFilling.decrementAndGet();}
+            });
+        }catch(RejectedExecutionException e){
+            muxLaneFilling.decrementAndGet();
+        }
     }
     private void clearWarmPool(){
         List<Socket> stale=new ArrayList<>();
@@ -325,13 +371,23 @@ final class LocalProxy implements Closeable {
         }
     }
     private int[] tierOrder(boolean pinned,String host){
+        int[] base={
+            SplitTlsSocket.MODE_TLS13_REC5_SPRINT_90,
+            SplitTlsSocket.MODE_TLS13_INTACT_SPRINT,
+            SplitTlsSocket.MODE_TLS13_REC5_SPRINT_180,
+            SplitTlsSocket.MODE_TLS12_REC5_BEGET,
+            SplitTlsSocket.MODE_TLS13_MIDSNI_SPRINT,
+            SplitTlsSocket.MODE_TLS12_MIDSNI_TIMEWEB,
+            SplitTlsSocket.MODE_TLS12_TCP3_FOTA,
+            SplitTlsSocket.MODE_TLS13_REC5_PLAIN
+        };
         int[] out=new int[SplitTlsSocket.MODE_COUNT];
         int n=0;
         int pref=preferredTier;
         if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
             out[n++]=pref;
         }
-        for(int m=0;m<SplitTlsSocket.MODE_COUNT;m++){
+        for(int m:base){
             if(m==pref)continue;
             if(SplitTlsSocket.isModeApplicable(m,pinned,host))out[n++]=m;
         }
@@ -469,7 +525,10 @@ final class LocalProxy implements Closeable {
                 final int tier=tiers[i];
                 futures.add(pool.submit(()->{
                     try{
-                        if(idx>0&&done.await(idx*280L,TimeUnit.MILLISECONDS))return;
+                        if(idx>0){
+                            long waitMs=idx==1?50L:(idx-1)*280L;
+                            if(done.await(waitMs,TimeUnit.MILLISECONDS))return;
+                        }
                         if(done.getCount()==0||(isCheck&&checkAborted))return;
                         Socket s=openTlsOnly(proxy,host,remote,tier,extra,3500,3400+extra,isCheck,raceSockets);
                         if(winner.compareAndSet(null,s)){
@@ -506,12 +565,56 @@ final class LocalProxy implements Closeable {
         }
         throw lastErrFinal!=null?lastErrFinal:new SocketTimeoutException("Proxy handshake failed");
     }
+    private MuxClient dialOneMuxLane(JSONObject proxy,String host,int remote,boolean isCheck)throws Exception{
+        Socket tls=null;
+        boolean pinned=isPinned(proxy);
+        if(tierLocked){
+            int pref=preferredTier;
+            if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
+                try{tls=dialHedgedTls(proxy,host,remote,pref,isCheck);}
+                catch(Exception ex){
+                    if(isFatalHandshakeError(ex))throw ex;
+                    tierLocked=false;
+                }
+            }
+        }
+        if(tls==null){
+            tls=dialDiscoveryTls(proxy,host,remote,isCheck);
+        }
+        String hostHdr=(tls instanceof SplitTlsSocket)?((SplitTlsSocket)tls).coverSni():null;
+        if(hostHdr==null||hostHdr.isEmpty())hostHdr=host;
+        String username=proxy.optString("username"),password=proxy.optString("password");
+        String authHdr=username.isEmpty()?"":"Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8));
+        MuxClient mc;
+        try{
+            mc=new MuxClient(tls,hostHdr,authHdr);
+        }catch(MuxClient.UnsupportedMuxException unsup){
+            drop(tls);
+            muxUnsupported=true;
+            return null;
+        }catch(Exception ex){
+            drop(tls);
+            throw ex;
+        }
+        checkSockets.remove(tls);
+        if(this.proxy!=proxy||server.isClosed()){
+            mc.close();
+            throw new IOException("Proxy closed");
+        }
+        return mc;
+    }
     private MuxClient getMuxClient(JSONObject proxy,String host,int remote,boolean isCheck)throws Exception{
         if(muxUnsupported)return null;
         CountDownLatch myLatch=null;
         CountDownLatch waitLatch=null;
         synchronized(muxLock){
-            if(muxClient!=null&&muxClient.isAlive())return muxClient;
+            MuxClient best=pickBestMuxLaneLocked();
+            if(best!=null){
+                int live=muxLanes.size();
+                long sc=best.loadScore();
+                if(live<MUX_POOL_SIZE&&(live<2||sc>0))scheduleMuxLaneWarm(proxy,host,remote);
+                return best;
+            }
             if(muxDialLatch!=null){
                 waitLatch=muxDialLatch;
             }else{
@@ -523,51 +626,20 @@ final class LocalProxy implements Closeable {
             try{waitLatch.await(15,TimeUnit.SECONDS);}
             catch(InterruptedException ie){Thread.currentThread().interrupt();throw new InterruptedIOException();}
             synchronized(muxLock){
-                if(muxClient!=null&&muxClient.isAlive())return muxClient;
+                MuxClient best=pickBestMuxLaneLocked();
+                if(best!=null)return best;
             }
             if(muxUnsupported)return null;
             throw new SocketTimeoutException("Proxy handshake failed");
         }
         try{
-            Socket tls=null;
-            boolean pinned=isPinned(proxy);
-            if(tierLocked){
-                int pref=preferredTier;
-                if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
-                    try{tls=dialHedgedTls(proxy,host,remote,pref,isCheck);}
-                    catch(Exception ex){
-                        if(isFatalHandshakeError(ex))throw ex;
-                        tierLocked=false;
-                    }
-                }
-            }
-            if(tls==null){
-                tls=dialDiscoveryTls(proxy,host,remote,isCheck);
-            }
-            String hostHdr=(tls instanceof SplitTlsSocket)?((SplitTlsSocket)tls).coverSni():null;
-            if(hostHdr==null||hostHdr.isEmpty())hostHdr=host;
-            String username=proxy.optString("username"),password=proxy.optString("password");
-            String authHdr=username.isEmpty()?"":"Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8));
-            MuxClient mc;
-            try{
-                mc=new MuxClient(tls,hostHdr,authHdr);
-            }catch(MuxClient.UnsupportedMuxException unsup){
-                drop(tls);
-                muxUnsupported=true;
-                return null;
-            }catch(Exception ex){
-                drop(tls);
-                throw ex;
-            }
-            checkSockets.remove(tls);
-            if(this.proxy!=proxy||server.isClosed()){
-                mc.close();
-                throw new IOException("Proxy closed");
-            }
+            MuxClient mc=dialOneMuxLane(proxy,host,remote,isCheck);
+            if(mc==null)return null;
             synchronized(muxLock){
-                if(muxClient!=null&&muxClient!=mc)muxClient.close();
-                muxClient=mc;
+                pickBestMuxLaneLocked();
+                muxLanes.add(mc);
             }
+            scheduleMuxLaneWarm(proxy,host,remote);
             return mc;
         }finally{
             synchronized(muxLock){
@@ -606,7 +678,7 @@ final class LocalProxy implements Closeable {
                 }catch(Exception ex){
                     if(isFatalHandshakeError(ex))throw ex;
                     if(!mc.isAlive()){
-                        synchronized(muxLock){if(muxClient==mc)muxClient=null;}
+                        synchronized(muxLock){muxLanes.remove(mc);}
                         if(attempt==0)continue;
                     }
                     throw ex;
@@ -822,7 +894,7 @@ final class LocalProxy implements Closeable {
                     }catch(Exception ex){
                         if(isFatalHandshakeError(ex))throw ex;
                         if(!mc.isAlive()){
-                            synchronized(muxLock){if(muxClient==mc)muxClient=null;}
+                            synchronized(muxLock){muxLanes.remove(mc);}
                         }
                         throw ex;
                     }finally{

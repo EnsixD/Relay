@@ -907,6 +907,28 @@ public sealed class ProxyEngine
                 var ip = (await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false))?.Trim() ?? "";
                 if (!IPAddress.TryParse(ip, out var parsed))
                     throw new IOException("Invalid IP response.");
+                // First request after start includes cold TLS + WebSocket bootstrap.
+                // Take one fast follow-up sample on the now-warm WSS-MUX pool so the UI shows real latency.
+                if (ms > 550)
+                {
+                    try
+                    {
+                        using var tcp2 = new TcpClient();
+                        using var warmCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        warmCts.CancelAfter(TimeSpan.FromSeconds(4));
+                        await tcp2.ConnectAsync(IPAddress.Loopback, port, warmCts.Token).ConfigureAwait(false);
+                        tcp2.NoDelay = true;
+                        var s2 = tcp2.GetStream();
+                        var sw2 = Stopwatch.StartNew();
+                        await s2.WriteAsync(Encoding.ASCII.GetBytes(req), warmCts.Token).ConfigureAwait(false);
+                        using var r2 = new StreamReader(s2, Encoding.ASCII, false, 4096, leaveOpen: true);
+                        var st2 = await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false);
+                        long ms2 = Math.Max(1, sw2.ElapsedMilliseconds);
+                        if (st2 is not null && st2.Contains(" 200 "))
+                            ms = Math.Min(ms, ms2);
+                    }
+                    catch { }
+                }
                 return new CheckResult { Ip = parsed.ToString(), Ms = ms };
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

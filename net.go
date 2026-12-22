@@ -169,8 +169,6 @@ func tuneTCP(c net.Conn) {
 		tc.SetNoDelay(true)
 		tc.SetKeepAlive(true)
 		tc.SetKeepAlivePeriod(30 * time.Second)
-		tc.SetReadBuffer(256 * 1024)
-		tc.SetWriteBuffer(256 * 1024)
 	}
 }
 
@@ -492,8 +490,8 @@ type tlsTier struct {
 
 var allTiers = []tlsTier{
 	{"t0-tls13-rec5-sprint-90", 90 * time.Millisecond, 3200 * time.Millisecond, 0, splitRec5, "sprinthost.ru", true},
-	{"t1-tls13-rec5-sprint-180", 180 * time.Millisecond, 3400 * time.Millisecond, 0, splitRec5, "sprinthost.ru", true},
 	{"t2-tls13-intact-sprint", 0, 3200 * time.Millisecond, 0, splitNone, "sprinthost.ru", true},
+	{"t1-tls13-rec5-sprint-180", 180 * time.Millisecond, 3400 * time.Millisecond, 0, splitRec5, "sprinthost.ru", true},
 	{"t3-tls12-rec5-beget-120", 120 * time.Millisecond, 3200 * time.Millisecond, tls.VersionTLS12, splitRec5, "beget.com", true},
 	{"t4-tls13-midsni-sprint", 100 * time.Millisecond, 3400 * time.Millisecond, 0, splitRecMulti, "sprinthost.ru", true},
 	{"t5-tls12-midsni-timeweb", 120 * time.Millisecond, 3400 * time.Millisecond, tls.VersionTLS12, splitRecMulti, "timeweb.ru", true},
@@ -759,7 +757,11 @@ func dialDiscoveryTLS(p upstream, canCoverSNI bool) (net.Conn, int) {
 			go func(staggerPos, tierIdx int) {
 				defer wg.Done()
 				if staggerPos > 0 {
-					timer := time.NewTimer(time.Duration(staggerPos) * 280 * time.Millisecond)
+					wait := 50 * time.Millisecond
+					if staggerPos > 1 {
+						wait = time.Duration(staggerPos-1) * 280 * time.Millisecond
+					}
+					timer := time.NewTimer(wait)
 					select {
 					case <-raceCtx.Done():
 						timer.Stop()
@@ -1032,7 +1034,7 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 	}
 	return c, br
 }
-// --- WSS-MUX v1: Single-connection padded RFC 6455 WebSocket multiplexer ---
+// --- WSS-MUX v1: Sharded padded RFC 6455 WebSocket multiplexer with priority scheduling ---
 
 const (
 	wsGUID         = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -1044,10 +1046,11 @@ const (
 	muxPing        = 6
 	muxPong        = 7
 	muxWindow      = 8
-	muxInitWin     = 1024 * 1024
+	muxInitWin     = 2 * 1024 * 1024
 	muxWindowBatch = 256 * 1024
 	muxMaxChunk    = 32 * 1024
 	muxMaxFrame    = 131072
+	muxPoolSize    = 4
 	nginx404Body   = "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 )
 
@@ -1056,27 +1059,64 @@ func wsAcceptKey(key string) string {
 	return base64.StdEncoding.EncodeToString(h[:])
 }
 
-func randByteIn(minV, maxV int) byte {
-	var b [1]byte
-	rand.Read(b[:])
-	return byte(minV + int(b[0])%(maxV-minV+1))
+type fastRng struct {
+	state uint64
 }
 
-func muxPadLen(ftype byte, dataLen int, frameNum uint32) byte {
-	switch ftype {
-	case muxOpen, muxOpenOK, muxPing, muxPong:
-		return randByteIn(32, 160)
-	case muxData:
-		if frameNum <= 4 || dataLen < 1024 {
-			return randByteIn(40, 220)
+func newFastRng() fastRng {
+	var b [8]byte
+	rand.Read(b[:])
+	s := binary.LittleEndian.Uint64(b[:])
+	if s == 0 {
+		s = uint64(time.Now().UnixNano()) | 1
+	}
+	return fastRng{state: s}
+}
+
+func (r *fastRng) nextU64() uint64 {
+	x := r.state
+	x ^= x << 13
+	x ^= x >> 7
+	x ^= x << 17
+	r.state = x
+	return x
+}
+
+func (r *fastRng) byteIn(minV, maxV int) byte {
+	return byte(minV + int(r.nextU64()%uint64(maxV-minV+1)))
+}
+
+func (r *fastRng) fill(p []byte) {
+	i := 0
+	for i+8 <= len(p) {
+		binary.LittleEndian.PutUint64(p[i:], r.nextU64())
+		i += 8
+	}
+	if i < len(p) {
+		v := r.nextU64()
+		for i < len(p) {
+			p[i] = byte(v)
+			v >>= 8
+			i++
 		}
-		return 0
-	default:
-		return randByteIn(8, 48)
 	}
 }
 
-func wsWriteFrame(w io.Writer, opcode byte, payload []byte, mask bool) error {
+func muxPadLen(rng *fastRng, ftype byte, dataLen int, frameNum uint32) byte {
+	switch ftype {
+	case muxOpen, muxOpenOK, muxPing, muxPong:
+		return rng.byteIn(32, 160)
+	case muxData:
+		if frameNum <= 4 || dataLen < 1024 {
+			return rng.byteIn(40, 220)
+		}
+		return 0
+	default:
+		return rng.byteIn(8, 48)
+	}
+}
+
+func wsWriteFrameFast(w *bufio.Writer, rng *fastRng, opcode byte, payload []byte, mask bool, scratch *[]byte) error {
 	plen := len(payload)
 	hdrLen := 2
 	if plen >= 126 && plen <= 65535 {
@@ -1087,7 +1127,11 @@ func wsWriteFrame(w io.Writer, opcode byte, payload []byte, mask bool) error {
 	if mask {
 		hdrLen += 4
 	}
-	frame := make([]byte, hdrLen+plen)
+	need := hdrLen + plen
+	if cap(*scratch) < need {
+		*scratch = make([]byte, need)
+	}
+	frame := (*scratch)[:need]
 	frame[0] = 0x80 | (opcode & 0x0F)
 	pos := 2
 	if plen < 126 {
@@ -1103,12 +1147,22 @@ func wsWriteFrame(w io.Writer, opcode byte, payload []byte, mask bool) error {
 	}
 	if mask {
 		frame[1] |= 0x80
+		m64 := rng.nextU64()
 		var mk [4]byte
-		rand.Read(mk[:])
+		binary.LittleEndian.PutUint32(mk[:], uint32(m64))
 		copy(frame[pos:pos+4], mk[:])
 		pos += 4
-		for i := 0; i < plen; i++ {
-			frame[pos+i] = payload[i] ^ mk[i&3]
+		dst := frame[pos:]
+		m32 := binary.LittleEndian.Uint32(mk[:])
+		m64Rep := uint64(m32) | (uint64(m32) << 32)
+		i := 0
+		for i+8 <= plen {
+			v := binary.LittleEndian.Uint64(payload[i:]) ^ m64Rep
+			binary.LittleEndian.PutUint64(dst[i:], v)
+			i += 8
+		}
+		for ; i < plen; i++ {
+			dst[i] = payload[i] ^ mk[i&3]
 		}
 	} else {
 		copy(frame[pos:], payload)
@@ -1154,7 +1208,15 @@ func wsReadBinary(r *bufio.Reader, onPing func([]byte)) ([]byte, error) {
 				return nil, err
 			}
 			if masked {
-				for i := range payload {
+				m32 := binary.LittleEndian.Uint32(mk[:])
+				m64Rep := uint64(m32) | (uint64(m32) << 32)
+				i := 0
+				for i+8 <= len(payload) {
+					v := binary.LittleEndian.Uint64(payload[i:]) ^ m64Rep
+					binary.LittleEndian.PutUint64(payload[i:], v)
+					i += 8
+				}
+				for ; i < len(payload); i++ {
 					payload[i] ^= mk[i&3]
 				}
 			}
@@ -1180,6 +1242,14 @@ type muxAddr string
 
 func (a muxAddr) Network() string { return "tcp" }
 func (a muxAddr) String() string  { return string(a) }
+
+type muxOutItem struct {
+	wsOpcode byte
+	ftype    byte
+	id       uint32
+	data     []byte
+	frameNum uint32
+}
 
 type muxStream struct {
 	id         uint32
@@ -1291,9 +1361,9 @@ func (s *muxStream) Read(p []byte) (int, error) {
 	}
 	s.recvMu.Unlock()
 	if credit > 0 && !s.closed.Load() {
-		var wb [4]byte
-		binary.BigEndian.PutUint32(wb[:], credit)
-		go s.sess.sendFrame(muxWindow, s.id, wb[:], 0)
+		wb := make([]byte, 4)
+		binary.BigEndian.PutUint32(wb, credit)
+		_ = s.sess.sendFrame(muxWindow, s.id, wb, 0)
 	}
 	return n, nil
 }
@@ -1321,7 +1391,9 @@ func (s *muxStream) Write(p []byte) (int, error) {
 		fnum := s.frameCount
 		s.sendMu.Unlock()
 
-		if err := s.sess.sendFrame(muxData, s.id, p[:n], fnum); err != nil {
+		cp := make([]byte, n)
+		copy(cp, p[:n])
+		if err := s.sess.sendFrame(muxData, s.id, cp, fnum); err != nil {
 			return written, err
 		}
 		written += n
@@ -1367,65 +1439,161 @@ func (s *muxStream) SetReadDeadline(t time.Time) error {
 func (s *muxStream) SetWriteDeadline(t time.Time) error { return nil }
 
 type muxSession struct {
-	conn      net.Conn
-	br        *bufio.Reader
-	isClient  bool
-	writeMu   sync.Mutex
-	mu        sync.Mutex
-	streams   map[uint32]*muxStream
-	nextID    atomic.Uint32
-	lastRecv  atomic.Int64
-	closed    atomic.Bool
+	conn          net.Conn
+	br            *bufio.Reader
+	bw            *bufio.Writer
+	isClient      bool
+	highCh        chan muxOutItem
+	bulkCh        chan muxOutItem
+	doneCh        chan struct{}
+	mu            sync.Mutex
+	streams       map[uint32]*muxStream
+	nextID        atomic.Uint32
+	activeStreams atomic.Int32
+	recentBytes   atomic.Int64
+	lastActivity  atomic.Int64
+	lastRecv      atomic.Int64
+	closed        atomic.Bool
 }
 
 func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool) *muxSession {
+	now := time.Now().UnixNano()
 	s := &muxSession{
 		conn:     conn,
 		br:       br,
+		bw:       bufio.NewWriterSize(conn, 64*1024),
 		isClient: isClient,
+		highCh:   make(chan muxOutItem, 256),
+		bulkCh:   make(chan muxOutItem, 64),
+		doneCh:   make(chan struct{}),
 		streams:  make(map[uint32]*muxStream),
 	}
-	s.lastRecv.Store(time.Now().UnixNano())
+	s.lastRecv.Store(now)
+	s.lastActivity.Store(now)
+	go s.writeLoop()
 	return s
+}
+
+func (m *muxSession) loadScore() int64 {
+	active := int64(m.activeStreams.Load())
+	if active == 0 {
+		return 0
+	}
+	// Decay bulk penalty when lane was quiet for >500ms so interactive traffic spreads smoothly.
+	bytes := m.recentBytes.Load()
+	if time.Now().UnixNano()-m.lastActivity.Load() > int64(500*time.Millisecond) {
+		m.recentBytes.Store(0)
+		bytes = 0
+	}
+	bulkPenalty := bytes / (128 * 1024)
+	if bulkPenalty > 64 {
+		bulkPenalty = 64
+	}
+	return active*4 + bulkPenalty + int64(len(m.bulkCh))*2
+}
+
+func (m *muxSession) writeLoop() {
+	rng := newFastRng()
+	var payloadBuf []byte
+	var frameBuf []byte
+	writeOne := func(item muxOutItem) error {
+		if item.wsOpcode != 0x02 {
+			return wsWriteFrameFast(m.bw, &rng, item.wsOpcode, item.data, m.isClient, &frameBuf)
+		}
+		padLen := muxPadLen(&rng, item.ftype, len(item.data), item.frameNum)
+		need := 10 + len(item.data) + int(padLen)
+		if cap(payloadBuf) < need {
+			payloadBuf = make([]byte, need)
+		}
+		buf := payloadBuf[:need]
+		buf[0] = item.ftype
+		binary.BigEndian.PutUint32(buf[1:5], item.id)
+		binary.BigEndian.PutUint32(buf[5:9], uint32(len(item.data)))
+		buf[9] = padLen
+		if len(item.data) > 0 {
+			copy(buf[10:], item.data)
+		}
+		if padLen > 0 {
+			rng.fill(buf[10+len(item.data):])
+		}
+		return wsWriteFrameFast(m.bw, &rng, 0x02, buf, m.isClient, &frameBuf)
+	}
+
+	batch := 0
+	for {
+		var item muxOutItem
+		// Always prioritize highCh (control frames, WINDOW credits, small interactive packets).
+		select {
+		case item = <-m.highCh:
+		default:
+			select {
+			case item = <-m.highCh:
+			case item = <-m.bulkCh:
+			case <-m.doneCh:
+				return
+			}
+		}
+		if err := writeOne(item); err != nil {
+			m.closeAll()
+			return
+		}
+		batch++
+		if batch >= 4 || (len(m.highCh) == 0 && len(m.bulkCh) == 0) {
+			if err := m.bw.Flush(); err != nil {
+				m.closeAll()
+				return
+			}
+			batch = 0
+		}
+	}
 }
 
 func (m *muxSession) sendFrame(ftype byte, id uint32, data []byte, frameNum uint32) error {
 	if m.closed.Load() {
 		return io.ErrClosedPipe
 	}
-	padLen := muxPadLen(ftype, len(data), frameNum)
-	buf := make([]byte, 10+len(data)+int(padLen))
-	buf[0] = ftype
-	binary.BigEndian.PutUint32(buf[1:5], id)
-	binary.BigEndian.PutUint32(buf[5:9], uint32(len(data)))
-	buf[9] = padLen
-	if len(data) > 0 {
-		copy(buf[10:], data)
+	item := muxOutItem{wsOpcode: 0x02, ftype: ftype, id: id, data: data, frameNum: frameNum}
+	// Only out-of-band control frames (no byte-order dependency with stream data)
+	// bypass dataCh; all muxData and muxFin frames stay strictly ordered in dataCh.
+	isControl := ftype == muxOpen || ftype == muxOpenOK || ftype == muxWindow || ftype == muxPing || ftype == muxPong || ftype == muxClose
+	if ftype == muxData && len(data) > 0 {
+		m.recentBytes.Add(int64(len(data)))
+		m.lastActivity.Store(time.Now().UnixNano())
 	}
-	if padLen > 0 {
-		rand.Read(buf[10+len(data):])
+	if !isControl {
+		select {
+		case m.bulkCh <- item:
+			return nil
+		case <-m.doneCh:
+			return io.ErrClosedPipe
+		}
 	}
-	m.writeMu.Lock()
-	err := wsWriteFrame(m.conn, 0x02, buf, m.isClient)
-	m.writeMu.Unlock()
-	if err != nil {
-		m.closeAll()
+	select {
+	case m.highCh <- item:
+		return nil
+	case <-m.doneCh:
+		return io.ErrClosedPipe
 	}
-	return err
 }
 
 func (m *muxSession) sendWsPong(data []byte) {
 	if m.closed.Load() {
 		return
 	}
-	m.writeMu.Lock()
-	_ = wsWriteFrame(m.conn, 0x0A, data, m.isClient)
-	m.writeMu.Unlock()
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	select {
+	case m.highCh <- muxOutItem{wsOpcode: 0x0A, data: cp}:
+	case <-m.doneCh:
+	}
 }
 
 func (m *muxSession) removeStream(id uint32) {
 	m.mu.Lock()
-	delete(m.streams, id)
+	if _, ok := m.streams[id]; ok {
+		delete(m.streams, id)
+		m.activeStreams.Add(-1)
+	}
 	m.mu.Unlock()
 }
 
@@ -1433,6 +1601,7 @@ func (m *muxSession) closeAll() {
 	if m.closed.Swap(true) {
 		return
 	}
+	close(m.doneCh)
 	m.conn.Close()
 	m.mu.Lock()
 	all := make([]*muxStream, 0, len(m.streams))
@@ -1440,6 +1609,7 @@ func (m *muxSession) closeAll() {
 		all = append(all, st)
 	}
 	m.streams = make(map[uint32]*muxStream)
+	m.activeStreams.Store(0)
 	m.mu.Unlock()
 	for _, st := range all {
 		st.forceClose()
@@ -1458,6 +1628,7 @@ func (m *muxSession) openStream(dst string) (*muxStream, error) {
 		return nil, io.ErrClosedPipe
 	}
 	m.streams[id] = st
+	m.activeStreams.Add(1)
 	m.mu.Unlock()
 
 	if err := m.sendFrame(muxOpen, id, []byte(dst), 0); err != nil {
@@ -1490,7 +1661,8 @@ func (m *muxSession) readLoop() {
 		if err != nil {
 			return
 		}
-		m.lastRecv.Store(time.Now().UnixNano())
+		now := time.Now().UnixNano()
+		m.lastRecv.Store(now)
 		if len(raw) < 10 {
 			return
 		}
@@ -1505,7 +1677,7 @@ func (m *muxSession) readLoop() {
 
 		switch ftype {
 		case muxPing:
-			go m.sendFrame(muxPong, 0, nil, 0)
+			_ = m.sendFrame(muxPong, 0, nil, 0)
 		case muxPong:
 		case muxOpen:
 			if m.isClient {
@@ -1519,6 +1691,7 @@ func (m *muxSession) readLoop() {
 				return
 			}
 			m.streams[id] = st
+			m.activeStreams.Add(1)
 			m.mu.Unlock()
 			go serveMuxTarget(m, st, dst)
 		case muxOpenOK:
@@ -1532,13 +1705,15 @@ func (m *muxSession) readLoop() {
 				}
 			}
 		case muxData:
+			if dlen > 0 {
+				m.recentBytes.Add(int64(dlen))
+				m.lastActivity.Store(now)
+			}
 			m.mu.Lock()
 			st := m.streams[id]
 			m.mu.Unlock()
 			if st != nil {
-				cp := make([]byte, len(data))
-				copy(cp, data)
-				st.pushData(cp)
+				st.pushData(data)
 			}
 		case muxFin:
 			m.mu.Lock()
@@ -1550,7 +1725,10 @@ func (m *muxSession) readLoop() {
 		case muxClose:
 			m.mu.Lock()
 			st := m.streams[id]
-			delete(m.streams, id)
+			if st != nil {
+				delete(m.streams, id)
+				m.activeStreams.Add(-1)
+			}
 			m.mu.Unlock()
 			if st != nil {
 				st.forceClose()
@@ -1572,7 +1750,12 @@ func (m *muxSession) readLoop() {
 func (m *muxSession) keepaliveLoop() {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-m.doneCh:
+			return
+		case <-ticker.C:
+		}
 		if m.closed.Load() {
 			return
 		}
@@ -1580,9 +1763,15 @@ func (m *muxSession) keepaliveLoop() {
 		if err := m.sendFrame(muxPing, 0, nil, 0); err != nil {
 			return
 		}
-		time.Sleep(8 * time.Second)
+		t := time.NewTimer(8 * time.Second)
+		select {
+		case <-m.doneCh:
+			t.Stop()
+			return
+		case <-t.C:
+		}
 		if !m.closed.Load() && m.lastRecv.Load() < sentAt {
-			diagLog("wss-mux keepalive timeout; reconnecting on next request")
+			diagLog("wss-mux keepalive timeout; closing stale lane")
 			m.closeAll()
 			return
 		}
@@ -1629,8 +1818,9 @@ func serveMuxTarget(m *muxSession, st *muxStream, dst string) {
 
 var (
 	muxClientMu    sync.Mutex
-	muxClientSess  *muxSession
+	muxLanes       []*muxSession
 	muxDialWait    chan struct{}
+	muxLaneFilling atomic.Int32
 	muxUnsupported atomic.Bool
 )
 
@@ -1675,40 +1865,9 @@ func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int,
 	return sess, 101, nil
 }
 
-func getClientMux(p upstream, canCoverSNI bool) *muxSession {
-	muxClientMu.Lock()
-	if muxClientSess != nil && !muxClientSess.closed.Load() {
-		s := muxClientSess
-		muxClientMu.Unlock()
-		return s
-	}
-	if muxDialWait != nil {
-		w := muxDialWait
-		muxClientMu.Unlock()
-		<-w
-		muxClientMu.Lock()
-		s := muxClientSess
-		muxClientMu.Unlock()
-		if s != nil && !s.closed.Load() {
-			return s
-		}
-		return nil
-	}
-	myWait := make(chan struct{})
-	muxDialWait = myWait
-	muxClientMu.Unlock()
-
-	defer func() {
-		muxClientMu.Lock()
-		if muxDialWait == myWait {
-			muxDialWait = nil
-		}
-		muxClientMu.Unlock()
-		close(myWait)
-	}()
-
+func dialOneMuxLane(p upstream, canCoverSNI bool) (*muxSession, int) {
 	var c net.Conn
-	var winIdx int = -1
+	winIdx := -1
 	if tierLocked.Load() {
 		pref := int(preferredTier.Load())
 		if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].requirePin || canCoverSNI) {
@@ -1724,7 +1883,7 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 	if c == nil {
 		c, winIdx = dialDiscoveryTLS(p, canCoverSNI)
 		if c == nil {
-			return nil
+			return nil, -1
 		}
 	}
 	sniHost := ""
@@ -1740,12 +1899,124 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 		} else {
 			diagLog("wss-mux upgrade failed: %v", err)
 		}
+		return nil, -1
+	}
+	return sess, winIdx
+}
+
+func pickLiveMuxLaneLocked() *muxSession {
+	n := 0
+	var best *muxSession
+	var bestScore int64 = 1<<62 - 1
+	for _, s := range muxLanes {
+		if s == nil || s.closed.Load() {
+			continue
+		}
+		muxLanes[n] = s
+		n++
+		sc := s.loadScore()
+		if best == nil || sc < bestScore {
+			best = s
+			bestScore = sc
+		}
+	}
+	muxLanes = muxLanes[:n]
+	return best
+}
+
+func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
+	if muxUnsupported.Load() || !tierLocked.Load() {
+		return
+	}
+	if muxLaneFilling.Add(1) > 1 {
+		muxLaneFilling.Add(-1)
+		return
+	}
+	go func() {
+		defer muxLaneFilling.Add(-1)
+		muxClientMu.Lock()
+		pickLiveMuxLaneLocked()
+		have := len(muxLanes)
+		muxClientMu.Unlock()
+		if have >= muxPoolSize {
+			return
+		}
+		// Gently stagger additional lanes to avoid TLS handshake bursts on mobile carriers.
+		if have >= 2 {
+			time.Sleep(250 * time.Millisecond)
+		}
+		sess, winIdx := dialOneMuxLane(p, canCoverSNI)
+		if sess == nil {
+			return
+		}
+		muxClientMu.Lock()
+		pickLiveMuxLaneLocked()
+		if len(muxLanes) < muxPoolSize {
+			muxLanes = append(muxLanes, sess)
+			cnt := len(muxLanes)
+			muxClientMu.Unlock()
+			if winIdx >= 0 && winIdx < len(allTiers) {
+				diagLog("wss-mux lane %d/%d ready via %s", cnt, muxPoolSize, allTiers[winIdx].name)
+			}
+			if cnt < 3 {
+				go func() {
+					time.Sleep(300 * time.Millisecond)
+					scheduleMuxLaneWarm(p, canCoverSNI)
+				}()
+			}
+			return
+		}
+		muxClientMu.Unlock()
+		sess.closeAll()
+	}()
+}
+
+func getClientMux(p upstream, canCoverSNI bool) *muxSession {
+	muxClientMu.Lock()
+	best := pickLiveMuxLaneLocked()
+	liveCount := len(muxLanes)
+	if best != nil {
+		score := best.loadScore()
+		muxClientMu.Unlock()
+		if liveCount < muxPoolSize && (liveCount < 2 || score > 0) {
+			scheduleMuxLaneWarm(p, canCoverSNI)
+		}
+		return best
+	}
+	if muxDialWait != nil {
+		w := muxDialWait
+		muxClientMu.Unlock()
+		<-w
+		muxClientMu.Lock()
+		s := pickLiveMuxLaneLocked()
+		muxClientMu.Unlock()
+		return s
+	}
+	myWait := make(chan struct{})
+	muxDialWait = myWait
+	muxClientMu.Unlock()
+
+	defer func() {
+		muxClientMu.Lock()
+		if muxDialWait == myWait {
+			muxDialWait = nil
+		}
+		muxClientMu.Unlock()
+		close(myWait)
+	}()
+
+	sess, winIdx := dialOneMuxLane(p, canCoverSNI)
+	if sess == nil {
 		return nil
 	}
-	diagLog("wss-mux active via %s", allTiers[winIdx].name)
+	if winIdx >= 0 && winIdx < len(allTiers) {
+		diagLog("wss-mux active via %s", allTiers[winIdx].name)
+	}
 	muxClientMu.Lock()
-	muxClientSess = sess
+	pickLiveMuxLaneLocked()
+	muxLanes = append(muxLanes, sess)
 	muxClientMu.Unlock()
+	scheduleMuxLaneWarm(p, canCoverSNI)
 	return sess
 }
 
