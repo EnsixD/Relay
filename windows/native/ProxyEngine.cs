@@ -507,7 +507,7 @@ public sealed class ProxyEngine
         return new ProxyConfig(scheme, host, uri.Port, user, pass, cert, pin);
     }
 
-    private sealed class SplitFirstWriteStream(Stream inner) : Stream
+    private sealed class SplitFirstWriteStream(Stream inner, bool recordSplit, int delayMs) : Stream
     {
         private bool _done;
         public override bool CanRead => inner.CanRead;
@@ -521,12 +521,38 @@ public sealed class ProxyEngine
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count)
         {
-            if (!_done && count > 5 && buffer[offset] == 0x16)
+            if (!_done && count > 10 && buffer[offset] == 0x16)
             {
                 _done = true;
+                if (recordSplit)
+                {
+                    int recLen = (buffer[offset + 3] << 8) | buffer[offset + 4];
+                    const int cut = 5;
+                    if (recLen > cut + 4 && 5 + recLen <= count)
+                    {
+                        var rec1 = new byte[5 + cut];
+                        rec1[0] = buffer[offset]; rec1[1] = buffer[offset + 1]; rec1[2] = buffer[offset + 2];
+                        rec1[3] = 0; rec1[4] = cut;
+                        Buffer.BlockCopy(buffer, offset + 5, rec1, 5, cut);
+
+                        int rem = recLen - cut;
+                        int tail = count - (5 + recLen);
+                        var rec2 = new byte[5 + rem + tail];
+                        rec2[0] = buffer[offset]; rec2[1] = buffer[offset + 1]; rec2[2] = buffer[offset + 2];
+                        rec2[3] = (byte)(rem >> 8); rec2[4] = (byte)(rem & 0xFF);
+                        Buffer.BlockCopy(buffer, offset + 5 + cut, rec2, 5, rem);
+                        if (tail > 0) Buffer.BlockCopy(buffer, offset + 5 + recLen, rec2, 5 + rem, tail);
+
+                        inner.Write(rec1, 0, rec1.Length);
+                        inner.Flush();
+                        Thread.Sleep(delayMs);
+                        inner.Write(rec2, 0, rec2.Length);
+                        return;
+                    }
+                }
                 inner.Write(buffer, offset, 2);
                 inner.Flush();
-                Thread.Sleep(10);
+                Thread.Sleep(delayMs);
                 inner.Write(buffer, offset + 2, count - 2);
                 return;
             }
@@ -538,29 +564,61 @@ public sealed class ProxyEngine
     private static string FetchAndVerifyCert(string host, int port, string expectedPin)
     {
         var expected = Base64UrlDecode(expectedPin);
-        using var tcp = new TcpClient { NoDelay = true };
-        if (!tcp.ConnectAsync(host, port).Wait(6000))
-            throw new TimeoutException("Proxy server did not respond.");
-        string? pem = null;
-        bool matched = false;
-        using var split = new SplitFirstWriteStream(tcp.GetStream());
-        using var ssl = new SslStream(split, false, (_, certificate, _, _) =>
+        bool isIp = IPAddress.TryParse(host, out _);
+        (System.Security.Authentication.SslProtocols Proto, bool RecSplit, int DelayMs, string TargetHost)[] modes = isIp
+            ? [
+                (System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13, true, 15, host),
+                (System.Security.Authentication.SslProtocols.Tls12, true, 20, host),
+                (System.Security.Authentication.SslProtocols.Tls12, true, 25, "www.cloudflare.com"),
+                (System.Security.Authentication.SslProtocols.Tls12, false, 20, host),
+              ]
+            : [
+                (System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13, true, 15, host),
+                (System.Security.Authentication.SslProtocols.Tls12, true, 20, host),
+                (System.Security.Authentication.SslProtocols.Tls12, false, 20, host),
+              ];
+
+        Exception? lastErr = null;
+        foreach (var m in modes)
         {
-            if (certificate is null) return false;
-            var der = certificate.Export(X509ContentType.Cert);
-            var digest = SHA256.HashData(der);
-            matched = CryptographicOperations.FixedTimeEquals(expected, digest);
-            if (matched) pem = PemEncoding.WriteString("CERTIFICATE", der);
-            return matched;
-        });
-        ssl.AuthenticateAsClient(new SslClientAuthenticationOptions
-        {
-            TargetHost = host,
-            EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
-        });
-        if (!matched || pem is null)
-            throw new InvalidOperationException("TLS fingerprint mismatch.");
-        return pem;
+            string? pem = null;
+            bool matched = false;
+            bool sawCert = false;
+            try
+            {
+                using var tcp = new TcpClient { NoDelay = true };
+                if (!tcp.ConnectAsync(host, port).Wait(6000))
+                    throw new TimeoutException("Proxy server did not respond.");
+                tcp.ReceiveTimeout = 7000;
+                tcp.SendTimeout = 7000;
+                using var split = new SplitFirstWriteStream(tcp.GetStream(), m.RecSplit, m.DelayMs);
+                using var ssl = new SslStream(split, false, (_, certificate, _, _) =>
+                {
+                    if (certificate is null) return false;
+                    sawCert = true;
+                    var der = certificate.Export(X509ContentType.Cert);
+                    var digest = SHA256.HashData(der);
+                    matched = CryptographicOperations.FixedTimeEquals(expected, digest);
+                    if (matched) pem = PemEncoding.WriteString("CERTIFICATE", der);
+                    return matched;
+                });
+                ssl.AuthenticateAsClient(new SslClientAuthenticationOptions
+                {
+                    TargetHost = m.TargetHost,
+                    EnabledSslProtocols = m.Proto,
+                });
+                if (!matched || pem is null)
+                    throw new InvalidOperationException("TLS fingerprint mismatch.");
+                return pem;
+            }
+            catch (InvalidOperationException) { throw; }
+            catch (Exception ex)
+            {
+                if (sawCert && !matched) throw new InvalidOperationException("TLS fingerprint mismatch.");
+                lastErr = ex;
+            }
+        }
+        throw lastErr ?? new TimeoutException("Proxy server did not respond.");
     }
 
     private static int GetFreePort()
@@ -644,7 +702,7 @@ public sealed class ProxyEngine
             {
                 using var tcp = new TcpClient();
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(7));
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(22));
                 await tcp.ConnectAsync(IPAddress.Loopback, port, timeoutCts.Token).ConfigureAwait(false);
                 tcp.NoDelay = true;
                 var stream = tcp.GetStream();
@@ -685,7 +743,7 @@ public sealed class ProxyEngine
 
     public async Task<CheckResult> SaveAndConnectAsync(ProxyConfig proposed)
     {
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(28));
         _activeCheckCts = cts;
         int trialPort = GetFreePort();
         var trial = await Task.Run(() => StartCoreProcess(proposed, trialPort), cts.Token).ConfigureAwait(false);
@@ -723,7 +781,7 @@ public sealed class ProxyEngine
     {
         if (_proxy is null) throw new InvalidOperationException("No proxy configured.");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
-        cts.CancelAfter(TimeSpan.FromSeconds(18));
+        cts.CancelAfter(TimeSpan.FromSeconds(28));
         _activeCheckCts = cts;
         try
         {

@@ -1,0 +1,409 @@
+package ru.relay.app;
+
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import javax.net.ssl.*;
+
+/**
+ * Pure-Java SSLEngine-backed Socket that splits the initial TLS ClientHello at
+ * the TLS record layer or TCP segment layer so mobile carrier DPI (e.g. Beeline,
+ * MTS, Megafon, Tele2) cannot drop unfragmented or no-SNI handshakes.
+ */
+final class SplitTlsSocket extends Socket {
+    static final int MODE_TLS13_REC_SPLIT = 0;
+    static final int MODE_TLS12_REC_SPLIT = 1;
+    static final int MODE_TLS12_REC_SPLIT_SNI = 2;
+    static final int MODE_TLS12_TCP_SPLIT = 3;
+    static final int MODE_COUNT = 4;
+
+    private static final String COVER_SNI = "www.cloudflare.com";
+
+    private final Socket raw;
+    private final InputStream rawIn;
+    private final OutputStream rawOut;
+    private final SSLEngine engine;
+    private final Object engineLock = new Object();
+    private final Object readLock = new Object();
+    private final Object writeLock = new Object();
+
+    private ByteBuffer netIn;
+    private ByteBuffer appIn;
+    private ByteBuffer netOut;
+    private volatile boolean closed;
+    private final InputStream tlsIn = new TlsInputStream();
+    private final OutputStream tlsOut = new TlsOutputStream();
+
+    static boolean isIpLiteral(String host) {
+        return host != null && (host.contains(":") || host.matches("[0-9.]+"));
+    }
+
+    static boolean isModeApplicable(int mode, boolean pinned, String host) {
+        if (mode == MODE_TLS12_REC_SPLIT_SNI) return pinned && isIpLiteral(host);
+        return true;
+    }
+
+    SplitTlsSocket(Socket raw, SSLContext ctx, String host, int port, boolean pinned, int mode, int timeoutMs)
+            throws IOException {
+        this.raw = raw;
+        this.raw.setTcpNoDelay(true);
+        this.raw.setSoTimeout(timeoutMs);
+        this.rawIn = raw.getInputStream();
+        this.rawOut = raw.getOutputStream();
+
+        boolean useSni = (mode == MODE_TLS12_REC_SPLIT_SNI) && pinned && isIpLiteral(host);
+        String peerHost = useSni ? COVER_SNI : host;
+        this.engine = ctx.createSSLEngine(peerHost, port);
+        this.engine.setUseClientMode(true);
+
+        if (mode == MODE_TLS12_REC_SPLIT || mode == MODE_TLS12_REC_SPLIT_SNI || mode == MODE_TLS12_TCP_SPLIT) {
+            this.engine.setEnabledProtocols(new String[]{"TLSv1.2"});
+        }
+
+        SSLParameters params = this.engine.getSSLParameters();
+        if (useSni) {
+            params.setServerNames(Collections.singletonList(new SNIHostName(COVER_SNI)));
+        }
+        if (!pinned) {
+            params.setEndpointIdentificationAlgorithm("HTTPS");
+        }
+        this.engine.setSSLParameters(params);
+
+        SSLSession sess = this.engine.getSession();
+        int pktSize = Math.max(16665, sess.getPacketBufferSize());
+        int appSize = Math.max(16384, sess.getApplicationBufferSize());
+        this.netIn = ByteBuffer.allocate(pktSize * 2);
+        this.netIn.flip(); // empty, ready for reading
+        this.appIn = ByteBuffer.allocate(appSize * 2);
+        this.appIn.flip(); // empty, ready for reading
+        this.netOut = ByteBuffer.allocate(pktSize * 2);
+
+        try {
+            doHandshake(mode);
+        } catch (IOException ex) {
+            closeQuietly();
+            throw ex;
+        }
+    }
+
+    private void doHandshake(int mode) throws IOException {
+        ByteBuffer empty = ByteBuffer.allocate(0);
+        boolean sentClientHello = false;
+        boolean recordSplit = (mode != MODE_TLS12_TCP_SPLIT);
+        int delayMs = mode == MODE_TLS13_REC_SPLIT ? 15 : (mode == MODE_TLS12_REC_SPLIT_SNI ? 25 : 20);
+
+        engine.beginHandshake();
+        SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
+
+        while (hs != SSLEngineResult.HandshakeStatus.FINISHED
+                && hs != SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING) {
+            switch (hs) {
+                case NEED_TASK: {
+                    Runnable task;
+                    while ((task = engine.getDelegatedTask()) != null) task.run();
+                    hs = engine.getHandshakeStatus();
+                    break;
+                }
+                case NEED_WRAP: {
+                    netOut.clear();
+                    SSLEngineResult res = engine.wrap(empty, netOut);
+                    if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                        netOut = ByteBuffer.allocate(netOut.capacity() * 2);
+                        continue;
+                    }
+                    if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                        throw new SSLHandshakeException("TLS engine closed during handshake");
+                    }
+                    netOut.flip();
+                    if (netOut.hasRemaining()) {
+                        byte[] pkt = new byte[netOut.remaining()];
+                        netOut.get(pkt);
+                        if (!sentClientHello && pkt.length > 10 && pkt[0] == 0x16) {
+                            sentClientHello = true;
+                            writeSplitClientHello(pkt, recordSplit, delayMs);
+                        } else {
+                            rawOut.write(pkt);
+                            rawOut.flush();
+                        }
+                    }
+                    hs = res.getHandshakeStatus();
+                    break;
+                }
+                case NEED_UNWRAP: {
+                    appIn.compact();
+                    SSLEngineResult res = engine.unwrap(netIn, appIn);
+                    appIn.flip();
+                    if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                        appIn = growReadable(appIn, Math.max(appIn.capacity() * 2, engine.getSession().getApplicationBufferSize() * 2));
+                        continue;
+                    }
+                    if (res.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
+                        if (readMoreNet() < 0) {
+                            throw new SSLHandshakeException("EOF during TLS handshake");
+                        }
+                        continue;
+                    }
+                    if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                        throw new SSLHandshakeException("Peer closed connection during TLS handshake");
+                    }
+                    hs = res.getHandshakeStatus();
+                    break;
+                }
+                default:
+                    hs = engine.getHandshakeStatus();
+                    break;
+            }
+        }
+    }
+
+    private void writeSplitClientHello(byte[] pkt, boolean recordSplit, int delayMs) throws IOException {
+        if (recordSplit) {
+            int recLen = ((pkt[3] & 0xFF) << 8) | (pkt[4] & 0xFF);
+            int cut = 5; // Keep the 4-byte TLS Handshake header + 1 byte intact in Record 1
+            if (recLen > cut + 4 && 5 + recLen <= pkt.length) {
+                byte[] rec1 = new byte[5 + cut];
+                rec1[0] = pkt[0];
+                rec1[1] = pkt[1];
+                rec1[2] = pkt[2];
+                rec1[3] = 0;
+                rec1[4] = (byte) cut;
+                System.arraycopy(pkt, 5, rec1, 5, cut);
+
+                int rem = recLen - cut;
+                int tail = pkt.length - (5 + recLen);
+                byte[] rec2 = new byte[5 + rem + tail];
+                rec2[0] = pkt[0];
+                rec2[1] = pkt[1];
+                rec2[2] = pkt[2];
+                rec2[3] = (byte) ((rem >>> 8) & 0xFF);
+                rec2[4] = (byte) (rem & 0xFF);
+                System.arraycopy(pkt, 5 + cut, rec2, 5, rem);
+                if (tail > 0) System.arraycopy(pkt, 5 + recLen, rec2, 5 + rem, tail);
+
+                rawOut.write(rec1);
+                rawOut.flush();
+                sleepQuietly(delayMs);
+                rawOut.write(rec2);
+                rawOut.flush();
+                return;
+            }
+        }
+        // TCP-level 2-byte segment split fallback
+        rawOut.write(pkt, 0, 2);
+        rawOut.flush();
+        sleepQuietly(delayMs);
+        rawOut.write(pkt, 2, pkt.length - 2);
+        rawOut.flush();
+    }
+
+    private static void sleepQuietly(int ms) throws IOException {
+        if (ms <= 0) return;
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted during TLS split");
+        }
+    }
+
+    private int readMoreNet() throws IOException {
+        netIn.compact();
+        if (!netIn.hasRemaining()) {
+            netIn.flip();
+            netIn = growReadable(netIn, netIn.capacity() * 2);
+            netIn.compact();
+        }
+        int n = rawIn.read(netIn.array(), netIn.arrayOffset() + netIn.position(), netIn.remaining());
+        if (n > 0) netIn.position(netIn.position() + n);
+        netIn.flip();
+        return n;
+    }
+
+    private static ByteBuffer growReadable(ByteBuffer buf, int newCap) {
+        ByteBuffer bigger = ByteBuffer.allocate(newCap);
+        bigger.put(buf);
+        bigger.flip();
+        return bigger;
+    }
+
+    private void drainWrapIfNeeded() throws IOException {
+        synchronized (writeLock) {
+            ByteBuffer empty = ByteBuffer.allocate(0);
+            while (true) {
+                byte[] toSend = null;
+                boolean again = false;
+                synchronized (engineLock) {
+                    SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
+                    if (hs == SSLEngineResult.HandshakeStatus.NEED_TASK) {
+                        Runnable t;
+                        while ((t = engine.getDelegatedTask()) != null) t.run();
+                        again = true;
+                    } else if (hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
+                        netOut.clear();
+                        SSLEngineResult r = engine.wrap(empty, netOut);
+                        if (r.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                            netOut = ByteBuffer.allocate(netOut.capacity() * 2);
+                            again = true;
+                        } else {
+                            netOut.flip();
+                            if (netOut.hasRemaining()) {
+                                toSend = new byte[netOut.remaining()];
+                                netOut.get(toSend);
+                            }
+                            again = r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP
+                                    || r.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_TASK;
+                        }
+                    }
+                }
+                if (toSend != null) {
+                    rawOut.write(toSend);
+                    rawOut.flush();
+                }
+                if (!again) break;
+            }
+        }
+    }
+
+    private final class TlsInputStream extends InputStream {
+        private final byte[] one = new byte[1];
+
+        @Override
+        public int read() throws IOException {
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            synchronized (readLock) {
+                while (!appIn.hasRemaining()) {
+                    if (closed) return -1;
+                    SSLEngineResult res;
+                    boolean needWrap = false;
+                    synchronized (engineLock) {
+                        appIn.compact();
+                        res = engine.unwrap(netIn, appIn);
+                        appIn.flip();
+                        if (res.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_TASK) {
+                            Runnable t;
+                            while ((t = engine.getDelegatedTask()) != null) t.run();
+                        }
+                        if (res.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
+                            needWrap = true;
+                        }
+                    }
+                    if (needWrap) {
+                        try { drainWrapIfNeeded(); } catch (IOException ignored) {}
+                    }
+                    if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                        appIn = growReadable(appIn, appIn.capacity() * 2);
+                        continue;
+                    }
+                    if (res.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
+                        if (readMoreNet() < 0) return -1;
+                        continue;
+                    }
+                    if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                        if (appIn.hasRemaining()) break;
+                        return -1;
+                    }
+                    // OK with 0 app bytes (e.g. TLS 1.3 NewSessionTicket): loop to unwrap next record
+                }
+                int count = Math.min(len, appIn.remaining());
+                appIn.get(b, off, count);
+                return count;
+            }
+        }
+    }
+
+    private final class TlsOutputStream extends OutputStream {
+        private final byte[] one = new byte[1];
+
+        @Override
+        public void write(int b) throws IOException {
+            one[0] = (byte) b;
+            write(one, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return;
+            if (closed) throw new SocketException("Socket closed");
+            synchronized (writeLock) {
+                ByteBuffer src = ByteBuffer.wrap(b, off, len);
+                while (src.hasRemaining()) {
+                    byte[] chunk = null;
+                    synchronized (engineLock) {
+                        netOut.clear();
+                        SSLEngineResult res = engine.wrap(src, netOut);
+                        if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                            netOut = ByteBuffer.allocate(netOut.capacity() * 2);
+                            continue;
+                        }
+                        if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                            throw new SocketException("TLS output closed");
+                        }
+                        if (res.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_TASK) {
+                            Runnable t;
+                            while ((t = engine.getDelegatedTask()) != null) t.run();
+                        }
+                        netOut.flip();
+                        if (netOut.hasRemaining()) {
+                            chunk = new byte[netOut.remaining()];
+                            netOut.get(chunk);
+                        }
+                    }
+                    if (chunk != null) {
+                        rawOut.write(chunk);
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void flush() throws IOException {
+            synchronized (writeLock) {
+                rawOut.flush();
+            }
+        }
+    }
+
+    private void closeQuietly() {
+        closed = true;
+        try { raw.close(); } catch (IOException ignored) {}
+    }
+
+    @Override public InputStream getInputStream() { return tlsIn; }
+    @Override public OutputStream getOutputStream() { return tlsOut; }
+    @Override public void setSoTimeout(int timeout) throws SocketException { raw.setSoTimeout(timeout); }
+    @Override public int getSoTimeout() throws SocketException { return raw.getSoTimeout(); }
+    @Override public void setTcpNoDelay(boolean on) throws SocketException { raw.setTcpNoDelay(on); }
+    @Override public void setKeepAlive(boolean on) throws SocketException { raw.setKeepAlive(on); }
+    @Override public boolean isClosed() { return closed || raw.isClosed(); }
+    @Override public boolean isConnected() { return raw.isConnected(); }
+
+    @Override
+    public void shutdownOutput() throws IOException {
+        synchronized (writeLock) {
+            synchronized (engineLock) {
+                engine.closeOutbound();
+            }
+            try { drainWrapIfNeeded(); } catch (IOException ignored) {}
+            try { raw.shutdownOutput(); } catch (IOException ignored) {}
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        if (closed) return;
+        closed = true;
+        try {
+            synchronized (engineLock) {
+                engine.closeOutbound();
+            }
+        } catch (Exception ignored) {}
+        raw.close();
+    }
+}

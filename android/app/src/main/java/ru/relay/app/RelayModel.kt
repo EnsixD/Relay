@@ -72,7 +72,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 snapshot()
             }
             if(snap.hasProxy && !snap.paused && !snap.running) {
-                perform(timeoutMs=18_000L) { engine.check(app,null,progress) }
+                perform(timeoutMs=25_000L) { engine.check(app,null,progress) }
             }
         }
     }
@@ -178,8 +178,8 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     fun cancelCheck() {
         viewModelScope.launch(Dispatchers.IO) { engine.abortCheck() }
     }
-    fun check() = perform(timeoutMs=18_000L) { engine.check(app,null,progress) }
-    fun toggle() = perform(timeoutMs=if(current.paused) 18_000L else 0L) {
+    fun check() = perform(timeoutMs=25_000L) { engine.check(app,null,progress) }
+    fun toggle() = perform(timeoutMs=if(current.paused) 25_000L else 0L) {
         if(current.paused) engine.reconnect(app,progress)
         else { engine.disconnect(app);null }
     }
@@ -203,7 +203,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             }
         } catch(e: Exception) {notice(reason(e))}
     }
-    fun save(value: String,scheme: String,done: ()->Unit) = perform(done, timeoutMs=18_000L) {
+    fun save(value: String,scheme: String,done: ()->Unit) = perform(done, timeoutMs=25_000L) {
         engine.check(app,Engine.parse(value,scheme),progress)
     }
     fun apply(rules: Rules,raw: String,done: ()->Unit) = perform(done) {

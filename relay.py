@@ -197,50 +197,85 @@ def vps_link(proxy, compact=False):
     host=f"[{proxy['server']}]" if ':' in proxy['server'] else proxy['server']
     return f"{proxy['scheme']}://{auth}{host}:{proxy['server_port']}"+(f"#pin={cert}" if cert else "")
 
+def _split_tls_record(hello, cut=5):
+    if len(hello) > 5 + cut + 4 and hello[0] == 0x16:
+        rlen = int.from_bytes(hello[3:5], 'big')
+        if rlen > cut + 4 and 5 + rlen <= len(hello):
+            payload = hello[5:5 + rlen]
+            tail = hello[5 + rlen:]
+            rec1 = hello[:3] + cut.to_bytes(2, 'big') + payload[:cut]
+            rec2 = hello[:3] + (len(payload) - cut).to_bytes(2, 'big') + payload[cut:] + tail
+            return rec1, rec2
+    return hello[:2], hello[2:]
+
+
 def fetch_pinned_cert(host, port, timeout=7):
-    """Fetch leaf certificate using a split TLS ClientHello so ISP DPI cannot drop it."""
-    sock = socket.create_connection((host, port), timeout=timeout)
+    """Fetch leaf certificate with multi-tier TLS record/TCP split + SNI fallback for strict ISP/mobile DPI."""
     try:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(timeout)
-        in_bio = ssl.MemoryBIO()
-        out_bio = ssl.MemoryBIO()
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        obj = ctx.wrap_bio(in_bio, out_bio)
+        ipaddress.ip_address(host)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    modes = [
+        (None, True, 0.015, None if is_ip else host),
+        (ssl.TLSVersion.TLSv1_2, True, 0.02, None if is_ip else host),
+    ]
+    if is_ip:
+        modes.append((ssl.TLSVersion.TLSv1_2, True, 0.025, 'www.cloudflare.com'))
+    modes.append((ssl.TLSVersion.TLSv1_2, False, 0.02, None if is_ip else host))
+
+    last_err = None
+    for max_ver, rec_split, delay, sni in modes:
+        sock = None
         try:
-            obj.do_handshake()
-        except ssl.SSLWantReadError:
-            pass
-        hello = out_bio.read()
-        if len(hello) > 5 and hello[0] == 0x16:
-            sock.sendall(hello[:2])
-            time.sleep(0.03)
-            sock.sendall(hello[2:])
-        elif hello:
-            sock.sendall(hello)
-        while True:
+            sock = socket.create_connection((host, port), timeout=timeout)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(timeout)
+            in_bio = ssl.MemoryBIO()
+            out_bio = ssl.MemoryBIO()
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            if max_ver is not None:
+                ctx.maximum_version = max_ver
+            obj = ctx.wrap_bio(in_bio, out_bio, server_hostname=sni)
             try:
                 obj.do_handshake()
-                break
             except ssl.SSLWantReadError:
-                pending = out_bio.read()
-                if pending:
-                    sock.sendall(pending)
-                chunk = sock.recv(4096)
-                if not chunk:
-                    raise OSError('EOF during TLS handshake')
-                in_bio.write(chunk)
-        der = obj.getpeercert(True)
-        if not der:
-            raise OSError('No peer certificate')
-        return ssl.DER_cert_to_PEM_cert(der)
-    finally:
-        try:
-            sock.close()
-        except OSError:
-            pass
+                pass
+            hello = out_bio.read()
+            if len(hello) > 5 and hello[0] == 0x16:
+                p1, p2 = _split_tls_record(hello, 5) if rec_split else (hello[:2], hello[2:])
+                sock.sendall(p1)
+                time.sleep(delay)
+                sock.sendall(p2)
+            elif hello:
+                sock.sendall(hello)
+            while True:
+                try:
+                    obj.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    pending = out_bio.read()
+                    if pending:
+                        sock.sendall(pending)
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        raise OSError('EOF during TLS handshake')
+                    in_bio.write(chunk)
+            der = obj.getpeercert(True)
+            if not der:
+                raise OSError('No peer certificate')
+            return ssl.DER_cert_to_PEM_cert(der)
+        except OSError as exc:
+            last_err = exc
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    raise last_err or OSError('TLS handshake failed')
 
 
 def parse(value, default='http'):
@@ -472,7 +507,7 @@ def probe(port):
 
 def probe_url(port, url):
     begin = time.monotonic()
-    res = sp.run(['/usr/bin/curl', '-q', '--fail', '--silent', '--connect-timeout', '5', '--max-time', '7',
+    res = sp.run(['/usr/bin/curl', '-q', '--fail', '--silent', '--connect-timeout', '8', '--max-time', '22',
                   '--max-filesize', '128', '--noproxy', '', '--proxy', local(port),
                   '-w', '\n%{time_connect} %{time_starttransfer}', url],
                  stdout=sp.PIPE, stderr=sp.DEVNULL)

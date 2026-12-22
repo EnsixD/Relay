@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -44,6 +45,18 @@ type options struct {
 var cfg options
 var clientSessions = tls.NewLRUClientSessionCache(128)
 var copyBufPool = sync.Pool{New: func() any { b := make([]byte, 128*1024); return &b }}
+var preferredTier atomic.Int32
+var pinnedCertDER []byte
+
+func initPinnedCert() {
+	if cfg.Proxy.Cert == "" {
+		return
+	}
+	block, _ := pem.Decode([]byte(cfg.Proxy.Cert))
+	if block != nil && len(block.Bytes) > 0 {
+		pinnedCertDER = block.Bytes
+	}
+}
 
 func tuneTCP(c net.Conn) {
 	if tc, ok := c.(*net.TCPConn); ok {
@@ -75,17 +88,48 @@ func relayStream(dst net.Conn, src io.Reader, srcConn net.Conn, idleAfterHalfClo
 	}
 }
 
-// splitHelloConn splits the initial TLS ClientHello across two TCP segments so
-// stateful DPI cannot match a single unfragmented ClientHello packet.
+// splitHelloConn splits the initial TLS ClientHello at the TLS record layer (5-byte
+// first record keeping the 4-byte Handshake header intact) or TCP segment layer so
+// mobile carrier and ISP DPI (Beeline, MTS, Megafon, Tele2, etc.) cannot drop it.
 type splitHelloConn struct {
 	net.Conn
-	delay time.Duration
-	done  bool
+	delay       time.Duration
+	recordSplit bool
+	done        bool
 }
 
 func (s *splitHelloConn) Write(p []byte) (int, error) {
-	if !s.done && len(p) > 5 && p[0] == 0x16 {
+	if !s.done && len(p) > 10 && p[0] == 0x16 {
 		s.done = true
+		if s.recordSplit {
+			recLen := int(p[3])<<8 | int(p[4])
+			const cut = 5
+			if recLen > cut+4 && 5+recLen <= len(p) {
+				rec1 := make([]byte, 5+cut)
+				rec1[0], rec1[1], rec1[2] = p[0], p[1], p[2]
+				rec1[3], rec1[4] = 0, byte(cut)
+				copy(rec1[5:], p[5:5+cut])
+
+				rem := recLen - cut
+				tail := len(p) - (5 + recLen)
+				rec2 := make([]byte, 5+rem+tail)
+				rec2[0], rec2[1], rec2[2] = p[0], p[1], p[2]
+				rec2[3], rec2[4] = byte(rem>>8), byte(rem)
+				copy(rec2[5:], p[5+cut:5+recLen])
+				if tail > 0 {
+					copy(rec2[5+rem:], p[5+recLen:])
+				}
+
+				if _, err := s.Conn.Write(rec1); err != nil {
+					return 0, err
+				}
+				time.Sleep(s.delay)
+				if _, err := s.Conn.Write(rec2); err != nil {
+					return 0, err
+				}
+				return len(p), nil
+			}
+		}
 		n1, err := s.Conn.Write(p[:2])
 		if err != nil {
 			return n1, err
@@ -294,16 +338,36 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		return nil, nil
 	}
 	p := cfg.Proxy
-	attempts := []struct {
-		delay   time.Duration
-		timeout time.Duration
-		maxVer  uint16
-	}{
-		{10 * time.Millisecond, 8 * time.Second, 0},
-		{30 * time.Millisecond, 10 * time.Second, 0},
-		{45 * time.Millisecond, 12 * time.Second, tls.VersionTLS12},
+	type tlsTier struct {
+		delay       time.Duration
+		timeout     time.Duration
+		maxVer      uint16
+		recordSplit bool
+		coverSNI    bool
 	}
-	for _, a := range attempts {
+	allTiers := []tlsTier{
+		{15 * time.Millisecond, 5 * time.Second, 0, true, false},
+		{20 * time.Millisecond, 5 * time.Second, tls.VersionTLS12, true, false},
+		{25 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, true, true},
+		{20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, false, false},
+	}
+	_, isIP := netip.ParseAddr(p.Server)
+	canCoverSNI := len(pinnedCertDER) > 0 && isIP == nil
+
+	pref := int(preferredTier.Load())
+	order := make([]int, 0, len(allTiers))
+	if pref >= 0 && pref < len(allTiers) && (!allTiers[pref].coverSNI || canCoverSNI) {
+		order = append(order, pref)
+	}
+	for i := range allTiers {
+		if i == pref || (allTiers[i].coverSNI && !canCoverSNI) {
+			continue
+		}
+		order = append(order, i)
+	}
+
+	for _, tierIdx := range order {
+		a := allTiers[tierIdx]
 		c, e := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 6*time.Second)
 		if e != nil {
 			return nil, nil
@@ -325,11 +389,21 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 				CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
 				ClientSessionCache: clientSessions,
 			}
-			if p.Cert != "" {
+			if a.coverSNI && canCoverSNI {
+				// Exact leaf certificate pin verified below; cover SNI bypasses carrier no-SNI DPI.
+				t.ServerName = "www.cloudflare.com"
+				t.InsecureSkipVerify = true
+				t.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					if len(rawCerts) == 0 || subtle.ConstantTimeCompare(rawCerts[0], pinnedCertDER) != 1 {
+						return fmt.Errorf("pinned certificate mismatch")
+					}
+					return nil
+				}
+			} else if p.Cert != "" {
 				t.RootCAs = x509.NewCertPool()
 				t.RootCAs.AppendCertsFromPEM([]byte(p.Cert))
 			}
-			c = tls.Client(&splitHelloConn{Conn: c, delay: a.delay}, t)
+			c = tls.Client(&splitHelloConn{Conn: c, delay: a.delay, recordSplit: a.recordSplit}, t)
 		}
 		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dst, dst)
 		if p.Username != "" {
@@ -339,6 +413,7 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		br := bufio.NewReaderSize(c, 64*1024)
 		res, e := http.ReadResponse(br, nil)
 		if e == nil && res.StatusCode == 200 {
+			preferredTier.Store(int32(tierIdx))
 			return c, br
 		}
 		c.Close()
@@ -455,6 +530,7 @@ func main() {
 		defer input.Close()
 	}
 	check(json.NewDecoder(input).Decode(&cfg))
+	initPinnedCert()
 	for i := range cfg.Rules {
 		cfg.Rules[i].init()
 	}
