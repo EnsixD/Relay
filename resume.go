@@ -201,15 +201,15 @@ func (r *resumeLane) redial() {
 			deadline = 3500 * time.Millisecond
 		}
 		try, stopTry := context.WithTimeout(ctx, deadline)
-		c, err := dialRealityTLS(try, cfg.Proxy)
+		c, hostHdr, _, err := dialPinnedMuxTLS(try, cfg.Proxy)
 		stopTry()
 		if err != nil {
 			continue
 		}
-		br, _, code, err := requestMuxUpgrade(c, cfg.Proxy, realityServerName, r.id)
+		br, _, code, err := requestMuxUpgrade(c, cfg.Proxy, hostHdr, r.id)
 		if err == nil && ctx.Err() == nil {
 			if r.attach(c, br) != nil {
-				diagLog("reality-mux lane resumed in %dms", time.Since(start).Milliseconds())
+				diagLog("mux lane resumed in %dms", time.Since(start).Milliseconds())
 			}
 			return
 		}

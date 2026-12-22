@@ -56,6 +56,28 @@ func TestRealityProfile(t *testing.T) {
 	t.Fatal("missing hybrid key share")
 }
 
+func TestExtractClientHelloSNI(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	want := "edge-010203.cloud-stat.ru"
+	u := utls.UClient(a, &utls.Config{ServerName: want}, utls.HelloChrome_120)
+	if err := u.BuildHandshakeState(); err != nil {
+		t.Fatal(err)
+	}
+	raw := u.HandshakeState.Hello.Raw
+	rec := make([]byte, 5+len(raw))
+	rec[0], rec[1], rec[2] = 0x16, 0x03, 0x01
+	rec[3], rec[4] = byte(len(raw)>>8), byte(len(raw))
+	copy(rec[5:], raw)
+	if got := extractClientHelloSNI(rec); got != want {
+		t.Fatalf("extractClientHelloSNI = %q, want %q", got, want)
+	}
+	if got := extractClientHelloSNI([]byte{0x16, 0x03, 0x01, 0x00, 0x02, 0x01}); got != "" {
+		t.Fatalf("truncated record returned %q", got)
+	}
+}
+
 func TestSessionID(t *testing.T) {
 	id := newSessionID()
 	if !validSessionID(id) || validSessionID("") || validSessionID(id+"=") || validSessionID(strings.Repeat("!", 43)) {

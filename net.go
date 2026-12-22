@@ -1192,7 +1192,7 @@ const (
 	muxWindowBatch = 256 * 1024
 	muxMaxChunk    = 32 * 1024
 	muxMaxFrame    = 131072 + 64
-	muxPoolSize    = 4
+	muxPoolSize    = 2
 	nginx404Body   = "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 )
 
@@ -2202,40 +2202,105 @@ var (
 	muxChanged     = make(chan struct{})
 	muxLaneFilling atomic.Int32
 	muxUnsupported atomic.Bool
+	preferReality  atomic.Bool
 )
+
+func compactCoverSNI() string {
+	if len(pinnedSHA256) >= 3 {
+		return fmt.Sprintf("edge-%02x%02x%02x.cloud-stat.ru", pinnedSHA256[0], pinnedSHA256[1], pinnedSHA256[2])
+	}
+	return "edge.cloud-stat.ru"
+}
+
+// Single-packet X25519 TLS 1.3 (~250B ClientHello, ALPN http/1.1) fits within
+// mobile carrier MSS (e.g. 1198B on Beeline LTE) and verifies the pinned leaf
+// certificate SHA-256 in constant time.
+func dialCompactPinnedTLS(ctx context.Context, p upstream) (net.Conn, string, error) {
+	sni := compactCoverSNI()
+	raw, err := (&net.Dialer{Timeout: 3500 * time.Millisecond}).DialContext(ctx, "tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)))
+	if err != nil {
+		return nil, sni, err
+	}
+	tuneTCP(raw)
+	raw.SetDeadline(time.Now().Add(4500 * time.Millisecond))
+	t := &tls.Config{
+		ServerName:         sni,
+		MinVersion:         tls.VersionTLS12,
+		CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
+		NextProtos:         []string{"http/1.1"},
+		InsecureSkipVerify: true,
+		ClientSessionCache: clientSessions,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("no server certificate")
+			}
+			sum := sha256.Sum256(rawCerts[0])
+			if subtle.ConstantTimeCompare(sum[:], pinnedSHA256) != 1 {
+				return fmt.Errorf("pinned sha256 mismatch")
+			}
+			return nil
+		},
+	}
+	tc := tls.Client(raw, t)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, sni, err
+	}
+	tc.SetDeadline(time.Time{})
+	return tc, sni, nil
+}
+
+func dialPinnedMuxTLS(ctx context.Context, p upstream) (net.Conn, string, bool, error) {
+	if !preferReality.Load() && os.Getenv("RELAY_FORCE_REALITY") != "1" {
+		c, sni, err := dialCompactPinnedTLS(ctx, p)
+		if err == nil {
+			return c, sni, false, nil
+		}
+		// Older REALITY-only servers forward non-matching SNIs to the camouflage target,
+		// yielding a certificate pin mismatch; fall back to XTLS REALITY cleanly.
+		if !strings.Contains(err.Error(), "pinned sha256 mismatch") {
+			return nil, sni, false, err
+		}
+		preferReality.Store(true)
+	}
+	c, err := dialRealityTLS(ctx, p)
+	return c, realityServerName, true, err
+}
 
 func usesReality(p upstream) bool {
 	return p.Scheme == "https" && len(pinnedSHA256) == 32 && len(p.Password) >= 24 && os.Getenv("RELAY_NO_REALITY") == ""
 }
 
-func dialRealityMux(p upstream) (*muxSession, int64) {
+func dialRealityMux(p upstream) (*muxSession, int) {
 	if !usesReality(p) {
-		return nil, 0
+		return nil, -1
 	}
-	t0 := time.Now()
 	for attempt := 0; attempt < 2; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		c, err := dialRealityTLS(ctx, p)
+		c, hostHdr, usedReality, err := dialPinnedMuxTLS(ctx, p)
 		cancel()
 		if err != nil {
-			diagLog("reality attempt %d failed: %v", attempt+1, err)
+			diagLog("pinned-mux attempt %d failed: %v", attempt+1, err)
 			if strings.Contains(err.Error(), "non-reality server certificate") {
-				return nil, 0
+				return nil, -1
 			}
 			continue
 		}
-		sess, code, uerr := upgradeClientMux(c, p, realityServerName)
+		sess, code, uerr := upgradeClientMux(c, p, hostHdr)
 		if uerr != nil {
 			c.Close()
-			diagLog("reality wss-mux upgrade failed (%d): %v", code, uerr)
+			diagLog("pinned-mux upgrade failed (%d): %v", code, uerr)
 			if code == 400 || code == 404 || code == 405 || code == 501 || code == 502 {
-				return nil, 0
+				return nil, -1
 			}
 			continue
 		}
-		return sess, time.Since(t0).Milliseconds()
+		if usedReality {
+			return sess, -3
+		}
+		return sess, -4
 	}
-	return nil, 0
+	return nil, -1
 }
 
 func requestMuxUpgrade(c net.Conn, p upstream, sniHost, resumeID string) (*bufio.Reader, string, int, error) {
@@ -2308,11 +2373,11 @@ func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int,
 }
 
 func dialOneMuxLane(p upstream, canCoverSNI bool) (*muxSession, int) {
-	// Primary: Official XTLS-REALITY (uTLS Chrome 133 post-quantum X25519MLKEM768 + real site camouflage)
-	// + 4-lane sharded WSS-MUX inside the authenticated REALITY TLS 1.3 connection.
-	if sess, _ := dialRealityMux(p); sess != nil {
+	// Primary: 1-packet X25519 TLS 1.3 (ALPN http/1.1, strict leaf pin) with automatic
+	// XTLS-REALITY fallback, carrying resumable WSS-MUX lanes.
+	if sess, tag := dialRealityMux(p); sess != nil {
 		tierLocked.Store(true)
-		return sess, -3
+		return sess, tag
 	}
 	// A pinned Relay profile must authenticate the REALITY peer on every attempt.
 	// A transient redirect must never permanently downgrade the transport.
@@ -2415,7 +2480,9 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 			muxLanes = append(muxLanes, sess)
 			cnt := len(muxLanes)
 			muxClientMu.Unlock()
-			if winIdx == -3 {
+			if winIdx == -4 {
+				diagLog("tls-mux lane %d/%d ready (1-pkt X25519 -> %s)", cnt, muxPoolSize, compactCoverSNI())
+			} else if winIdx == -3 {
 				diagLog("reality-mux lane %d/%d ready (%s)", cnt, muxPoolSize, realityServerName)
 			} else if winIdx >= 0 && winIdx < len(allTiers) {
 				diagLog("wss-mux lane %d/%d ready via %s", cnt, muxPoolSize, allTiers[winIdx].name)
@@ -2494,7 +2561,9 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 	if sess == nil {
 		return nil
 	}
-	if winIdx == -3 {
+	if winIdx == -4 {
+		diagLog("tls-mux active (1-pkt X25519 -> %s)", compactCoverSNI())
+	} else if winIdx == -3 {
 		diagLog("reality-mux active (uTLS Chrome 133 -> %s)", realityServerName)
 	} else if winIdx >= 0 && winIdx < len(allTiers) {
 		diagLog("wss-mux active via %s", allTiers[winIdx].name)
@@ -2673,6 +2742,136 @@ func handle(c net.Conn) {
 	}()
 	relayStream(c, in, peer, &clientHalfClosed)
 }
+type replayConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (p *replayConn) Read(b []byte) (int, error) {
+	return p.r.Read(b)
+}
+
+func (p *replayConn) CloseWrite() error {
+	if cw, ok := p.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// extractClientHelloSNI parses a TLS ClientHello record header + handshake message
+// to extract the SNI hostname without consuming the underlying connection.
+func extractClientHelloSNI(rec []byte) string {
+	if len(rec) < 9 || rec[0] != 0x16 || rec[5] != 0x01 {
+		return ""
+	}
+	hsLen := int(rec[6])<<16 | int(rec[7])<<8 | int(rec[8])
+	pos := 9
+	end := pos + hsLen
+	if end > len(rec) {
+		end = len(rec)
+	}
+	// client_version (2) + random (32)
+	if pos+34 > end {
+		return ""
+	}
+	pos += 34
+	// session_id
+	if pos >= end {
+		return ""
+	}
+	sidLen := int(rec[pos])
+	pos += 1 + sidLen
+	// cipher_suites
+	if pos+2 > end {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(rec[pos : pos+2]))
+	pos += 2 + csLen
+	// compression_methods
+	if pos >= end {
+		return ""
+	}
+	compLen := int(rec[pos])
+	pos += 1 + compLen
+	// extensions
+	if pos+2 > end {
+		return ""
+	}
+	extEnd := pos + 2 + int(binary.BigEndian.Uint16(rec[pos:pos+2]))
+	pos += 2
+	if extEnd > end {
+		extEnd = end
+	}
+	for pos+4 <= extEnd {
+		extType := binary.BigEndian.Uint16(rec[pos : pos+2])
+		extLen := int(binary.BigEndian.Uint16(rec[pos+2 : pos+4]))
+		pos += 4
+		if pos+extLen > extEnd {
+			return ""
+		}
+		if extType == 0 && extLen >= 5 {
+			// server_name list: list_len(2) + name_type(1) + name_len(2) + host
+			listEnd := pos + 2 + int(binary.BigEndian.Uint16(rec[pos:pos+2]))
+			if listEnd > pos+extLen {
+				listEnd = pos + extLen
+			}
+			p := pos + 2
+			for p+3 <= listEnd {
+				nameType := rec[p]
+				nameLen := int(binary.BigEndian.Uint16(rec[p+1 : p+3]))
+				p += 3
+				if p+nameLen > listEnd {
+					return ""
+				}
+				if nameType == 0 {
+					return string(rec[p : p+nameLen])
+				}
+				p += nameLen
+			}
+		}
+		pos += extLen
+	}
+	return ""
+}
+
+func serveDualConn(raw net.Conn, tlsCfg *tls.Config, realityCfg *reality.Config) {
+	tuneTCP(raw)
+	raw.SetReadDeadline(time.Now().Add(8 * time.Second))
+	var hdr [5]byte
+	if _, err := io.ReadFull(raw, hdr[:]); err != nil {
+		raw.Close()
+		return
+	}
+	var peeked []byte
+	if hdr[0] == 0x16 {
+		recLen := int(hdr[3])<<8 | int(hdr[4])
+		if recLen > 0 && recLen <= 4096 {
+			peeked = make([]byte, 5+recLen)
+			copy(peeked[:5], hdr[:])
+			if _, err := io.ReadFull(raw, peeked[5:]); err != nil {
+				raw.Close()
+				return
+			}
+		} else {
+			peeked = hdr[:]
+		}
+	} else {
+		peeked = hdr[:]
+	}
+	raw.SetReadDeadline(time.Time{})
+	wrapped := &replayConn{Conn: raw, r: io.MultiReader(bytes.NewReader(peeked), raw)}
+	if realityCfg != nil && extractClientHelloSNI(peeked) == realityServerName {
+		rc, err := reality.Server(context.Background(), wrapped, realityCfg)
+		if err != nil {
+			raw.Close()
+			return
+		}
+		handle(rc)
+		return
+	}
+	handle(tls.Server(wrapped, tlsCfg))
+}
+
 func main() {
 	key := "server.key"
 	input := os.Stdin
@@ -2726,6 +2925,13 @@ func main() {
 			MaxTimeDiff:            5 * time.Minute,
 			ShortIds:               map[[8]byte]bool{realitySid: true},
 		}
+		tlsCfg := &tls.Config{
+			Certificates:     []tls.Certificate{cert},
+			MinVersion:       tls.VersionTLS12,
+			CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+			NextProtos:       []string{"http/1.1"},
+		}
+		go reality.DetectPostHandshakeRecordsLens(realityCfg)
 		ports := []int{cfg.Port}
 		seen := map[int]bool{cfg.Port: true}
 		for _, ep := range cfg.ExtraPorts {
@@ -2738,7 +2944,7 @@ func main() {
 		for _, pt := range ports {
 			rawLn, err := net.Listen("tcp", ":"+strconv.Itoa(pt))
 			check(err)
-			listeners = append(listeners, reality.NewListener(rawLn, realityCfg))
+			listeners = append(listeners, rawLn)
 		}
 		for i := 1; i < len(listeners); i++ {
 			go func(ln net.Listener) {
@@ -2747,7 +2953,7 @@ func main() {
 					if err != nil {
 						return
 					}
-					go handle(c)
+					go serveDualConn(c, tlsCfg, realityCfg)
 				}
 			}(listeners[i])
 		}
@@ -2756,7 +2962,7 @@ func main() {
 			if err != nil {
 				return
 			}
-			go handle(c)
+			go serveDualConn(c, tlsCfg, realityCfg)
 		}
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(cfg.Port))
