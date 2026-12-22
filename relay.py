@@ -198,7 +198,7 @@ def vps_link(proxy, compact=False):
     host=f"[{proxy['server']}]" if ':' in proxy['server'] else proxy['server']
     return f"{proxy['scheme']}://{auth}{host}:{proxy['server_port']}"+(f"#pin={cert}" if cert else "")
 
-def _split_tls_chunks(hello, split_mode):
+def _split_tls_chunks(hello, split_mode, cover_sni=None):
     if split_mode == 'none' or len(hello) <= 10 or hello[0] != 0x16:
         return [hello]
     if split_mode in ('rec5', 'multi'):
@@ -207,7 +207,18 @@ def _split_tls_chunks(hello, split_mode):
             hdr = hello[:3]
             payload = hello[5:5 + rlen]
             tail = hello[5 + rlen:]
-            cuts = (5, 45) if (split_mode == 'multi' and rlen > 50) else (5,)
+            cuts = (5,)
+            if split_mode == 'multi':
+                sni_mid = -1
+                if cover_sni:
+                    needle = cover_sni.encode('ascii', 'ignore')
+                    idx = payload.find(needle)
+                    if idx > 10 and idx + len(needle) < len(payload):
+                        sni_mid = idx + len(needle) // 2
+                if sni_mid > 5:
+                    cuts = (5, sni_mid)
+                elif rlen > 50:
+                    cuts = (5, 45)
             chunks = []
             pos = 0
             for cut in cuts:
@@ -221,7 +232,7 @@ def _split_tls_chunks(hello, split_mode):
 
 
 def fetch_pinned_cert(host, port, timeout=6):
-    """Fetch leaf certificate with staggered 7-tier carrier-proof TLS racing."""
+    """Fetch leaf certificate with staggered 8-tier carrier-proof TLS racing."""
     try:
         ipaddress.ip_address(host)
         is_ip = True
@@ -229,13 +240,14 @@ def fetch_pinned_cert(host, port, timeout=6):
         is_ip = False
     if is_ip:
         modes = [
-            ('rec5', None, 0.015, 'ya.ru', True),
-            ('none', None, 0.0, 'ya.ru', True),
-            ('none', None, 0.0, 'vk.com', True),
-            ('rec5', ssl.TLSVersion.TLSv1_2, 0.02, 'ozon.ru', True),
-            ('multi', ssl.TLSVersion.TLSv1_2, 0.015, 'max.ru', True),
+            ('rec5', None, 0.015, 'dnl-01.geo.kaspersky.com', True),
+            ('none', None, 0.0, 'tile2.maps.2gis.com', True),
+            ('none', None, 0.0, 'cdn.cdek.ru', True),
+            ('rec5', ssl.TLSVersion.TLSv1_2, 0.02, 'basket-01.wbbasket.net', True),
+            ('multi', ssl.TLSVersion.TLSv1_2, 0.015, 'fota-cloud-dn.ospserver.net', True),
+            ('multi', None, 0.015, 'i.hh.ru', True),
+            ('tcp2', ssl.TLSVersion.TLSv1_2, 0.02, 'shared.fastly.steamstatic.com', True),
             ('rec5', None, 0.015, None, False),
-            ('tcp2', ssl.TLSVersion.TLSv1_2, 0.02, 'gosuslugi.ru', True),
         ]
     else:
         modes = [
@@ -251,7 +263,7 @@ def fetch_pinned_cert(host, port, timeout=6):
 
     def try_mode(idx, spec):
         split_mode, max_ver, delay, sni, use_alpn = spec
-        if idx > 0 and done.wait(idx * 0.35):
+        if idx > 0 and done.wait(idx * 0.50):
             return
         if done.is_set():
             return
@@ -284,7 +296,7 @@ def fetch_pinned_cert(host, port, timeout=6):
                 pass
             hello = out_bio.read()
             if hello:
-                chunks = _split_tls_chunks(hello, split_mode)
+                chunks = _split_tls_chunks(hello, split_mode, sni if use_alpn else None)
                 for i, part in enumerate(chunks):
                     sock.sendall(part)
                     if delay > 0 and i + 1 < len(chunks):

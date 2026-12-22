@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -130,9 +131,10 @@ const (
 // cannot drop it.
 type splitHelloConn struct {
 	net.Conn
-	delay time.Duration
-	mode  int
-	done  bool
+	delay    time.Duration
+	mode     int
+	coverSNI string
+	done     bool
 }
 
 func writeTLSRecordChunks(w io.Writer, hdr [3]byte, payload, tail []byte, cuts []int, delay time.Duration) error {
@@ -176,8 +178,16 @@ func (s *splitHelloConn) Write(p []byte) (int, error) {
 				payload := p[5 : 5+recLen]
 				tail := p[5+recLen:]
 				cuts := []int{5}
-				if s.mode == splitRecMulti && recLen > 50 {
-					cuts = []int{5, 45}
+				if s.mode == splitRecMulti {
+					if s.coverSNI != "" {
+						if idx := bytes.Index(payload, []byte(s.coverSNI)); idx > 10 && idx+len(s.coverSNI) < len(payload) {
+							cuts = []int{5, idx + len(s.coverSNI)/2}
+						} else if recLen > 50 {
+							cuts = []int{5, 45}
+						}
+					} else if recLen > 50 {
+						cuts = []int{5, 45}
+					}
 				}
 				if err := writeTLSRecordChunks(s.Conn, hdr, payload, tail, cuts, s.delay); err != nil {
 					return 0, err
@@ -379,13 +389,14 @@ type tlsTier struct {
 }
 
 var allTiers = []tlsTier{
-	{"t0-tls13-rec5-ya", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "ya.ru", true},
-	{"t1-tls13-intact-ya", 0, 6 * time.Second, 0, splitNone, "ya.ru", true},
-	{"t2-tls13-intact-vk", 0, 6 * time.Second, 0, splitNone, "vk.com", true},
-	{"t3-tls12-rec5-ozon", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRec5, "ozon.ru", true},
-	{"t4-tls12-multi-max", 15 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRecMulti, "max.ru", true},
-	{"t5-tls13-rec5-plain", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "", false},
-	{"t6-tls12-tcp2-gos", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitTcp2, "gosuslugi.ru", false},
+	{"t0-tls13-rec5-kas", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "dnl-01.geo.kaspersky.com", true},
+	{"t1-tls13-intact-2gis", 0, 6 * time.Second, 0, splitNone, "tile2.maps.2gis.com", true},
+	{"t2-tls13-intact-cdek", 0, 6 * time.Second, 0, splitNone, "cdn.cdek.ru", true},
+	{"t3-tls12-rec5-wb", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRec5, "basket-01.wbbasket.net", true},
+	{"t4-tls12-midsni-fota", 15 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitRecMulti, "fota-cloud-dn.ospserver.net", true},
+	{"t5-tls13-midsni-hh", 15 * time.Millisecond, 6 * time.Second, 0, splitRecMulti, "i.hh.ru", true},
+	{"t6-tls12-tcp2-steam", 20 * time.Millisecond, 6 * time.Second, tls.VersionTLS12, splitTcp2, "shared.fastly.steamstatic.com", false},
+	{"t7-tls13-rec5-plain", 15 * time.Millisecond, 6 * time.Second, 0, splitRec5, "", false},
 }
 
 func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, canCoverSNI bool) (net.Conn, *bufio.Reader, int, error) {
@@ -454,7 +465,11 @@ func dialUpstreamTier(ctx context.Context, p upstream, dst string, a tlsTier, ca
 		}
 		var transport net.Conn = raw
 		if a.split != splitNone {
-			transport = &splitHelloConn{Conn: raw, delay: a.delay, mode: a.split}
+			sni := ""
+			if canCoverSNI {
+				sni = a.coverSNI
+			}
+			transport = &splitHelloConn{Conn: raw, delay: a.delay, mode: a.split, coverSNI: sni}
 		}
 		tc := tls.Client(transport, t)
 		if err := tc.Handshake(); err != nil {
@@ -612,7 +627,7 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		go func(staggerPos, tierIdx int) {
 			defer wg.Done()
 			if staggerPos > 0 {
-				timer := time.NewTimer(time.Duration(staggerPos) * 350 * time.Millisecond)
+				timer := time.NewTimer(time.Duration(staggerPos) * 500 * time.Millisecond)
 				select {
 				case <-raceCtx.Done():
 					timer.Stop()

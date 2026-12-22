@@ -513,7 +513,7 @@ public sealed class ProxyEngine
 
     private enum TlsSplitMode { None, Rec5, RecMulti, Tcp2 }
 
-    private sealed class SplitFirstWriteStream(Stream inner, TlsSplitMode mode, int delayMs) : Stream
+    private sealed class SplitFirstWriteStream(Stream inner, TlsSplitMode mode, int delayMs, string? coverSni = null) : Stream
     {
         private bool _done;
         public override bool CanRead => inner.CanRead;
@@ -535,7 +535,21 @@ public sealed class ProxyEngine
                     int recLen = (buffer[offset + 3] << 8) | buffer[offset + 4];
                     if (recLen > 9 && 5 + recLen <= count)
                     {
-                        int[] cuts = (mode == TlsSplitMode.RecMulti && recLen > 50) ? [5, 45] : [5];
+                        int[] cuts = [5];
+                        if (mode == TlsSplitMode.RecMulti)
+                        {
+                            int sniMid = -1;
+                            if (!string.IsNullOrEmpty(coverSni))
+                            {
+                                var needle = Encoding.ASCII.GetBytes(coverSni);
+                                var payloadSpan = buffer.AsSpan(offset + 5, recLen);
+                                int idx = payloadSpan.IndexOf(needle);
+                                if (idx > 10 && idx + needle.Length < recLen)
+                                    sniMid = idx + needle.Length / 2;
+                            }
+                            if (sniMid > 5) cuts = [5, sniMid];
+                            else if (recLen > 50) cuts = [5, 45];
+                        }
                         int pos = 0;
                         foreach (int cut in cuts)
                         {
@@ -582,13 +596,14 @@ public sealed class ProxyEngine
 
         (System.Security.Authentication.SslProtocols Proto, TlsSplitMode Split, int DelayMs, string TargetHost, bool Cover)[] modes = isIp
             ? [
-                (tls13, TlsSplitMode.Rec5, 15, "ya.ru", true),
-                (tls13, TlsSplitMode.None, 0, "ya.ru", true),
-                (tls13, TlsSplitMode.None, 0, "vk.com", true),
-                (tls12, TlsSplitMode.Rec5, 20, "ozon.ru", true),
-                (tls12, TlsSplitMode.RecMulti, 15, "max.ru", true),
+                (tls13, TlsSplitMode.Rec5, 15, "dnl-01.geo.kaspersky.com", true),
+                (tls13, TlsSplitMode.None, 0, "tile2.maps.2gis.com", true),
+                (tls13, TlsSplitMode.None, 0, "cdn.cdek.ru", true),
+                (tls12, TlsSplitMode.Rec5, 20, "basket-01.wbbasket.net", true),
+                (tls12, TlsSplitMode.RecMulti, 15, "fota-cloud-dn.ospserver.net", true),
+                (tls13, TlsSplitMode.RecMulti, 15, "i.hh.ru", true),
+                (tls12, TlsSplitMode.Tcp2, 20, "shared.fastly.steamstatic.com", true),
                 (tls13, TlsSplitMode.Rec5, 15, host, false),
-                (tls12, TlsSplitMode.Tcp2, 20, "gosuslugi.ru", true),
               ]
             : [
                 (tls13, TlsSplitMode.Rec5, 15, host, false),
@@ -604,7 +619,7 @@ public sealed class ProxyEngine
 
         var tasks = modes.Select((m, idx) => Task.Run(() =>
         {
-            if (idx > 0 && raceCts.Token.WaitHandle.WaitOne(idx * 350))
+            if (idx > 0 && raceCts.Token.WaitHandle.WaitOne(idx * 500))
                 return;
             if (raceCts.IsCancellationRequested) return;
 
@@ -622,7 +637,7 @@ public sealed class ProxyEngine
                 tcp.SendTimeout = 6000;
                 Stream baseStream = m.Split == TlsSplitMode.None
                     ? tcp.GetStream()
-                    : new SplitFirstWriteStream(tcp.GetStream(), m.Split, m.DelayMs);
+                    : new SplitFirstWriteStream(tcp.GetStream(), m.Split, m.DelayMs, m.Cover ? m.TargetHost : null);
                 using var ssl = new SslStream(baseStream, false, (_, certificate, _, _) =>
                 {
                     if (certificate is null) return false;

@@ -43,7 +43,7 @@ final class LocalProxy implements Closeable {
     }
     private volatile JSONObject proxy;
     private volatile Routes routes;
-    private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC5_YA;
+    private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC5_KAS;
     private volatile boolean tierLocked;
     private volatile boolean checkAborted;
     private volatile long lastRttMs;
@@ -335,7 +335,7 @@ final class LocalProxy implements Closeable {
             final int tier=tiers[i];
             futures.add(pool.submit(()->{
                 try{
-                    if(idx>0&&done.await(idx*350L,TimeUnit.MILLISECONDS))return;
+                    if(idx>0&&done.await(idx*500L,TimeUnit.MILLISECONDS))return;
                     if(done.getCount()==0||(isCheck&&checkAborted))return;
                     Socket s=connectOnce(proxy,scheme,host,remote,target,port,
                             Math.min(connectMs,5500),Math.min(readMs,6500),tier,isCheck,raceSockets);
@@ -499,7 +499,7 @@ final class LocalProxy implements Closeable {
                 futures.add(pool.submit(()->{
                     try{
                         if(idx>0){
-                            if(done.await(idx*400L,TimeUnit.MILLISECONDS))return;
+                            if(done.await(idx*500L,TimeUnit.MILLISECONDS))return;
                         }
                         if(done.getCount()==0||checkAborted)return;
                         CheckResult res=checkHttpsSingleTier(p,server,remote,host,tier);
