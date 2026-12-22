@@ -107,7 +107,8 @@ public sealed class ProxyEngine
         "telegram.org", "t.me", "telegram.me", "telegra.ph", "telegram-cdn.org",
         "discord.com", "discordapp.com", "discord.gg", "discord.media", "discordapp.net",
         "discordcdn.com", "discordstatus.com", "discord.co", "discord.gift", "discord.new", "discordassets.com",
-        "instagram.com", "cdninstagram.com", "fbcdn.net", "facebook.com", "threads.net", "meta.com",
+        "instagram.com", "cdninstagram.com", "cdninstagram.net", "instagram.net", "instagr.am", "ig.me", "igcdn.com", "igsonar.com",
+        "fbcdn.net", "facebook.com", "facebook.net", "fbsbx.com", "fb.com", "fb.me", "threads.net", "threads.com", "meta.com", "meta.ai", "whatsapp.com", "whatsapp.net",
         "x.com", "twitter.com", "twimg.com", "t.co",
         "reddit.com", "redd.it", "redditmedia.com", "redditstatic.com", "reddituploads.com",
         // Auth & Captcha
