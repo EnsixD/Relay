@@ -19,6 +19,8 @@ final class LocalProxy implements Closeable {
     private static final String LOCAL="127.0.0.1";
     private static final ConcurrentHashMap<String,SSLContext> TLS_CACHE=new ConcurrentHashMap<>();
     private final ServerSocket server;
+    private final File executable;
+    private NativeCore core;
     private final Set<Socket> sockets=ConcurrentHashMap.newKeySet();
     private final Set<Socket> checkSockets=ConcurrentHashMap.newKeySet();
     private final ExecutorService pool=Executors.newCachedThreadPool();
@@ -51,7 +53,7 @@ final class LocalProxy implements Closeable {
     private volatile Routes routes;
     private volatile int preferredTier=SplitTlsSocket.MODE_TLS13_REC5_SPRINT_90;
     private volatile boolean tierLocked;
-    private static final int MUX_POOL_SIZE=3;
+    private static final int MUX_POOL_SIZE=4;
     private final Object raceGate=new Object();
     private CountDownLatch activeRace;
     private final Object muxLock=new Object();
@@ -59,7 +61,6 @@ final class LocalProxy implements Closeable {
     private CountDownLatch muxDialLatch;
     private final AtomicInteger muxLaneFilling=new AtomicInteger();
     private volatile boolean muxUnsupported;
-    private volatile boolean plainAeadUnsupported;
     private final Object warmLock=new Object();
     private final ArrayDeque<WarmTls> warmPool=new ArrayDeque<>();
     private final AtomicInteger warmFilling=new AtomicInteger();
@@ -76,20 +77,35 @@ final class LocalProxy implements Closeable {
         for(Socket s:checkSockets)drop(s);
         checkSockets.clear();
     }
-    void configure(JSONObject p,Routes r){
-        boolean changed=proxy!=p;
+    synchronized void configure(JSONObject p,Routes r){
+        boolean changed=proxy!=p||routes!=r;
         proxy=p;routes=r;
         if(changed){
             tierLocked=false;
             muxUnsupported=false;
-            plainAeadUnsupported=false;
             resetConnections();
         }
     }
-    void resetConnections(){
+    // On re-import the listener must keep the port already used by the OS and Telegram.
+    // Only the private, short-lived test listener can hand off its checked child.
+    synchronized void takeWarmCore(LocalProxy trial){
+        if(core!=null||server.isClosed()||trial==this)return;
+        synchronized(trial){
+            if(proxy==trial.proxy&&trial.core!=null&&trial.core.alive()){
+                core=trial.core;
+                trial.core=null;
+            }
+        }
+    }
+    synchronized void resetConnections(){
+        if(core!=null){core.close();core=null;}
         closeMux();
         clearWarmPool();
         for(Socket s:sockets)drop(s);
+    }
+    synchronized void networkChanged(){
+        // Keep local application sockets alive while the Go core replaces the WAN lanes.
+        if(core==null||!core.networkChanged())resetConnections();
     }
     private void closeMux(){
         List<MuxClient> old;
@@ -198,7 +214,8 @@ final class LocalProxy implements Closeable {
     }
     int port(){return server.getLocalPort();}
 
-    LocalProxy(JSONObject p,Routes rules,int port,String token)throws IOException {
+    LocalProxy(JSONObject p,Routes rules,int port,String token,String nativeLibraryDir)throws IOException {
+        executable=nativeLibraryDir==null?null:new File(nativeLibraryDir,"librelaynet.so");
         proxy=p;routes=rules;secret=token;
         server=new ServerSocket();
         server.setReuseAddress(true);
@@ -580,39 +597,61 @@ final class LocalProxy implements Closeable {
         }catch(Exception ignored){}
         return null;
     }
-    private MuxClient dialPlainAeadLane(JSONObject proxy,String host,int remote,boolean isCheck){
-        if(plainAeadUnsupported)return null;
-        String password=proxy.optString("password");
-        byte[] pinBytes=pinBytesFor(proxy);
-        if(password.isEmpty()||pinBytes==null||pinBytes.length!=32)return null;
-        String[] hosts={"sprinthost.ru","beget.com"};
-        boolean[] splits={false,true};
-        for(int i=0;i<hosts.length;i++){
-            if(isCheck&&checkAborted)return null;
-            Socket raw=null;
-            try{
-                raw=openRaw(host,remote,3000,3500,isCheck,null);
-                MuxClient mc=MuxClient.dialPlainAead(raw,hosts[i],password,pinBytes,splits[i]);
-                checkSockets.remove(raw);
-                if(this.proxy!=proxy||server.isClosed()){
-                    mc.close();
-                    return null;
-                }
-                tierLocked=true;
-                return mc;
-            }catch(MuxClient.UnsupportedMuxException unsup){
-                drop(raw);
-                plainAeadUnsupported=true;
-                return null;
-            }catch(Exception ignored){
-                drop(raw);
+    private synchronized NativeCore coreFor(JSONObject p)throws Exception{
+        if(server.isClosed()||proxy!=p)throw new IOException("Proxy changed");
+        if(executable==null||!executable.isFile()||!isPinned(p))return null;
+        if(core==null||!core.alive()){
+            if(core!=null)core.close();
+            byte[] pin=pinBytesFor(p);
+            if(pin==null)throw new IOException("Invalid pin");
+            core=new NativeCore(executable,p,pin);
+        }
+        return core;
+    }
+    private Socket openCore(NativeCore active,boolean checking,int timeout)throws Exception{
+        int port=active.awaitPort();
+        Socket s=openRaw(LOCAL,port,1500,timeout,checking,null);
+        synchronized(this){
+            if(active!=core||!active.alive()||server.isClosed()||(checking&&checkAborted)){
+                drop(s);
+                throw new IOException("Proxy changed");
             }
         }
-        return null;
+        return s;
+    }
+    private Socket connectCore(NativeCore active,String target,int port,int timeout,boolean checking)throws Exception{
+        Socket s=openCore(active,checking,Math.max(timeout,16000));
+        try{
+            String hp=(target.contains(":")?"["+target+"]":target)+":"+port;
+            send(s.getOutputStream(),"CONNECT "+hp+" HTTP/1.1\r\nHost: "+hp+
+                "\r\nProxy-Authorization: Bearer "+active.token+"\r\n\r\n");
+            InputStream in=s.getInputStream();
+            if(!line(in).matches("HTTP/1\\.[01] 200 .*"))throw new IOException("Core CONNECT failed");
+            headers(in);
+            s.setSoTimeout(timeout);
+            return s;
+        }catch(Exception failure){
+            drop(s);
+            throw failure;
+        }
+    }
+    private CheckResult checkCore(NativeCore active,String host,int timeout)throws Exception{
+        Socket s=openCore(active,true,timeout);
+        try{
+            InputStream in=new BufferedInputStream(s.getInputStream(),8192);
+            long start=System.nanoTime();
+            send(s.getOutputStream(),"GET http://"+host+"/ HTTP/1.1\r\nHost: "+host+
+                "\r\nProxy-Authorization: Bearer "+active.token+"\r\nConnection: close\r\n\r\n");
+            String status=line(in);
+            long ms=Math.max(1L,(System.nanoTime()-start)/1_000_000L);
+            if(!status.matches("HTTP/1\\.[01] 200 .*"))throw new CheckTargetException();
+            return new CheckResult(readIpBody(in),ms);
+        }catch(IOException failure){
+            if(checkAborted||!active.alive())throw failure;
+            throw new CheckTargetException(failure);
+        }finally{drop(s);}
     }
     private MuxClient dialOneMuxLane(JSONObject proxy,String host,int remote,boolean isCheck)throws Exception{
-        MuxClient plain=dialPlainAeadLane(proxy,host,remote,isCheck);
-        if(plain!=null)return plain;
         Socket tls=null;
         boolean pinned=isPinned(proxy);
         if(tierLocked){
@@ -710,7 +749,9 @@ final class LocalProxy implements Closeable {
         if(!"https".equals(scheme)){
             return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,-1,isCheck,null);
         }
-        // 0. Preferred: single-connection multiplexed obfuscated WebSocket over TLS (WSS-MUX v1)
+        NativeCore active=coreFor(proxy);
+        if(active!=null)return connectCore(active,target,port,readMs,isCheck);
+        // Legacy Java client for builds without the native library.
         if(!muxUnsupported){
             String hp=(target.contains(":")?"["+target+"]":target)+":"+port;
             for(int attempt=0;attempt<2;attempt++){
@@ -921,7 +962,17 @@ final class LocalProxy implements Closeable {
         String server=p.getString("server");
         int remote=p.getInt("server_port");
         if("https".equals(scheme)){
-            // Preferred: establish & verify single-connection WSS-MUX v1 session (reused by all apps).
+            NativeCore active=coreFor(p);
+            if(active!=null){
+                CheckResult first=checkCore(active,host,16000);
+                if(first.ms<=550)return first;
+                try{return checkCore(active,host,4000);}
+                catch(IOException failure){
+                    if(checkAborted||!active.alive())throw failure;
+                    return first;
+                }
+            }
+            // Legacy Java client for builds without the native library.
             if(!muxUnsupported){
                 MuxClient mc=getMuxClient(p,server,remote,true);
                 if(mc!=null){

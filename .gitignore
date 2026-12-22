@@ -15,6 +15,7 @@ android/*/build/
 android/.kotlin/
 **/local.properties
 android/libs/
+android/app/src/main/jniLibs/
 android/assets/
 android/*.aar
 android/local.properties

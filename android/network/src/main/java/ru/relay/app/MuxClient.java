@@ -1,17 +1,12 @@
 package ru.relay.app;
 
 import java.io.*;
-import java.math.BigInteger;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
-import java.security.interfaces.ECPublicKey;
-import java.security.spec.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
-import javax.crypto.*;
-import javax.crypto.spec.*;
 
 /**
  * Pure-Java WSS-MUX v1 client: multiplexes all streams inside a single long-lived
@@ -38,206 +33,6 @@ final class MuxClient implements Closeable {
         UnsupportedMuxException(String msg) { super(msg); }
     }
 
-    private static final class MuxAead {
-        private final SecretKeySpec encKey;
-        private final byte[] encIv;
-        private long encSeq;
-        private final Cipher encCipher;
-        private final SecretKeySpec decKey;
-        private final byte[] decIv;
-        private long decSeq;
-        private final Cipher decCipher;
-
-        MuxAead(byte[] c2sKey, byte[] c2sIv, byte[] s2cKey, byte[] s2cIv) throws Exception {
-            this.encKey = new SecretKeySpec(c2sKey, "AES");
-            this.encIv = c2sIv;
-            this.encCipher = Cipher.getInstance("AES/GCM/NoPadding");
-            this.decKey = new SecretKeySpec(s2cKey, "AES");
-            this.decIv = s2cIv;
-            this.decCipher = Cipher.getInstance("AES/GCM/NoPadding");
-        }
-
-        private static byte[] makeNonce(byte[] baseIv, long seq) {
-            byte[] n = Arrays.copyOf(baseIv, 12);
-            long lo = ((long) (n[4] & 0xFF) << 56) | ((long) (n[5] & 0xFF) << 48)
-                    | ((long) (n[6] & 0xFF) << 40) | ((long) (n[7] & 0xFF) << 32)
-                    | ((long) (n[8] & 0xFF) << 24) | ((long) (n[9] & 0xFF) << 16)
-                    | ((long) (n[10] & 0xFF) << 8) | ((long) (n[11] & 0xFF));
-            long x = lo ^ seq;
-            for (int i = 0; i < 8; i++) n[4 + i] = (byte) ((x >>> (56 - 8 * i)) & 0xFF);
-            return n;
-        }
-
-        byte[] seal(byte[] plain) throws IOException {
-            try {
-                byte[] nonce = makeNonce(encIv, encSeq++);
-                encCipher.init(Cipher.ENCRYPT_MODE, encKey, new GCMParameterSpec(128, nonce));
-                return encCipher.doFinal(plain);
-            } catch (Exception e) {
-                throw new IOException("AEAD seal failed", e);
-            }
-        }
-
-        byte[] open(byte[] ct) throws IOException {
-            try {
-                byte[] nonce = makeNonce(decIv, decSeq++);
-                decCipher.init(Cipher.DECRYPT_MODE, decKey, new GCMParameterSpec(128, nonce));
-                return decCipher.doFinal(ct);
-            } catch (Exception e) {
-                throw new IOException("AEAD open failed", e);
-            }
-        }
-    }
-
-    private static byte[] hmacSha256(byte[] key, byte[]... parts) throws Exception {
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(key, "HmacSHA256"));
-        for (byte[] p : parts) mac.update(p);
-        return mac.doFinal();
-    }
-
-    private static void copyUnsigned32(byte[] src, byte[] dst, int dstOff) {
-        int off = 0;
-        int len = src.length;
-        while (len > 32 && src[off] == 0) { off++; len--; }
-        int copyLen = Math.min(32, len);
-        System.arraycopy(src, off + len - copyLen, dst, dstOff + (32 - copyLen), copyLen);
-    }
-
-    private static byte[] encodeEcPub(ECPublicKey pub) {
-        byte[] out = new byte[65];
-        out[0] = 0x04;
-        copyUnsigned32(pub.getW().getAffineX().toByteArray(), out, 1);
-        copyUnsigned32(pub.getW().getAffineY().toByteArray(), out, 33);
-        return out;
-    }
-
-    private static PublicKey decodeEcPub(byte[] raw, ECParameterSpec params) throws Exception {
-        if (raw.length != 65 || raw[0] != 0x04) throw new IOException("Bad EC public key");
-        BigInteger x = new BigInteger(1, Arrays.copyOfRange(raw, 1, 33));
-        BigInteger y = new BigInteger(1, Arrays.copyOfRange(raw, 33, 65));
-        return KeyFactory.getInstance("EC").generatePublic(new ECPublicKeySpec(new ECPoint(x, y), params));
-    }
-
-    private static String extractCookieValue(String header, String name) {
-        if (header == null) return "";
-        String prefix = name + "=";
-        for (String part : header.split(";")) {
-            String p = part.trim();
-            if (p.startsWith(prefix)) return p.substring(prefix.length()).trim();
-        }
-        return "";
-    }
-
-    static MuxClient dialPlainAead(Socket rawSocket, String hostHeader, String password, byte[] pinBytes, boolean splitFirst) throws IOException {
-        try {
-            rawSocket.setTcpNoDelay(true);
-            rawSocket.setSoTimeout(3500);
-            DataInputStream in = new DataInputStream(new BufferedInputStream(rawSocket.getInputStream(), 65536));
-            BufferedOutputStream out = new BufferedOutputStream(rawSocket.getOutputStream(), 65536);
-
-            SecureRandom sr = new SecureRandom();
-            byte[] keyBytes = new byte[16];
-            sr.nextBytes(keyBytes);
-            String wsKey = Base64.getEncoder().encodeToString(keyBytes);
-            byte[] wsKeyBytes = wsKey.getBytes(StandardCharsets.ISO_8859_1);
-
-            KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
-            kpg.initialize(new ECGenParameterSpec("secp256r1"), sr);
-            KeyPair kp = kpg.generateKeyPair();
-            ECPublicKey cPub = (ECPublicKey) kp.getPublic();
-            byte[] clientPub = encodeEcPub(cPub);
-
-            long ts = System.currentTimeMillis() / 1000L;
-            byte[] tsBytes = new byte[8];
-            for (int i = 0; i < 8; i++) tsBytes[i] = (byte) ((ts >>> (56 - 8 * i)) & 0xFF);
-
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            md.update(password.getBytes(StandardCharsets.UTF_8));
-            md.update(pinBytes);
-            byte[] psk = md.digest();
-
-            byte[] clientMac = hmacSha256(psk, "relay-aead-v1-c2s".getBytes(StandardCharsets.ISO_8859_1), wsKeyBytes, tsBytes, clientPub);
-            byte[] sidRaw = new byte[105];
-            System.arraycopy(tsBytes, 0, sidRaw, 0, 8);
-            System.arraycopy(clientPub, 0, sidRaw, 8, 65);
-            System.arraycopy(clientMac, 0, sidRaw, 73, 32);
-            String sid = Base64.getUrlEncoder().withoutPadding().encodeToString(sidRaw);
-
-            String reqStr = "GET /ws HTTP/1.1\r\n"
-                    + "Host: " + hostHeader + "\r\n"
-                    + "Upgrade: websocket\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                    + "Sec-WebSocket-Version: 13\r\n"
-                    + "Cookie: _sid=" + sid + "\r\n"
-                    + "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36\r\n\r\n";
-            byte[] reqBytes = reqStr.getBytes(StandardCharsets.ISO_8859_1);
-            if (splitFirst && reqBytes.length > 4) {
-                out.write(reqBytes, 0, 1);
-                out.flush();
-                try { Thread.sleep(60); } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw new InterruptedIOException();
-                }
-                out.write(reqBytes, 1, reqBytes.length - 1);
-                out.flush();
-            } else {
-                out.write(reqBytes);
-                out.flush();
-            }
-
-            String status = LocalProxy.line(in);
-            if (!status.matches("HTTP/1\\.[01] 101.*")) {
-                if (status.matches("HTTP/1\\.[01] (400|404|405|501|502).*")) {
-                    throw new UnsupportedMuxException(status);
-                }
-                throw new IOException("WS-AEAD upgrade failed: " + status);
-            }
-            String gotAccept = null;
-            String setCookie = null;
-            for (int i = 0; i < 64; i++) {
-                String hdr = LocalProxy.line(in);
-                if (hdr.isEmpty()) break;
-                int k = hdr.indexOf(':');
-                if (k > 0) {
-                    String name = hdr.substring(0, k).trim();
-                    String val = hdr.substring(k + 1).trim();
-                    if (name.equalsIgnoreCase("Sec-WebSocket-Accept")) gotAccept = val;
-                    else if (name.equalsIgnoreCase("Set-Cookie") && setCookie == null) setCookie = val;
-                }
-            }
-            if (!wsAccept(wsKey).equals(gotAccept)) throw new IOException("WS-AEAD accept mismatch");
-            String respSid = extractCookieValue(setCookie, "_sid");
-            byte[] respRaw = Base64.getUrlDecoder().decode(respSid);
-            if (respRaw.length != 97) throw new IOException("WS-AEAD bad server sid");
-            byte[] serverPub = Arrays.copyOfRange(respRaw, 0, 65);
-            byte[] serverMac = Arrays.copyOfRange(respRaw, 65, 97);
-            byte[] wantMac = hmacSha256(psk, "relay-aead-v1-s2c".getBytes(StandardCharsets.ISO_8859_1), wsKeyBytes, tsBytes, clientPub, serverPub);
-            if (!MessageDigest.isEqual(serverMac, wantMac)) throw new IOException("WS-AEAD server auth mismatch");
-
-            PublicKey sPub = decodeEcPub(serverPub, cPub.getParams());
-            KeyAgreement ka = KeyAgreement.getInstance("ECDH");
-            ka.init(kp.getPrivate());
-            ka.doPhase(sPub, true);
-            byte[] rawShared = ka.generateSecret();
-            byte[] shared = new byte[32];
-            copyUnsigned32(rawShared, shared, 0);
-
-            byte[] prk = hmacSha256(psk, shared, wsKeyBytes, tsBytes);
-            byte[] c2sKey = hmacSha256(prk, "c2s-key".getBytes(StandardCharsets.ISO_8859_1));
-            byte[] c2sIv = Arrays.copyOf(hmacSha256(prk, "c2s-iv".getBytes(StandardCharsets.ISO_8859_1)), 12);
-            byte[] s2cKey = hmacSha256(prk, "s2c-key".getBytes(StandardCharsets.ISO_8859_1));
-            byte[] s2cIv = Arrays.copyOf(hmacSha256(prk, "s2c-iv".getBytes(StandardCharsets.ISO_8859_1)), 12);
-            MuxAead aead = new MuxAead(c2sKey, c2sIv, s2cKey, s2cIv);
-            return new MuxClient(rawSocket, in, out, sr.nextLong() | 1L, aead);
-        } catch (IOException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new IOException("WS-AEAD handshake error", ex);
-        }
-    }
-
     private static final class OutItem {
         final int wsOpcode;
         final int type;
@@ -256,7 +51,6 @@ final class MuxClient implements Closeable {
     private final Socket transport;
     private final DataInputStream in;
     private final BufferedOutputStream out;
-    private final MuxAead aead;
     private final Object queueLock = new Object();
     private final ArrayDeque<OutItem> highQ = new ArrayDeque<>();
     private final ArrayDeque<OutItem> bulkQ = new ArrayDeque<>();
@@ -268,16 +62,6 @@ final class MuxClient implements Closeable {
     private final AtomicLong lastActivityNanos = new AtomicLong(System.nanoTime());
     private final AtomicLong lastRecvNanos = new AtomicLong(System.nanoTime());
     private volatile boolean closed;
-
-    private MuxClient(Socket rawSocket, DataInputStream in, BufferedOutputStream out, long rngSeed, MuxAead aead) throws IOException {
-        this.transport = rawSocket;
-        this.in = in;
-        this.out = out;
-        this.rngState = rngSeed;
-        this.aead = aead;
-        this.transport.setSoTimeout(0);
-        startThreads();
-    }
 
     private void startThreads() {
         Thread writer = new Thread(this::writeLoop, "relay-mux-write");
@@ -295,7 +79,6 @@ final class MuxClient implements Closeable {
 
     MuxClient(Socket tlsSocket, String hostHeader, String authHeader) throws IOException {
         this.transport = tlsSocket;
-        this.aead = null;
         this.transport.setTcpNoDelay(true);
         this.transport.setSoTimeout(6000);
         this.in = new DataInputStream(new BufferedInputStream(tlsSocket.getInputStream(), 65536));
@@ -478,7 +261,7 @@ final class MuxClient implements Closeable {
                         int rem = Math.min(8, pad - p);
                         for (int j = 0; j < rem; j++) buf[10 + len + p + j] = (byte) (rv >>> (j * 8));
                     }
-                    byte[] wire = aead != null ? aead.seal(buf) : buf;
+                    byte[] wire = buf;
                     writeWsFrameUnflushed(0x02, wire);
                 }
                 batch++;
@@ -568,9 +351,6 @@ final class MuxClient implements Closeable {
             while (!closed) {
                 byte[] raw = wsReadBinary();
                 if (raw == null) break;
-                if (aead != null) {
-                    raw = aead.open(raw);
-                }
                 lastRecvNanos.set(System.nanoTime());
                 if (raw.length < 10) break;
                 int type = raw[0] & 0xFF;
@@ -621,11 +401,11 @@ final class MuxClient implements Closeable {
     private void keepaliveLoop() {
         try {
             while (!closed) {
-                Thread.sleep(20000);
+                Thread.sleep(12000);
                 if (closed) return;
                 long sent = System.nanoTime();
                 sendMuxFrame(MUX_PING, 0, new byte[0], 0, 0, 0);
-                Thread.sleep(8000);
+                Thread.sleep(4000);
                 if (!closed && lastRecvNanos.get() < sent) {
                     close();
                     return;
@@ -654,7 +434,8 @@ final class MuxClient implements Closeable {
             s.forceClose();
             throw ex;
         }
-        if (!s.awaitOpen(timeoutMs)) {
+        if (!s.awaitOpen(Math.min(timeoutMs, 4500))) {
+            if (System.nanoTime() - lastRecvNanos.get() > 4_000_000_000L) close();
             if (streams.remove(id) != null) activeStreams.decrementAndGet();
             s.forceClose();
             try { sendMuxFrame(MUX_CLOSE, id, new byte[0], 0, 0, 0); } catch (IOException ignored) {}

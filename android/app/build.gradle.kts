@@ -11,8 +11,9 @@ android {
         minSdk = 28
         applicationId = "ru.relay.app"
         targetSdk = 36
-        versionCode = 10
+        versionCode = 11
         versionName = "1.1.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     signingConfigs {
         if (System.getenv("RELAY_KEYSTORE") != null) {
@@ -35,6 +36,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    // The Go executable must be extracted into nativeLibraryDir, with execute permission.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/librelaynet.so"
+        }
     }
     buildFeatures { compose = true }
 }

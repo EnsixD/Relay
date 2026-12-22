@@ -39,14 +39,18 @@ final class Engine {
         int pinPos=raw.lastIndexOf("#pin=");
         if(pinPos>=0){
             pin=raw.substring(pinPos+5);
-            if(!"https".equals(scheme)||!pin.matches("[A-Za-z0-9_-]{43}"))throw new IllegalArgumentException();
+            if(!"https".equals(scheme)||!pin.matches("[A-Za-z0-9_-]{43}")||
+                    !Base64.getUrlEncoder().withoutPadding().encodeToString(Base64.getUrlDecoder().decode(pin)).equals(pin))
+                throw new IllegalArgumentException();
             raw=raw.substring(0,pinPos);
         }
         int split=raw.lastIndexOf("#relay-cert=");
         if(split>=0){
-            if(!"https".equals(scheme))throw new IllegalArgumentException();
+            if(!"https".equals(scheme)||pin!=null)throw new IllegalArgumentException();
             cert=raw.substring(split+"#relay-cert=".length());
             if(!cert.matches("[A-Za-z0-9_-]+"))throw new IllegalArgumentException();
+            java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(
+                new java.io.ByteArrayInputStream(Base64.getUrlDecoder().decode(cert)));
             raw=raw.substring(0,split);
         }
         String user="",password="";
@@ -113,7 +117,8 @@ final class Engine {
         candidate.put("profile",parsed.summary);
         if(!disk.edit().putString("prefs",candidate.toString()).putString("profile",next).commit())throw new IllegalStateException();
         routes=parsed;profile=next;prefs=candidate;
-        if(local!=null)local.configure(proxy,routes);
+        LocalProxy active=local;
+        if(active!=null)active.configure(proxy,routes);
         syncService(c);
     }
     boolean wantsService(){return proxy!=null&&!paused()&&(telegram()||prefs.optBoolean("system"));}
@@ -143,10 +148,10 @@ final class Engine {
         if(proxy==null||paused())throw new IllegalStateException();
         if(routes==null)routes=new Routes(c,prefs,profile,progress);
         if(local==null){
-            try{local=new LocalProxy(proxy,routes,port,secret);}
+            try{local=new LocalProxy(proxy,routes,port,secret,c.getApplicationInfo().nativeLibraryDir);}
             catch(BindException occupied){
                 SystemProxy.release(c);
-                LocalProxy fresh=new LocalProxy(proxy,routes,0,secret);
+                LocalProxy fresh=new LocalProxy(proxy,routes,0,secret,c.getApplicationInfo().nativeLibraryDir);
                 try{save(proxy,fresh.port());}catch(Exception failure){fresh.close();throw failure;}
                 local=fresh;port=fresh.port();
             }
@@ -157,7 +162,7 @@ final class Engine {
         if(routes==null)routes=new Routes(c,prefs,profile,progress);
         LocalProxy.CheckResult res;
         if(proposed!=null){
-            LocalProxy trial=new LocalProxy(proposed,routes,0,secret);
+            LocalProxy trial=new LocalProxy(proposed,routes,0,secret,c.getApplicationInfo().nativeLibraryDir);
             boolean adopted=false;
             try{
                 checking=trial;
@@ -174,20 +179,21 @@ final class Engine {
                     local=trial;
                     adopted=true;
                 }
+                if(!adopted){
+                    ensure(c,progress);
+                    LocalProxy active=local;
+                    if(active!=null)active.takeWarmCore(trial);
+                }
             }finally{
                 if(!adopted)trial.close();
             }
-            if(!adopted)ensure(c,progress);
         }else{
             ensure(c,progress);
             syncService(c);
             LocalProxy target=local;
             checking=target;
+            // A failed IP probe must not silently disable the configured system proxy.
             try{res=target.check();}
-            catch(Exception e){
-                SystemProxy.release(c);
-                throw e;
-            }
             finally{checking=null;}
         }
         lastIp=res.ip;
@@ -209,7 +215,7 @@ final class Engine {
     }
     void networkChanged(){
         LocalProxy current=local;
-        if(current!=null)current.resetConnections();
+        if(current!=null)current.networkChanged();
     }
     synchronized void stop(){
         if(local!=null)local.close();
