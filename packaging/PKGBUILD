@@ -15,8 +15,8 @@ sha256sums=('SKIP')
 build() {
   cd "$srcdir/relay"
   export CGO_ENABLED=0 GOOS=linux
-  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o relay-net net.go
-  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o relay-net-arm64 net.go
+  GOARCH=amd64 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w -R 16384" -o relay-net .
+  GOARCH=arm64 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o relay-net-arm64 .
 }
 package() {
   cd "$srcdir/relay"
@@ -26,7 +26,7 @@ package() {
   install -m644 *.js *.css relay.svg index.html RoscomVPN.json relay.py routing.py vps.py tray.py "$app/"
   install -Dm644 icons/* -t "$app/icons/"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 docs/Go-LICENSE NOTICE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -Dm644 docs/Go-LICENSE docs/Go-dependencies.txt NOTICE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 README.md docs/linux-ru.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 packaging/relay-ai.desktop "$pkgdir/usr/share/applications/relay-ai.desktop"
   install -Dm644 relay.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/relay-ai.svg"

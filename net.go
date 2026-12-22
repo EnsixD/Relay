@@ -8,10 +8,13 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -31,6 +35,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	utls "github.com/refraction-networking/utls"
+	"github.com/xtls/reality"
 )
 
 type upstream struct {
@@ -46,7 +53,8 @@ type rule struct {
 }
 type options struct {
 	Port                 int
-	ExtraPorts           []int `json:"extra_ports,omitempty"`
+	ExtraPorts           []int  `json:"extra_ports,omitempty"`
+	LocalToken           string `json:"local_token,omitempty"`
 	Remote               bool
 	Proxy                upstream
 	Rules                []rule
@@ -152,20 +160,31 @@ func diagLog(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "[relay-net %s] "+format+"\n", append([]any{now.Format("15:04:05.000")}, args...)...)
 }
 
-func initPinnedCert() {
+func initPinnedCert() error {
+	pinnedCertDER, pinnedSHA256 = nil, nil
 	if cfg.Proxy.Cert != "" {
 		block, _ := pem.Decode([]byte(cfg.Proxy.Cert))
-		if block != nil && len(block.Bytes) > 0 {
-			pinnedCertDER = block.Bytes
-			sum := sha256.Sum256(block.Bytes)
-			pinnedSHA256 = sum[:]
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Bytes) == 0 {
+			return errors.New("invalid certificate")
 		}
-	}
-	if len(pinnedSHA256) == 0 && cfg.Proxy.Pin != "" {
-		if b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(cfg.Proxy.Pin, "=")); err == nil && len(b) == 32 {
-			pinnedSHA256 = b
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return err
 		}
+		pinnedCertDER = block.Bytes
+		sum := sha256.Sum256(block.Bytes)
+		pinnedSHA256 = sum[:]
 	}
+	if cfg.Proxy.Pin != "" {
+		b, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimSuffix(cfg.Proxy.Pin, "="))
+		if err != nil || len(b) != sha256.Size {
+			return errors.New("invalid certificate pin")
+		}
+		if pinnedSHA256 != nil && !hmac.Equal(pinnedSHA256, b) {
+			return errors.New("certificate pin mismatch")
+		}
+		pinnedSHA256 = b
+	}
+	return nil
 }
 
 func tuneTCP(c net.Conn) {
@@ -482,6 +501,7 @@ func socks(c net.Conn, host string, port int) bool {
 	_, e = readN(c, 2)
 	return e == nil
 }
+
 type tlsTier struct {
 	name       string
 	delay      time.Duration
@@ -819,23 +839,141 @@ func dialDiscoveryTLS(p upstream, canCoverSNI bool) (net.Conn, int) {
 	return nil, -1
 }
 
+// The server often receives many OPENs for the same host in a single burst.
+// Only successful answers live in this process-local, short-lived cache.
+// Address filtering is repeated at dial time, including on hits.
+type addressEntry struct {
+	addrs []netip.Addr
+	until time.Time
+}
+
+var serverDNS = struct {
+	sync.Mutex
+	entries map[string]addressEntry
+}{entries: make(map[string]addressEntry)}
+
+func serverAddresses(ctx context.Context, host string) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip.Unmap()}, nil
+	}
+	host = strings.ToLower(host)
+	serverDNS.Lock()
+	entry := serverDNS.entries[host]
+	serverDNS.Unlock()
+	if time.Now().Before(entry.until) {
+		return entry.addrs, nil
+	}
+
+	var addrs []netip.Addr
+	var err error
+	// A UDP DNS packet can be lost. Do not spend the whole OPEN budget on
+	// the default resolver's multi-second first retry.
+	for _, budget := range []time.Duration{650 * time.Millisecond, 1400 * time.Millisecond} {
+		lookup, cancel := context.WithTimeout(ctx, budget)
+		addrs, err = net.DefaultResolver.LookupNetIP(lookup, "ip", host)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			break
+		}
+	}
+	if err != nil || len(addrs) == 0 {
+		return nil, err
+	}
+	serverDNS.Lock()
+	if len(serverDNS.entries) >= 1024 {
+		for key, value := range serverDNS.entries {
+			if time.Now().After(value.until) {
+				delete(serverDNS.entries, key)
+			}
+		}
+		if len(serverDNS.entries) >= 1024 {
+			for key := range serverDNS.entries {
+				delete(serverDNS.entries, key)
+				break
+			}
+		}
+	}
+	serverDNS.entries[host] = addressEntry{addrs, time.Now().Add(20 * time.Second)}
+	serverDNS.Unlock()
+	return addrs, nil
+}
+
+func dialRealityTarget(ctx context.Context, network, address string) (net.Conn, error) {
+	if address != realityDest || network != "tcp" {
+		return nil, errors.New("unexpected REALITY destination")
+	}
+	conn := dialPublic(ctx, realityServerName, 443)
+	if conn == nil {
+		return nil, errors.New("REALITY destination not reachable")
+	}
+	return conn, nil
+}
+
+// Bound DNS and all candidate addresses by the OPEN deadline.
+// Dial validated IP literals only. An unreachable first address must not
+// block an entire tab while another address is available.
+func dialPublic(parent context.Context, host string, port int) net.Conn {
+	ctx, cancel := context.WithTimeout(parent, 3900*time.Millisecond)
+	defer cancel()
+	addrs, err := serverAddresses(ctx, host)
+	if err != nil {
+		return nil
+	}
+	results := make(chan net.Conn)
+	count := 0
+	for _, addr := range addrs {
+		ip := addr.Unmap()
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+			continue
+		}
+		delay := time.Duration(count) * 175 * time.Millisecond
+		count++
+		go func() {
+			if delay > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+			conn, _ := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(port)))
+			select {
+			case results <- conn:
+			case <-ctx.Done():
+				if conn != nil {
+					conn.Close()
+				}
+			}
+		}()
+		if count >= 6 {
+			break
+		}
+	}
+	for range count {
+		select {
+		case <-ctx.Done():
+			return nil
+		case c := <-results:
+			if c != nil {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
 func dial(host string, port int) (net.Conn, io.Reader) {
 	if len(host) == 0 || len(host) > 253 || port < 1 || port > 65535 || strings.ContainsAny(host, "\r\n\t /@?#%\\") {
 		return nil, nil
 	}
 	dst := net.JoinHostPort(host, strconv.Itoa(port))
 	if cfg.Remote {
-		// Resolve once, reject private and metadata destinations, then dial the checked IP.
-		for _, ip := range lookup(host) {
-			if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
-				continue
-			}
-			c, e := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), strconv.Itoa(port)), 8*time.Second)
-			if e == nil {
-				return c, c
-			}
-		}
-		return nil, nil
+		c := dialPublic(context.Background(), host, port)
+		return c, c
 	}
 	switch route(host) {
 	case "direct":
@@ -903,24 +1041,23 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		}
 	}
 
-	// 0. Primary WSS-MUX path: single long-lived padded WebSocket over TLS (eliminates
-	// repeated TLS handshakes and TLS-in-TLS signatures that trigger Beeline/TSPU dynamic bans).
+	// Share four long-lived authenticated WebSockets across application streams.
 	if !muxUnsupported.Load() && os.Getenv("RELAY_NO_MUX") == "" {
 		for attempt := 0; attempt < 2; attempt++ {
 			sess := getClientMux(p, canCoverSNI)
 			if sess == nil {
 				break
 			}
-			st, err := sess.openStream(dst)
+			st, err := sess.openStream(dst, attempt == 0)
 			if err == nil {
 				return st, st
 			}
-			if !sess.closed.Load() {
+			if !sess.closed.Load() && !sess.offline.Load() && !errors.Is(err, errRetryLane) {
 				// Target itself refused/timed out while mux session is healthy -> do not retry.
 				return nil, nil
 			}
 		}
-		if !muxUnsupported.Load() {
+		if !muxUnsupported.Load() || usesReality(p) {
 			return nil, nil
 		}
 	}
@@ -1038,6 +1175,7 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 	}
 	return c, br
 }
+
 // --- WSS-MUX v1: Sharded padded RFC 6455 WebSocket multiplexer with priority scheduling ---
 
 const (
@@ -1057,94 +1195,6 @@ const (
 	muxPoolSize    = 4
 	nginx404Body   = "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 )
-
-type muxAead struct {
-	enc    cipher.AEAD
-	encIV  [12]byte
-	encSeq uint64
-	dec    cipher.AEAD
-	decIV  [12]byte
-	decSeq uint64
-}
-
-func (a *muxAead) seal(dst, plain []byte) []byte {
-	var nonce [12]byte
-	copy(nonce[:], a.encIV[:])
-	v := binary.BigEndian.Uint64(nonce[4:12]) ^ a.encSeq
-	binary.BigEndian.PutUint64(nonce[4:12], v)
-	a.encSeq++
-	return a.enc.Seal(dst[:0], nonce[:], plain, nil)
-}
-
-func (a *muxAead) open(ct []byte) ([]byte, error) {
-	var nonce [12]byte
-	copy(nonce[:], a.decIV[:])
-	v := binary.BigEndian.Uint64(nonce[4:12]) ^ a.decSeq
-	binary.BigEndian.PutUint64(nonce[4:12], v)
-	a.decSeq++
-	return a.dec.Open(ct[:0], nonce[:], ct, nil)
-}
-
-func aeadPsk(password string, pin []byte) []byte {
-	h := sha256.New()
-	h.Write([]byte(password))
-	h.Write(pin)
-	return h.Sum(nil)
-}
-
-func hmacSha256(key []byte, parts ...[]byte) []byte {
-	m := hmac.New(sha256.New, key)
-	for _, p := range parts {
-		m.Write(p)
-	}
-	return m.Sum(nil)
-}
-
-func deriveMuxAead(psk, shared []byte, wsKey string, tsBytes []byte, isClient bool) (*muxAead, error) {
-	prk := hmacSha256(psk, shared, []byte(wsKey), tsBytes)
-	c2sKey := hmacSha256(prk, []byte("c2s-key"))
-	c2sIV := hmacSha256(prk, []byte("c2s-iv"))[:12]
-	s2cKey := hmacSha256(prk, []byte("s2c-key"))
-	s2cIV := hmacSha256(prk, []byte("s2c-iv"))[:12]
-	c2sBlk, err := aes.NewCipher(c2sKey)
-	if err != nil {
-		return nil, err
-	}
-	c2sGcm, err := cipher.NewGCM(c2sBlk)
-	if err != nil {
-		return nil, err
-	}
-	s2cBlk, err := aes.NewCipher(s2cKey)
-	if err != nil {
-		return nil, err
-	}
-	s2cGcm, err := cipher.NewGCM(s2cBlk)
-	if err != nil {
-		return nil, err
-	}
-	a := &muxAead{}
-	if isClient {
-		a.enc, a.dec = c2sGcm, s2cGcm
-		copy(a.encIV[:], c2sIV)
-		copy(a.decIV[:], s2cIV)
-	} else {
-		a.enc, a.dec = s2cGcm, c2sGcm
-		copy(a.encIV[:], s2cIV)
-		copy(a.decIV[:], c2sIV)
-	}
-	return a, nil
-}
-
-func extractCookieValue(header, name string) string {
-	prefix := name + "="
-	for _, part := range strings.Split(header, ";") {
-		p := strings.TrimSpace(part)
-		if strings.HasPrefix(p, prefix) {
-			return strings.TrimSpace(p[len(prefix):])
-		}
-	}
-	return ""
-}
 
 func wsAcceptKey(key string) string {
 	h := sha1.Sum([]byte(strings.TrimSpace(key) + wsGUID))
@@ -1350,6 +1400,7 @@ type muxStream struct {
 	recvMu     sync.Mutex
 	recvCond   *sync.Cond
 	recvBuf    [][]byte
+	recvBytes  int
 	recvEOF    bool
 	recvClosed bool
 	deadline   time.Time
@@ -1374,13 +1425,18 @@ func newMuxStream(sess *muxSession, id uint32) *muxStream {
 	return s
 }
 
-func (s *muxStream) pushData(data []byte) {
+func (s *muxStream) pushData(data []byte) bool {
 	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
 	if !s.recvClosed {
+		if len(data) == 0 || len(data) > muxMaxChunk || s.recvBytes+len(data) > muxInitWin || s.recvEOF {
+			return false
+		}
+		s.recvBytes += len(data)
 		s.recvBuf = append(s.recvBuf, data)
 		s.recvCond.Broadcast()
 	}
-	s.recvMu.Unlock()
+	return true
 }
 
 func (s *muxStream) markRemoteFin() {
@@ -1399,6 +1455,7 @@ func (s *muxStream) forceClose() {
 	s.recvMu.Lock()
 	s.recvClosed = true
 	s.recvBuf = nil
+	s.recvBytes = 0
 	s.recvCond.Broadcast()
 	s.recvMu.Unlock()
 	s.sendMu.Lock()
@@ -1407,11 +1464,15 @@ func (s *muxStream) forceClose() {
 	s.sendMu.Unlock()
 }
 
-func (s *muxStream) addWindow(delta uint32) {
+func (s *muxStream) addWindow(delta uint32) bool {
 	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if delta == 0 || s.sendWin+int64(delta) > muxInitWin {
+		return false
+	}
 	s.sendWin += int64(delta)
 	s.sendCond.Broadcast()
-	s.sendMu.Unlock()
+	return true
 }
 
 func (s *muxStream) Read(p []byte) (int, error) {
@@ -1440,7 +1501,9 @@ func (s *muxStream) Read(p []byte) (int, error) {
 	}
 	front := s.recvBuf[0]
 	n := copy(p, front)
+	s.recvBytes -= n
 	if n == len(front) {
+		s.recvBuf[0] = nil
 		s.recvBuf = s.recvBuf[1:]
 	} else {
 		s.recvBuf[0] = front[n:]
@@ -1531,10 +1594,12 @@ func (s *muxStream) SetReadDeadline(t time.Time) error {
 func (s *muxStream) SetWriteDeadline(t time.Time) error { return nil }
 
 type muxSession struct {
+	resume        *resumeLane
+	offline       atomic.Bool
+	suspectUntil  atomic.Int64
 	conn          net.Conn
 	br            *bufio.Reader
 	bw            *bufio.Writer
-	aead          *muxAead
 	isClient      bool
 	highCh        chan muxOutItem
 	bulkCh        chan muxOutItem
@@ -1546,16 +1611,13 @@ type muxSession struct {
 	recentBytes   atomic.Int64
 	lastActivity  atomic.Int64
 	lastRecv      atomic.Int64
+	recvVersion   atomic.Uint64
 	closed        atomic.Bool
 }
 
-func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool, aead *muxAead) *muxSession {
+func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool, sessionID string) *muxSession {
 	now := time.Now().UnixNano()
 	s := &muxSession{
-		conn:     conn,
-		br:       br,
-		bw:       bufio.NewWriterSize(conn, 64*1024),
-		aead:     aead,
 		isClient: isClient,
 		highCh:   make(chan muxOutItem, 256),
 		bulkCh:   make(chan muxOutItem, 64),
@@ -1564,6 +1626,13 @@ func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool, aead *muxAead
 	}
 	s.lastRecv.Store(now)
 	s.lastActivity.Store(now)
+	if sessionID != "" {
+		s.resume = newResumeLane(s, sessionID)
+		s.resume.attach(conn, br)
+	} else {
+		s.conn, s.br = conn, br
+		s.bw = bufio.NewWriterSize(conn, 64<<10)
+	}
 	go s.writeLoop()
 	return s
 }
@@ -1589,7 +1658,6 @@ func (m *muxSession) loadScore() int64 {
 func (m *muxSession) writeLoop() {
 	rng := newFastRng()
 	var payloadBuf []byte
-	var encBuf []byte
 	var frameBuf []byte
 	writeOne := func(item muxOutItem) error {
 		if item.wsOpcode != 0x02 {
@@ -1611,12 +1679,10 @@ func (m *muxSession) writeLoop() {
 		if padLen > 0 {
 			rng.fill(buf[10+len(item.data):])
 		}
-		wire := buf
-		if m.aead != nil {
-			encBuf = m.aead.seal(encBuf, buf)
-			wire = encBuf
+		if m.resume != nil {
+			return m.resume.enqueue(buf)
 		}
-		return wsWriteFrameFast(m.bw, &rng, 0x02, wire, m.isClient, &frameBuf)
+		return wsWriteFrameFast(m.bw, &rng, 0x02, buf, m.isClient, &frameBuf)
 	}
 
 	batch := 0
@@ -1636,6 +1702,9 @@ func (m *muxSession) writeLoop() {
 		if err := writeOne(item); err != nil {
 			m.closeAll()
 			return
+		}
+		if m.resume != nil {
+			continue
 		}
 		batch++
 		if batch >= 4 || (len(m.highCh) == 0 && len(m.bulkCh) == 0) {
@@ -1702,7 +1771,14 @@ func (m *muxSession) closeAll() {
 		return
 	}
 	close(m.doneCh)
-	m.conn.Close()
+	if m.isClient {
+		notifyMuxChange()
+	}
+	if m.resume != nil {
+		m.resume.close()
+	} else {
+		m.conn.Close()
+	}
 	m.mu.Lock()
 	all := make([]*muxStream, 0, len(m.streams))
 	for _, st := range m.streams {
@@ -1716,8 +1792,10 @@ func (m *muxSession) closeAll() {
 	}
 }
 
-func (m *muxSession) openStream(dst string) (*muxStream, error) {
-	if m.closed.Load() {
+var errRetryLane = errors.New("retry on a responsive lane")
+
+func (m *muxSession) openStream(dst string, canRetry bool) (*muxStream, error) {
+	if m.closed.Load() || m.offline.Load() {
 		return nil, io.ErrClosedPipe
 	}
 	id := m.nextID.Add(1)
@@ -1731,41 +1809,88 @@ func (m *muxSession) openStream(dst string) (*muxStream, error) {
 	m.activeStreams.Add(1)
 	m.mu.Unlock()
 
+	before := m.recvVersion.Load()
 	if err := m.sendFrame(muxOpen, id, []byte(dst), 0); err != nil {
 		m.removeStream(id)
 		st.forceClose()
 		return nil, err
 	}
-	timer := time.NewTimer(12 * time.Second)
+	timer := time.NewTimer(4500 * time.Millisecond)
 	defer timer.Stop()
-	select {
-	case ok := <-st.openCh:
-		if ok {
-			return st, nil
+	var early <-chan time.Time
+	if canRetry && m.resume != nil {
+		early = time.After(600 * time.Millisecond)
+	}
+	for {
+		select {
+		case <-early:
+			early = nil
+			// A live peer ACKs OPEN even when the target is slow. Retry a silent
+			// lane only before reporting CONNECT success or sending user data.
+			if m.recvVersion.Load() != before {
+				continue
+			}
+			muxClientMu.Lock()
+			hasAlternate := false
+			for _, other := range muxLanes {
+				if other != m && !other.closed.Load() && !other.offline.Load() && other.suspectUntil.Load() <= time.Now().UnixNano() {
+					hasAlternate = true
+					break
+				}
+			}
+			if hasAlternate {
+				m.suspectUntil.Store(time.Now().Add(5 * time.Second).UnixNano())
+			}
+			muxClientMu.Unlock()
+			if !hasAlternate {
+				continue
+			}
+			time.AfterFunc(900*time.Millisecond, func() {
+				if !m.closed.Load() && !m.offline.Load() && m.recvVersion.Load() == before {
+					m.recoverLane()
+				}
+			})
+			m.removeStream(id)
+			st.forceClose()
+			_ = m.sendFrame(muxClose, id, nil, 0)
+			return nil, errRetryLane
+		case ok := <-st.openCh:
+			if ok {
+				return st, nil
+			}
+			m.removeStream(id)
+			st.forceClose()
+			return nil, fmt.Errorf("remote open failed")
+		case <-timer.C:
+			m.removeStream(id)
+			st.forceClose()
+			// Evict the physical socket. Preserve established streams on resumable lanes.
+			if time.Since(time.Unix(0, m.lastRecv.Load())) > 4*time.Second {
+				diagLog("wss-mux lane unresponsive on openStream; evicting zombie lane")
+				if m.activeStreams.Load() == 0 {
+					m.closeAll()
+				} else {
+					m.recoverLane()
+				}
+			}
+			_ = m.sendFrame(muxClose, id, nil, 0)
+			return nil, os.ErrDeadlineExceeded
 		}
-		m.removeStream(id)
-		st.forceClose()
-		return nil, fmt.Errorf("remote open failed")
-	case <-timer.C:
-		m.removeStream(id)
-		st.forceClose()
-		_ = m.sendFrame(muxClose, id, nil, 0)
-		return nil, os.ErrDeadlineExceeded
 	}
 }
 
 func (m *muxSession) readLoop() {
 	defer m.closeAll()
 	for {
-		raw, err := wsReadBinary(m.br, m.sendWsPong)
+		var raw []byte
+		var err error
+		if m.resume != nil {
+			raw, err = m.resume.read()
+		} else {
+			raw, err = wsReadBinary(m.br, m.sendWsPong)
+		}
 		if err != nil {
 			return
-		}
-		if m.aead != nil {
-			raw, err = m.aead.open(raw)
-			if err != nil {
-				return
-			}
 		}
 		now := time.Now().UnixNano()
 		m.lastRecv.Store(now)
@@ -1776,7 +1901,7 @@ func (m *muxSession) readLoop() {
 		id := binary.BigEndian.Uint32(raw[1:5])
 		dlen := int(binary.BigEndian.Uint32(raw[5:9]))
 		plen := int(raw[9])
-		if dlen < 0 || 10+dlen+plen > len(raw) {
+		if dlen < 0 || dlen > len(raw)-10 || 10+dlen+plen != len(raw) {
 			return
 		}
 		data := raw[10 : 10+dlen]
@@ -1792,9 +1917,14 @@ func (m *muxSession) readLoop() {
 			dst := string(data)
 			st := newMuxStream(m, id)
 			m.mu.Lock()
-			if m.closed.Load() {
+			if m.closed.Load() || id == 0 || m.streams[id] != nil {
 				m.mu.Unlock()
 				return
+			}
+			if len(m.streams) >= 1024 {
+				m.mu.Unlock()
+				_ = m.sendFrame(muxClose, id, nil, 0)
+				continue
 			}
 			m.streams[id] = st
 			m.activeStreams.Add(1)
@@ -1818,8 +1948,8 @@ func (m *muxSession) readLoop() {
 			m.mu.Lock()
 			st := m.streams[id]
 			m.mu.Unlock()
-			if st != nil {
-				st.pushData(data)
+			if st != nil && !st.pushData(data) {
+				st.Close()
 			}
 		case muxFin:
 			m.mu.Lock()
@@ -1845,8 +1975,8 @@ func (m *muxSession) readLoop() {
 				m.mu.Lock()
 				st := m.streams[id]
 				m.mu.Unlock()
-				if st != nil {
-					st.addWindow(delta)
+				if st != nil && !st.addWindow(delta) {
+					st.Close()
 				}
 			}
 		}
@@ -1854,7 +1984,7 @@ func (m *muxSession) readLoop() {
 }
 
 func (m *muxSession) keepaliveLoop() {
-	ticker := time.NewTicker(20 * time.Second)
+	ticker := time.NewTicker(12 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -1865,21 +1995,23 @@ func (m *muxSession) keepaliveLoop() {
 		if m.closed.Load() {
 			return
 		}
+		if m.offline.Load() {
+			continue
+		}
 		sentAt := time.Now().UnixNano()
 		if err := m.sendFrame(muxPing, 0, nil, 0); err != nil {
 			return
 		}
-		t := time.NewTimer(8 * time.Second)
+		t := time.NewTimer(4 * time.Second)
 		select {
 		case <-m.doneCh:
 			t.Stop()
 			return
 		case <-t.C:
 		}
-		if !m.closed.Load() && m.lastRecv.Load() < sentAt {
+		if !m.closed.Load() && !m.offline.Load() && m.lastRecv.Load() < sentAt {
 			diagLog("wss-mux keepalive timeout; closing stale lane")
-			m.closeAll()
-			return
+			m.recoverLane()
 		}
 	}
 }
@@ -1905,6 +2037,9 @@ func serveMuxTarget(m *muxSession, st *muxStream, dst string) {
 		return
 	}
 	defer target.Close()
+	if st.closed.Load() {
+		return
+	}
 	tuneTCP(target)
 	if err := m.sendFrame(muxOpenOK, st.id, nil, 0); err != nil {
 		return
@@ -1922,150 +2057,193 @@ func serveMuxTarget(m *muxSession, st *muxStream, dst string) {
 	_ = st.CloseWrite()
 }
 
-var (
-	muxClientMu          sync.Mutex
-	muxLanes             []*muxSession
-	muxDialWait          chan struct{}
-	muxLaneFilling       atomic.Int32
-	muxUnsupported       atomic.Bool
-	plainAeadUnsupported atomic.Bool
+const (
+	realityServerName = "download.jetbrains.com"
+	realityDest       = realityServerName + ":443"
 )
 
-func dialPlainAeadOnce(p upstream, hostHdr string, splitFirst bool) (*muxSession, int, error) {
-	t0 := time.Now()
-	c, err := net.DialTimeout("tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), 3000*time.Millisecond)
+func deriveRealityKeys(password string, pin []byte) (*ecdh.PrivateKey, *ecdh.PublicKey, [8]byte, error) {
+	h := sha256.New()
+	h.Write([]byte("relay-reality-v1-priv"))
+	h.Write([]byte(password))
+	h.Write(pin)
+	raw := h.Sum(nil)
+	raw[0] &= 248
+	raw[31] &= 127
+	raw[31] |= 64
+	priv, err := ecdh.X25519().NewPrivateKey(raw)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, [8]byte{}, err
 	}
-	tuneTCP(c)
-	c.SetDeadline(time.Now().Add(3500 * time.Millisecond))
-
-	var keyBytes [16]byte
-	rand.Read(keyBytes[:])
-	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])
-
-	cPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		c.Close()
-		return nil, 0, err
-	}
-	clientPub := cPriv.PublicKey().Bytes()
-	var tsBytes [8]byte
-	binary.BigEndian.PutUint64(tsBytes[:], uint64(time.Now().Unix()))
-	psk := aeadPsk(p.Password, pinnedSHA256)
-	clientMac := hmacSha256(psk, []byte("relay-aead-v1-c2s"), []byte(wsKey), tsBytes[:], clientPub)
-	sidRaw := make([]byte, 0, 8+65+32)
-	sidRaw = append(sidRaw, tsBytes[:]...)
-	sidRaw = append(sidRaw, clientPub...)
-	sidRaw = append(sidRaw, clientMac...)
-	sid := base64.RawURLEncoding.EncodeToString(sidRaw)
-
-	var req strings.Builder
-	req.WriteString("GET /ws HTTP/1.1\r\n")
-	req.WriteString("Host: " + hostHdr + "\r\n")
-	req.WriteString("Upgrade: websocket\r\n")
-	req.WriteString("Connection: Upgrade\r\n")
-	req.WriteString("Sec-WebSocket-Key: " + wsKey + "\r\n")
-	req.WriteString("Sec-WebSocket-Version: 13\r\n")
-	req.WriteString("Cookie: _sid=" + sid + "\r\n")
-	req.WriteString("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n\r\n")
-	reqBytes := []byte(req.String())
-	if splitFirst && len(reqBytes) > 4 {
-		if _, err := c.Write(reqBytes[:1]); err != nil {
-			c.Close()
-			return nil, 0, err
-		}
-		time.Sleep(60 * time.Millisecond)
-		if _, err := c.Write(reqBytes[1:]); err != nil {
-			c.Close()
-			return nil, 0, err
-		}
-	} else {
-		if _, err := c.Write(reqBytes); err != nil {
-			c.Close()
-			return nil, 0, err
-		}
-	}
-
-	br := bufio.NewReaderSize(c, 64*1024)
-	res, err := http.ReadResponse(br, nil)
-	if err != nil {
-		c.Close()
-		return nil, 0, err
-	}
-	if res.StatusCode != 101 {
-		c.Close()
-		return nil, res.StatusCode, fmt.Errorf("ws-aead status %d", res.StatusCode)
-	}
-	if strings.TrimSpace(res.Header.Get("Sec-WebSocket-Accept")) != wsAcceptKey(wsKey) {
-		c.Close()
-		return nil, 101, fmt.Errorf("ws-aead accept mismatch")
-	}
-	respSid := extractCookieValue(res.Header.Get("Set-Cookie"), "_sid")
-	respRaw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(respSid, "="))
-	if err != nil || len(respRaw) != 97 {
-		c.Close()
-		return nil, 101, fmt.Errorf("ws-aead bad server sid")
-	}
-	serverPub := respRaw[:65]
-	serverMac := respRaw[65:97]
-	wantMac := hmacSha256(psk, []byte("relay-aead-v1-s2c"), []byte(wsKey), tsBytes[:], clientPub, serverPub)
-	if subtle.ConstantTimeCompare(serverMac, wantMac) != 1 {
-		c.Close()
-		return nil, 101, fmt.Errorf("ws-aead server auth mismatch")
-	}
-	sPub, err := ecdh.P256().NewPublicKey(serverPub)
-	if err != nil {
-		c.Close()
-		return nil, 101, err
-	}
-	shared, err := cPriv.ECDH(sPub)
-	if err != nil {
-		c.Close()
-		return nil, 101, err
-	}
-	aead, err := deriveMuxAead(psk, shared, wsKey, tsBytes[:], true)
-	if err != nil {
-		c.Close()
-		return nil, 101, err
-	}
-	c.SetDeadline(time.Time{})
-	sess := newMuxSession(c, br, true, aead)
-	go sess.readLoop()
-	go sess.keepaliveLoop()
-	_ = t0
-	return sess, 101, nil
+	sh := sha256.New()
+	sh.Write([]byte("relay-reality-v1-sid"))
+	sh.Write([]byte(password))
+	sh.Write(pin)
+	var sid [8]byte
+	copy(sid[:], sh.Sum(nil)[:8])
+	return priv, priv.PublicKey(), sid, nil
 }
 
-func dialPlainAeadMux(p upstream) (*muxSession, int64) {
-	if len(pinnedSHA256) != 32 || len(p.Password) == 0 || plainAeadUnsupported.Load() || os.Getenv("RELAY_NO_AEAD") != "" {
+func dialRealityTLS(ctx context.Context, p upstream) (net.Conn, error) {
+	_, serverPub, shortId, err := deriveRealityKeys(p.Password, pinnedSHA256)
+	if err != nil {
+		return nil, err
+	}
+	dialer := net.Dialer{Timeout: 3500 * time.Millisecond}
+	raw, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(p.Server, strconv.Itoa(p.Port)))
+	if err != nil {
+		return nil, err
+	}
+	tuneTCP(raw)
+	raw.SetDeadline(time.Now().Add(4500 * time.Millisecond))
+
+	var authKey []byte
+	verified := false
+	uCfg := &utls.Config{
+		ServerName:             realityServerName,
+		InsecureSkipVerify:     true,
+		SessionTicketsDisabled: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 || len(authKey) != 32 {
+				return fmt.Errorf("reality: missing certificate")
+			}
+			cert, perr := x509.ParseCertificate(rawCerts[0])
+			if perr != nil {
+				return perr
+			}
+			pub, ok := cert.PublicKey.(ed25519.PublicKey)
+			if !ok {
+				return fmt.Errorf("reality: non-reality server certificate (fallback)")
+			}
+			mac := hmac.New(sha512.New, authKey)
+			mac.Write(pub)
+			if subtle.ConstantTimeCompare(mac.Sum(nil), cert.Signature) != 1 {
+				return fmt.Errorf("reality: temporary certificate signature mismatch")
+			}
+			verified = true
+			return nil
+		},
+	}
+	uConn := utls.UClient(raw, uCfg, utls.HelloChrome_Auto)
+	if err := uConn.BuildHandshakeState(); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("reality build hello: %w", err)
+	}
+	hello := uConn.HandshakeState.Hello
+	ks := uConn.HandshakeState.State13.KeyShareKeys
+	if hello == nil || len(hello.Random) != 32 || ks == nil {
+		raw.Close()
+		return nil, fmt.Errorf("reality: missing TLS 1.3 key shares")
+	}
+	clientPriv := ks.Ecdhe
+	if clientPriv == nil {
+		clientPriv = ks.MlkemEcdhe
+	}
+	if clientPriv == nil {
+		raw.Close()
+		return nil, fmt.Errorf("reality: missing X25519 client key")
+	}
+	shared, err := clientPriv.ECDH(serverPub)
+	if err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("reality ecdh: %w", err)
+	}
+	authKey, err = hkdf.Key(sha256.New, shared, hello.Random[:20], "REALITY", 32)
+	if err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("reality hkdf: %w", err)
+	}
+	block, err := aes.NewCipher(authKey)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	hello.SessionId = make([]byte, 32)
+	if err := uConn.MarshalClientHello(); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("reality marshal hello: %w", err)
+	}
+	if len(hello.Raw) < 71 || hello.Raw[38] != 32 {
+		raw.Close()
+		return nil, fmt.Errorf("reality: unexpected ClientHello layout")
+	}
+	var plain [16]byte
+	plain[0] = 1
+	plain[1] = 8
+	plain[2] = 0
+	plain[3] = 0
+	binary.BigEndian.PutUint32(plain[4:8], uint32(time.Now().Unix()))
+	copy(plain[8:16], shortId[:])
+	sealed := aead.Seal(nil, hello.Random[20:32], plain[:], hello.Raw)
+	copy(hello.SessionId, sealed)
+	copy(hello.Raw[39:71], sealed)
+
+	if err := uConn.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	if !verified {
+		uConn.Close()
+		return nil, fmt.Errorf("reality: server certificate not verified")
+	}
+	uConn.SetDeadline(time.Time{})
+	return uConn, nil
+}
+
+var (
+	muxClientMu    sync.Mutex
+	muxLanes       []*muxSession
+	muxDialWait    chan struct{}
+	muxChanged     = make(chan struct{})
+	muxLaneFilling atomic.Int32
+	muxUnsupported atomic.Bool
+)
+
+func usesReality(p upstream) bool {
+	return p.Scheme == "https" && len(pinnedSHA256) == 32 && len(p.Password) >= 24 && os.Getenv("RELAY_NO_REALITY") == ""
+}
+
+func dialRealityMux(p upstream) (*muxSession, int64) {
+	if !usesReality(p) {
 		return nil, 0
 	}
 	t0 := time.Now()
-	attempts := []struct {
-		host  string
-		split bool
-	}{
-		{"sprinthost.ru", false},
-		{"beget.com", true},
-	}
-	for _, a := range attempts {
-		sess, code, err := dialPlainAeadOnce(p, a.host, a.split)
-		if err == nil {
-			return sess, time.Since(t0).Milliseconds()
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c, err := dialRealityTLS(ctx, p)
+		cancel()
+		if err != nil {
+			diagLog("reality attempt %d failed: %v", attempt+1, err)
+			if strings.Contains(err.Error(), "non-reality server certificate") {
+				return nil, 0
+			}
+			continue
 		}
-		if code == 400 || code == 404 || code == 405 || code == 501 || code == 502 {
-			plainAeadUnsupported.Store(true)
-			diagLog("ws-aead returned %d; falling back to TLS", code)
-			return nil, 0
+		sess, code, uerr := upgradeClientMux(c, p, realityServerName)
+		if uerr != nil {
+			c.Close()
+			diagLog("reality wss-mux upgrade failed (%d): %v", code, uerr)
+			if code == 400 || code == 404 || code == 405 || code == 501 || code == 502 {
+				return nil, 0
+			}
+			continue
 		}
-		diagLog("ws-aead (%s split=%v) failed: %v", a.host, a.split, err)
+		return sess, time.Since(t0).Milliseconds()
 	}
 	return nil, 0
 }
 
-func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int, error) {
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+func requestMuxUpgrade(c net.Conn, p upstream, sniHost, resumeID string) (*bufio.Reader, string, int, error) {
+	timeout := 5 * time.Second
+	if resumeID != "" {
+		timeout = 2300 * time.Millisecond
+	}
+	c.SetDeadline(time.Now().Add(timeout))
 	var keyBytes [16]byte
 	rand.Read(keyBytes[:])
 	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])
@@ -2080,38 +2258,66 @@ func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int,
 	req.WriteString("Connection: Upgrade\r\n")
 	req.WriteString("Sec-WebSocket-Key: " + wsKey + "\r\n")
 	req.WriteString("Sec-WebSocket-Version: 13\r\n")
+	if usesReality(p) {
+		req.WriteString("Sec-WebSocket-Protocol: " + resumeProtocol + "\r\n")
+		if resumeID != "" {
+			req.WriteString("X-Relay-Session: " + resumeID + "\r\n")
+		}
+	}
 	if p.Username != "" {
 		req.WriteString("Authorization: " + auth() + "\r\n")
 	}
 	req.WriteString("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n\r\n")
 	if _, err := io.WriteString(c, req.String()); err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	br := bufio.NewReaderSize(c, 64*1024)
 	res, err := http.ReadResponse(br, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	if res.StatusCode != 101 {
-		return nil, res.StatusCode, fmt.Errorf("ws upgrade status %d", res.StatusCode)
+		return nil, "", res.StatusCode, fmt.Errorf("ws upgrade status %d", res.StatusCode)
 	}
 	if strings.TrimSpace(res.Header.Get("Sec-WebSocket-Accept")) != wsAcceptKey(wsKey) {
-		return nil, res.StatusCode, fmt.Errorf("ws accept mismatch")
+		return nil, "", res.StatusCode, fmt.Errorf("ws accept mismatch")
+	}
+	sessionID := ""
+	if protocol := res.Header.Get("Sec-WebSocket-Protocol"); protocol != "" {
+		sessionID = res.Header.Get("X-Relay-Session")
+		if !usesReality(p) || protocol != resumeProtocol || !validSessionID(sessionID) {
+			return nil, "", res.StatusCode, fmt.Errorf("invalid mux session response")
+		}
+	}
+	if resumeID != "" && resumeID != sessionID {
+		return nil, "", 410, fmt.Errorf("expired mux session")
 	}
 	c.SetDeadline(time.Time{})
-	sess := newMuxSession(c, br, true, nil)
+	return br, sessionID, 101, nil
+}
+
+func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int, error) {
+	br, sessionID, code, err := requestMuxUpgrade(c, p, sniHost, "")
+	if err != nil {
+		return nil, code, err
+	}
+	sess := newMuxSession(c, br, true, sessionID)
 	go sess.readLoop()
 	go sess.keepaliveLoop()
 	return sess, 101, nil
 }
 
 func dialOneMuxLane(p upstream, canCoverSNI bool) (*muxSession, int) {
-	// Primary: Zero-TLS-ClientHello encrypted WebSocket (WS-AEAD-MUX: P-256 ECDH + AES-256-GCM).
-	// Completely invisible to TSPU TLS-ClientHello reassembly/SNI blocks on Beeline & mobile LTE.
-	if sess, ms := dialPlainAeadMux(p); sess != nil {
+	// Primary: Official XTLS-REALITY (uTLS Chrome 133 post-quantum X25519MLKEM768 + real site camouflage)
+	// + 4-lane sharded WSS-MUX inside the authenticated REALITY TLS 1.3 connection.
+	if sess, _ := dialRealityMux(p); sess != nil {
 		tierLocked.Store(true)
-		_ = ms
-		return sess, -2
+		return sess, -3
+	}
+	// A pinned Relay profile must authenticate the REALITY peer on every attempt.
+	// A transient redirect must never permanently downgrade the transport.
+	if usesReality(p) {
+		return nil, -1
 	}
 	var c net.Conn
 	winIdx := -1
@@ -2161,12 +2367,19 @@ func pickLiveMuxLaneLocked() *muxSession {
 		}
 		muxLanes[n] = s
 		n++
+		if s.offline.Load() {
+			continue
+		}
 		sc := s.loadScore()
+		if s.suspectUntil.Load() > time.Now().UnixNano() {
+			sc += 1 << 40
+		}
 		if best == nil || sc < bestScore {
 			best = s
 			bestScore = sc
 		}
 	}
+	clear(muxLanes[n:])
 	muxLanes = muxLanes[:n]
 	return best
 }
@@ -2202,12 +2415,12 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 			muxLanes = append(muxLanes, sess)
 			cnt := len(muxLanes)
 			muxClientMu.Unlock()
-			if winIdx == -2 {
-				diagLog("ws-aead-mux lane %d/%d ready", cnt, muxPoolSize)
+			if winIdx == -3 {
+				diagLog("reality-mux lane %d/%d ready (%s)", cnt, muxPoolSize, realityServerName)
 			} else if winIdx >= 0 && winIdx < len(allTiers) {
 				diagLog("wss-mux lane %d/%d ready via %s", cnt, muxPoolSize, allTiers[winIdx].name)
 			}
-			if cnt < 3 {
+			if cnt < muxPoolSize {
 				go func() {
 					time.Sleep(300 * time.Millisecond)
 					scheduleMuxLaneWarm(p, canCoverSNI)
@@ -2220,14 +2433,37 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 	}()
 }
 
+func notifyMuxChange() {
+	muxClientMu.Lock()
+	close(muxChanged)
+	muxChanged = make(chan struct{})
+	muxClientMu.Unlock()
+}
+
 func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 	muxClientMu.Lock()
 	best := pickLiveMuxLaneLocked()
+	if best == nil && len(muxLanes) >= muxPoolSize {
+		// During an interface handoff, wait for the first successful resume.
+		// Never add an unbounded fifth lane if all four already have streams.
+		wait := time.NewTimer(12 * time.Second)
+		defer wait.Stop()
+		for best == nil && len(muxLanes) >= muxPoolSize {
+			changed := muxChanged
+			muxClientMu.Unlock()
+			select {
+			case <-changed:
+			case <-wait.C:
+				return nil
+			}
+			muxClientMu.Lock()
+			best = pickLiveMuxLaneLocked()
+		}
+	}
 	liveCount := len(muxLanes)
 	if best != nil {
-		score := best.loadScore()
 		muxClientMu.Unlock()
-		if liveCount < muxPoolSize && (liveCount < 2 || score > 0) {
+		if liveCount < muxPoolSize {
 			scheduleMuxLaneWarm(p, canCoverSNI)
 		}
 		return best
@@ -2258,13 +2494,18 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 	if sess == nil {
 		return nil
 	}
-	if winIdx == -2 {
-		diagLog("ws-aead-mux active (zero-TLS P-256+AES-256-GCM)")
+	if winIdx == -3 {
+		diagLog("reality-mux active (uTLS Chrome 133 -> %s)", realityServerName)
 	} else if winIdx >= 0 && winIdx < len(allTiers) {
 		diagLog("wss-mux active via %s", allTiers[winIdx].name)
 	}
 	muxClientMu.Lock()
-	pickLiveMuxLaneLocked()
+	existing := pickLiveMuxLaneLocked()
+	if len(muxLanes) >= muxPoolSize {
+		muxClientMu.Unlock()
+		sess.closeAll()
+		return existing
+	}
 	muxLanes = append(muxLanes, sess)
 	muxClientMu.Unlock()
 	scheduleMuxLaneWarm(p, canCoverSNI)
@@ -2282,6 +2523,9 @@ func handle(c net.Conn) {
 		return
 	}
 	isSocks := !cfg.Remote && prefix[0] == 5
+	if isSocks && cfg.LocalToken != "" {
+		return // Only the Android parent may use its private HTTP bridge.
+	}
 	var host string
 	var port int
 	var req *http.Request
@@ -2313,6 +2557,14 @@ func handle(c net.Conn) {
 		if e != nil {
 			return
 		}
+		if !cfg.Remote && cfg.LocalToken != "" {
+			got := req.Header.Get("Proxy-Authorization")
+			if subtle.ConstantTimeCompare([]byte(got), []byte("Bearer "+cfg.LocalToken)) != 1 {
+				io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+				return
+			}
+			req.Header.Del("Proxy-Authorization")
+		}
 		if cfg.Remote {
 			wantAuth := []byte(auth())
 			if req.Method == "GET" && req.URL.Path == "/ws" && strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
@@ -2323,11 +2575,42 @@ func handle(c net.Conn) {
 					fmt.Fprintf(c, "HTTP/1.1 404 Not Found\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(nginx404Body), nginx404Body)
 					return
 				}
-				accept := wsAcceptKey(req.Header.Get("Sec-WebSocket-Key"))
-				fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+				key := req.Header.Get("Sec-WebSocket-Key")
+				keyBytes, keyErr := base64.StdEncoding.DecodeString(key)
+				if keyErr != nil || len(keyBytes) != 16 || req.Header.Get("Sec-WebSocket-Version") != "13" {
+					return
+				}
+				var resumed *resumeLane
+				sessionID, headers := "", ""
+				if req.Header.Get("Sec-WebSocket-Protocol") == resumeProtocol {
+					sessionID = req.Header.Get("X-Relay-Session")
+					if sessionID == "" {
+						sessionID = newSessionID()
+					} else {
+						lane, found := remoteLanes.Load(sessionID)
+						if !validSessionID(sessionID) || !found {
+							io.WriteString(c, "HTTP/1.1 410 Gone\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+							return
+						}
+						resumed = lane.(*resumeLane)
+					}
+					headers = "Sec-WebSocket-Protocol: " + resumeProtocol + "\r\nX-Relay-Session: " + sessionID + "\r\n"
+				}
+				if _, err := fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n%s\r\n", wsAcceptKey(key), headers); err != nil {
+					return
+				}
 				limit.N = 1 << 62
 				c.SetDeadline(time.Time{})
-				sess := newMuxSession(c, br, false, nil)
+				if resumed != nil {
+					if w := resumed.attach(c, br); w != nil {
+						<-w.done
+					}
+					return
+				}
+				sess := newMuxSession(c, br, false, sessionID)
+				if sessionID != "" {
+					go sess.keepaliveLoop()
+				}
 				sess.readLoop()
 				return
 			}
@@ -2390,102 +2673,6 @@ func handle(c net.Conn) {
 	}()
 	relayStream(c, in, peer, &clientHalfClosed)
 }
-type prefixConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (p *prefixConn) Read(b []byte) (int, error) {
-	return p.r.Read(b)
-}
-
-func sendNginx404(c net.Conn) {
-	fmt.Fprintf(c, "HTTP/1.1 404 Not Found\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(nginx404Body), nginx404Body)
-}
-
-func handlePlainWS(c net.Conn, rawBr *bufio.Reader) {
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(15 * time.Second))
-	limit := &io.LimitedReader{R: rawBr, N: 65536}
-	br := bufio.NewReaderSize(limit, 64*1024)
-	req, err := http.ReadRequest(br)
-	if err != nil {
-		return
-	}
-	if req.Method != "GET" || req.URL.Path != "/ws" || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") || len(pinnedSHA256) != 32 {
-		sendNginx404(c)
-		return
-	}
-	wsKey := strings.TrimSpace(req.Header.Get("Sec-WebSocket-Key"))
-	sid := extractCookieValue(req.Header.Get("Cookie"), "_sid")
-	sidRaw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(sid, "="))
-	if err != nil || len(sidRaw) != 105 || wsKey == "" {
-		sendNginx404(c)
-		return
-	}
-	tsBytes := sidRaw[:8]
-	clientPub := sidRaw[8:73]
-	clientMac := sidRaw[73:105]
-	ts := int64(binary.BigEndian.Uint64(tsBytes))
-	diff := time.Now().Unix() - ts
-	if diff < -300 || diff > 300 {
-		sendNginx404(c)
-		return
-	}
-	psk := aeadPsk(cfg.Proxy.Password, pinnedSHA256)
-	wantMac := hmacSha256(psk, []byte("relay-aead-v1-c2s"), []byte(wsKey), tsBytes, clientPub)
-	if subtle.ConstantTimeCompare(clientMac, wantMac) != 1 {
-		sendNginx404(c)
-		return
-	}
-	cPub, err := ecdh.P256().NewPublicKey(clientPub)
-	if err != nil {
-		sendNginx404(c)
-		return
-	}
-	sPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return
-	}
-	serverPub := sPriv.PublicKey().Bytes()
-	shared, err := sPriv.ECDH(cPub)
-	if err != nil {
-		return
-	}
-	aead, err := deriveMuxAead(psk, shared, wsKey, tsBytes, false)
-	if err != nil {
-		return
-	}
-	serverMac := hmacSha256(psk, []byte("relay-aead-v1-s2c"), []byte(wsKey), tsBytes, clientPub, serverPub)
-	respRaw := make([]byte, 0, 97)
-	respRaw = append(respRaw, serverPub...)
-	respRaw = append(respRaw, serverMac...)
-	respSid := base64.RawURLEncoding.EncodeToString(respRaw)
-
-	fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\nSet-Cookie: _sid=%s; Path=/; HttpOnly\r\n\r\n", wsAcceptKey(wsKey), respSid)
-	limit.N = 1 << 62
-	c.SetDeadline(time.Time{})
-	sess := newMuxSession(c, br, false, aead)
-	sess.readLoop()
-}
-
-func handleRemoteConn(raw net.Conn, tlsCfg *tls.Config) {
-	tuneTCP(raw)
-	raw.SetDeadline(time.Now().Add(15 * time.Second))
-	br := bufio.NewReaderSize(raw, 64*1024)
-	b, err := br.Peek(1)
-	if err != nil {
-		raw.Close()
-		return
-	}
-	if b[0] == 0x16 {
-		tc := tls.Server(&prefixConn{Conn: raw, r: br}, tlsCfg)
-		handle(tc)
-		return
-	}
-	handlePlainWS(raw, br)
-}
-
 func main() {
 	key := "server.key"
 	input := os.Stdin
@@ -2496,8 +2683,17 @@ func main() {
 		check(err)
 		defer input.Close()
 	}
-	check(json.NewDecoder(input).Decode(&cfg))
-	initPinnedCert()
+	decoder := json.NewDecoder(input)
+	check(decoder.Decode(&cfg))
+	child := len(os.Args) > 1 && os.Args[1] == "child"
+	managed := len(os.Args) > 1 && os.Args[1] == "managed"
+	if managed && (cfg.Remote || cfg.Port < 1 || cfg.Port > 65535) {
+		os.Exit(1)
+	}
+	if child && (cfg.Remote || cfg.Port != 0 || len(cfg.LocalToken) < 32) {
+		os.Exit(1)
+	}
+	check(initPinnedCert())
 	for i := range cfg.Rules {
 		cfg.Rules[i].init()
 	}
@@ -2517,7 +2713,19 @@ func main() {
 			sum := sha256.Sum256(cert.Certificate[0])
 			pinnedSHA256 = sum[:]
 		}
-		tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		realityPriv, _, realitySid, rerr := deriveRealityKeys(cfg.Proxy.Password, pinnedSHA256)
+		check(rerr)
+		realityCfg := &reality.Config{
+			DialContext:            dialRealityTarget,
+			Show:                   os.Getenv("RELAY_REALITY_DEBUG") == "1",
+			Type:                   "tcp",
+			Dest:                   realityDest,
+			ServerNames:            map[string]bool{realityServerName: true},
+			SessionTicketsDisabled: true,
+			PrivateKey:             realityPriv,
+			MaxTimeDiff:            5 * time.Minute,
+			ShortIds:               map[[8]byte]bool{realitySid: true},
+		}
 		ports := []int{cfg.Port}
 		seen := map[int]bool{cfg.Port: true}
 		for _, ep := range cfg.ExtraPorts {
@@ -2528,9 +2736,9 @@ func main() {
 		}
 		var listeners []net.Listener
 		for _, pt := range ports {
-			ln, err := net.Listen("tcp", ":"+strconv.Itoa(pt))
+			rawLn, err := net.Listen("tcp", ":"+strconv.Itoa(pt))
 			check(err)
-			listeners = append(listeners, ln)
+			listeners = append(listeners, reality.NewListener(rawLn, realityCfg))
 		}
 		for i := 1; i < len(listeners); i++ {
 			go func(ln net.Listener) {
@@ -2539,7 +2747,7 @@ func main() {
 					if err != nil {
 						return
 					}
-					go handleRemoteConn(c, tlsCfg)
+					go handle(c)
 				}
 			}(listeners[i])
 		}
@@ -2548,11 +2756,26 @@ func main() {
 			if err != nil {
 				return
 			}
-			go handleRemoteConn(c, tlsCfg)
+			go handle(c)
 		}
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	check(err)
+	if child || managed {
+		// The parent keeps stdin open. EOF also covers abrupt process death.
+		// READY is written only once the real listener owns the requested port.
+		cfg.Port = l.Addr().(*net.TCPAddr).Port
+		fmt.Printf("READY %d\n", cfg.Port)
+		go func() {
+			cmd := bufio.NewScanner(io.MultiReader(decoder.Buffered(), input))
+			for cmd.Scan() {
+				if cmd.Text() == "network" {
+					refreshNetwork()
+				}
+			}
+			l.Close()
+		}()
+	}
 	for {
 		c, e := l.Accept()
 		if e != nil {
