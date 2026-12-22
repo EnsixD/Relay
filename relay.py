@@ -32,7 +32,10 @@ SETTINGS = ROOT / 'proxy.json'
 STATUS = ROOT / 'status.json'
 PID = ROOT / 'process.json'
 RELAY_LINK_PREFIX = 'relay://v1/'
-LABEL_DIGEST = 'JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ'
+LABEL_DIGESTS = {
+    'JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ',
+    '5LYLZDgxxuTMRZlWlu7fcb8LEFjc7Q18qT2SNyWSPQw',
+}
 LOCAL = '127.0.0.1'
 MARK = '# Managed by Relay AI\n'
 APPS = {
@@ -174,7 +177,7 @@ def proxy_label(proxy):
         return ''
     endpoint = f"{proxy['scheme']}://{proxy['server'].lower()}:{proxy['server_port']}"
     digest = base64.urlsafe_b64encode(hashlib.sha256(endpoint.encode('utf-8')).digest()).decode('ascii').rstrip('=')
-    return 'RelayProxy' if digest == LABEL_DIGEST else ''
+    return 'RelayProxy' if digest in LABEL_DIGESTS else ''
 
 def vps_link(proxy, compact=False):
     pin_raw = None

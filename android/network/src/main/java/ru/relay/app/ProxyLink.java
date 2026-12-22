@@ -16,7 +16,9 @@ final class ProxyLink {
     static String label(String scheme,String host,int port)throws Exception{
         String endpoint=scheme+"://"+host.toLowerCase(java.util.Locale.ROOT)+":"+port;
         byte[] digest=MessageDigest.getInstance("SHA-256").digest(endpoint.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return ENCODE.encodeToString(digest).equals("JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ")?"RelayProxy":"";
+        String d=ENCODE.encodeToString(digest);
+        return (d.equals("JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ")
+                ||d.equals("5LYLZDgxxuTMRZlWlu7fcb8LEFjc7Q18qT2SNyWSPQw"))?"RelayProxy":"";
     }
 
     private static String escape(String text)throws Exception{

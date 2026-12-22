@@ -171,7 +171,7 @@ if [ "$(id -u)" = 0 ]; then
  chmod 755 "$dir" relay-net
  chmod 644 server.crt
  sed -i '/^StandardInput=/d' "$unit"
- sed -i "/^\[Service\]/a DynamicUser=yes\\nPrivateTmp=yes\\nProtectSystem=strict\\nProtectHome=yes\\nLoadCredential=server.key:$dir/server.key\\nLoadCredential=config.json:$dir/config.json" "$unit"
+ sed -i "/^\[Service\]/a DynamicUser=yes\\nAmbientCapabilities=CAP_NET_BIND_SERVICE\\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\\nPrivateTmp=yes\\nProtectSystem=strict\\nProtectHome=yes\\nLoadCredential=server.key:$dir/server.key\\nLoadCredential=config.json:$dir/config.json" "$unit"
 fi
 ctl daemon-reload
 ctl enable --now relay-ai-proxy.service >/dev/null || exit 75
@@ -187,8 +187,8 @@ def setup(info,req,root):
     if not req.get('install'):
         raise Problem('Подтвердите установку HTTPS-прокси на VPS.')
     port=str(req.get('proxyPort',''))
-    if not port.isdecimal() or not 1024<=int(port)<=65535 or int(port)==info['server_port']:
-        raise Problem('Выберите свободный порт от 1024 до 65535, отличный от SSH.')
+    if not port.isdecimal() or not (int(port)==443 or 1024<=int(port)<=65535) or int(port)==info['server_port']:
+        raise Problem('Выберите порт 443 или свободный порт от 1024 до 65535, отличный от SSH.')
     key=scan(info)
     if req.get('fingerprint')!=key['fingerprint']:
         raise Problem('Ключ сервера изменился. Повторно сверьте отпечаток с данными VPS.')

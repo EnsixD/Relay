@@ -14,7 +14,8 @@ public partial class App : System.Windows.Application
             && int.TryParse(e.Args[1], out int parentPid))
         {
             int proxyPort = (e.Args.Length >= 4 && int.TryParse(e.Args[3], out int pp)) ? pp : 0;
-            ProxyEngine.RunWinwsHost(parentPid, e.Args[2], proxyPort);
+            string? proxyHost = e.Args.Length >= 5 ? e.Args[4] : null;
+            ProxyEngine.RunWinwsHost(parentPid, e.Args[2], proxyPort, proxyHost);
             Environment.Exit(0);
             return;
         }

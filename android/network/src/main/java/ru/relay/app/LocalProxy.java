@@ -53,6 +53,10 @@ final class LocalProxy implements Closeable {
     private volatile boolean tierLocked;
     private final Object raceGate=new Object();
     private CountDownLatch activeRace;
+    private final Object muxLock=new Object();
+    private volatile MuxClient muxClient;
+    private CountDownLatch muxDialLatch;
+    private volatile boolean muxUnsupported;
     private final Object warmLock=new Object();
     private final ArrayDeque<WarmTls> warmPool=new ArrayDeque<>();
     private final AtomicInteger warmFilling=new AtomicInteger();
@@ -74,12 +78,22 @@ final class LocalProxy implements Closeable {
         proxy=p;routes=r;
         if(changed){
             tierLocked=false;
+            muxUnsupported=false;
             resetConnections();
         }
     }
     void resetConnections(){
+        closeMux();
         clearWarmPool();
         for(Socket s:sockets)drop(s);
+    }
+    private void closeMux(){
+        MuxClient old;
+        synchronized(muxLock){
+            old=muxClient;
+            muxClient=null;
+        }
+        if(old!=null)old.close();
     }
     private void clearWarmPool(){
         List<Socket> stale=new ArrayList<>();
@@ -435,6 +449,133 @@ final class LocalProxy implements Closeable {
         Exception ex=lastErr.get();
         throw ex!=null?ex:new SocketTimeoutException("Hedged TLS failed");
     }
+    private Socket dialDiscoveryTls(JSONObject proxy,String host,int remote,boolean isCheck)throws Exception{
+        boolean pinned=isPinned(proxy);
+        int[] tiers=tierOrder(pinned,host);
+        if(tiers.length==0)throw new SocketTimeoutException("Proxy handshake failed");
+        Exception lastErrFinal=null;
+        for(int round=0;round<2;round++){
+            if(isCheck&&checkAborted)throw new IOException("aborted");
+            final int extra=round*45;
+            CountDownLatch done=new CountDownLatch(1);
+            AtomicReference<Socket> winner=new AtomicReference<>();
+            AtomicReference<Exception> fatal=new AtomicReference<>();
+            AtomicReference<Exception> lastErr=new AtomicReference<>();
+            AtomicInteger remaining=new AtomicInteger(tiers.length);
+            Set<Socket> raceSockets=ConcurrentHashMap.newKeySet();
+            List<Future<?>> futures=new ArrayList<>(tiers.length);
+            for(int i=0;i<tiers.length;i++){
+                final int idx=i;
+                final int tier=tiers[i];
+                futures.add(pool.submit(()->{
+                    try{
+                        if(idx>0&&done.await(idx*280L,TimeUnit.MILLISECONDS))return;
+                        if(done.getCount()==0||(isCheck&&checkAborted))return;
+                        Socket s=openTlsOnly(proxy,host,remote,tier,extra,3500,3400+extra,isCheck,raceSockets);
+                        if(winner.compareAndSet(null,s)){
+                            raceSockets.remove(s);
+                            preferredTier=tier;
+                            tierLocked=true;
+                            done.countDown();
+                        }else{
+                            raceSockets.remove(s);
+                            drop(s);
+                        }
+                    }catch(Exception ex){
+                        lastErr.set(ex);
+                        if(isFatalHandshakeError(ex)){
+                            fatal.compareAndSet(null,ex);
+                            done.countDown();
+                        }
+                    }finally{
+                        if(remaining.decrementAndGet()==0)done.countDown();
+                    }
+                }));
+            }
+            try{done.await(6800,TimeUnit.MILLISECONDS);}
+            finally{
+                for(Future<?> f:futures)f.cancel(true);
+                Socket w=winner.get();
+                for(Socket rs:raceSockets)if(rs!=w)drop(rs);
+                raceSockets.clear();
+            }
+            Socket w=winner.get();
+            if(w!=null)return w;
+            if(fatal.get()!=null)throw fatal.get();
+            lastErrFinal=lastErr.get();
+        }
+        throw lastErrFinal!=null?lastErrFinal:new SocketTimeoutException("Proxy handshake failed");
+    }
+    private MuxClient getMuxClient(JSONObject proxy,String host,int remote,boolean isCheck)throws Exception{
+        if(muxUnsupported)return null;
+        CountDownLatch myLatch=null;
+        CountDownLatch waitLatch=null;
+        synchronized(muxLock){
+            if(muxClient!=null&&muxClient.isAlive())return muxClient;
+            if(muxDialLatch!=null){
+                waitLatch=muxDialLatch;
+            }else{
+                myLatch=new CountDownLatch(1);
+                muxDialLatch=myLatch;
+            }
+        }
+        if(waitLatch!=null){
+            try{waitLatch.await(15,TimeUnit.SECONDS);}
+            catch(InterruptedException ie){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+            synchronized(muxLock){
+                if(muxClient!=null&&muxClient.isAlive())return muxClient;
+            }
+            if(muxUnsupported)return null;
+            throw new SocketTimeoutException("Proxy handshake failed");
+        }
+        try{
+            Socket tls=null;
+            boolean pinned=isPinned(proxy);
+            if(tierLocked){
+                int pref=preferredTier;
+                if(pref>=0&&pref<SplitTlsSocket.MODE_COUNT&&SplitTlsSocket.isModeApplicable(pref,pinned,host)){
+                    try{tls=dialHedgedTls(proxy,host,remote,pref,isCheck);}
+                    catch(Exception ex){
+                        if(isFatalHandshakeError(ex))throw ex;
+                        tierLocked=false;
+                    }
+                }
+            }
+            if(tls==null){
+                tls=dialDiscoveryTls(proxy,host,remote,isCheck);
+            }
+            String hostHdr=(tls instanceof SplitTlsSocket)?((SplitTlsSocket)tls).coverSni():null;
+            if(hostHdr==null||hostHdr.isEmpty())hostHdr=host;
+            String username=proxy.optString("username"),password=proxy.optString("password");
+            String authHdr=username.isEmpty()?"":"Basic "+Base64.getEncoder().encodeToString((username+":"+password).getBytes(StandardCharsets.UTF_8));
+            MuxClient mc;
+            try{
+                mc=new MuxClient(tls,hostHdr,authHdr);
+            }catch(MuxClient.UnsupportedMuxException unsup){
+                drop(tls);
+                muxUnsupported=true;
+                return null;
+            }catch(Exception ex){
+                drop(tls);
+                throw ex;
+            }
+            checkSockets.remove(tls);
+            if(this.proxy!=proxy||server.isClosed()){
+                mc.close();
+                throw new IOException("Proxy closed");
+            }
+            synchronized(muxLock){
+                if(muxClient!=null&&muxClient!=mc)muxClient.close();
+                muxClient=mc;
+            }
+            return mc;
+        }finally{
+            synchronized(muxLock){
+                if(muxDialLatch==myLatch)muxDialLatch=null;
+            }
+            myLatch.countDown();
+        }
+    }
     private Socket connect(String target,int port)throws Exception{
         return connect(target,port,7000,9000,false);
     }
@@ -449,6 +590,28 @@ final class LocalProxy implements Closeable {
         String scheme=proxy.getString("scheme");
         if(!"https".equals(scheme)){
             return connectOnce(proxy,scheme,host,remote,target,port,connectMs,readMs,-1,isCheck,null);
+        }
+        // 0. Preferred: single-connection multiplexed obfuscated WebSocket over TLS (WSS-MUX v1)
+        if(!muxUnsupported){
+            String hp=(target.contains(":")?"["+target+"]":target)+":"+port;
+            for(int attempt=0;attempt<2;attempt++){
+                MuxClient mc=getMuxClient(proxy,host,remote,isCheck);
+                if(mc==null)break;
+                try{
+                    long rttStart=isCheck?System.nanoTime():0L;
+                    Socket st=mc.openStream(hp,Math.min(Math.max(readMs,8000),15000));
+                    if(isCheck)lastRttMs=Math.max(1L,(System.nanoTime()-rttStart)/1_000_000L);
+                    sockets.add(st);
+                    return st;
+                }catch(Exception ex){
+                    if(isFatalHandshakeError(ex))throw ex;
+                    if(!mc.isAlive()){
+                        synchronized(muxLock){if(muxClient==mc)muxClient=null;}
+                        if(attempt==0)continue;
+                    }
+                    throw ex;
+                }
+            }
         }
         // 1. Instant warm TLS pool hit (0ms TLS handshake)
         if(!isCheck){
@@ -519,64 +682,10 @@ final class LocalProxy implements Closeable {
             throw new SocketTimeoutException("Proxy handshake failed");
         }
         try{
-            int[] tiers=tierOrder(pinned,host);
-            if(tiers.length==0)throw new SocketTimeoutException("Proxy handshake failed");
-            Exception lastErrFinal=null;
-            for(int round=0;round<2;round++){
-                if(isCheck&&checkAborted)throw new IOException("aborted");
-                final int extra=round*45;
-                CountDownLatch done=new CountDownLatch(1);
-                AtomicReference<Socket> winner=new AtomicReference<>();
-                AtomicReference<Exception> fatal=new AtomicReference<>();
-                AtomicReference<Exception> lastErr=new AtomicReference<>();
-                AtomicInteger remaining=new AtomicInteger(tiers.length);
-                Set<Socket> raceSockets=ConcurrentHashMap.newKeySet();
-                List<Future<?>> futures=new ArrayList<>(tiers.length);
-                for(int i=0;i<tiers.length;i++){
-                    final int idx=i;
-                    final int tier=tiers[i];
-                    futures.add(pool.submit(()->{
-                        try{
-                            if(idx>0&&done.await(idx*280L,TimeUnit.MILLISECONDS))return;
-                            if(done.getCount()==0||(isCheck&&checkAborted))return;
-                            Socket s=openTlsOnly(proxy,host,remote,tier,extra,3500,3400+extra,isCheck,raceSockets);
-                            if(winner.compareAndSet(null,s)){
-                                raceSockets.remove(s);
-                                preferredTier=tier;
-                                tierLocked=true;
-                                done.countDown();
-                            }else{
-                                raceSockets.remove(s);
-                                drop(s);
-                            }
-                        }catch(Exception ex){
-                            lastErr.set(ex);
-                            if(isFatalHandshakeError(ex)){
-                                fatal.compareAndSet(null,ex);
-                                done.countDown();
-                            }
-                        }finally{
-                            if(remaining.decrementAndGet()==0)done.countDown();
-                        }
-                    }));
-                }
-                try{done.await(6800,TimeUnit.MILLISECONDS);}
-                finally{
-                    for(Future<?> f:futures)f.cancel(true);
-                    Socket w=winner.get();
-                    for(Socket rs:raceSockets)if(rs!=w)drop(rs);
-                    raceSockets.clear();
-                }
-                Socket w=winner.get();
-                if(w!=null){
-                    scheduleWarmRefill(proxy,host,remote);
-                    try{return sendHttpsConnect(w,proxy,target,port,Math.min(readMs,5500),isCheck);}
-                    catch(Exception cex){drop(w);throw cex;}
-                }
-                if(fatal.get()!=null)throw fatal.get();
-                lastErrFinal=lastErr.get();
-            }
-            throw lastErrFinal!=null?lastErrFinal:new SocketTimeoutException("Proxy handshake failed");
+            Socket w=dialDiscoveryTls(proxy,host,remote,isCheck);
+            scheduleWarmRefill(proxy,host,remote);
+            try{return sendHttpsConnect(w,proxy,target,port,Math.min(readMs,5500),isCheck);}
+            catch(Exception cex){drop(w);throw cex;}
         }finally{
             synchronized(raceGate){
                 if(activeRace==myRace)activeRace=null;
@@ -681,7 +790,7 @@ final class LocalProxy implements Closeable {
             if(status.matches("HTTP/1\\.[01] 200.*")){
                 return new CheckResult(readIpBody(in),rttMs);
             }
-            if(!status.matches("HTTP/1\\.[01] (400|405|501).*"))throw new CheckTargetException();
+            if(!status.matches("HTTP/1\\.[01] (400|404|405|501).*"))throw new CheckTargetException();
             return null;
         }finally{
             drop(s);
@@ -693,7 +802,36 @@ final class LocalProxy implements Closeable {
         String server=p.getString("server");
         int remote=p.getInt("server_port");
         if("https".equals(scheme)){
-            // 2-round staggered LTE-safe carrier race across hosting/fronting & split TLS tiers.
+            // Preferred: establish & verify single-connection WSS-MUX v1 session (reused by all apps).
+            if(!muxUnsupported){
+                MuxClient mc=getMuxClient(p,server,remote,true);
+                if(mc!=null){
+                    long rttStart=System.nanoTime();
+                    try(Socket plain=mc.openStream(host+":80",8000)){
+                        plain.setSoTimeout(7000);
+                        OutputStream out=plain.getOutputStream();
+                        InputStream in=new BufferedInputStream(plain.getInputStream(),8192);
+                        send(out,"GET / HTTP/1.0\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
+                        String status=line(in);
+                        long rttMs=Math.max(1L,(System.nanoTime()-rttStart)/1_000_000L);
+                        if(status.contains(" 407 "))throw new ProtocolException("407");
+                        if(!status.matches("HTTP/1\\.[01] 200.*"))throw new CheckTargetException();
+                        return new CheckResult(readIpBody(in),rttMs);
+                    }catch(CheckTargetException cte){
+                        throw cte;
+                    }catch(Exception ex){
+                        if(isFatalHandshakeError(ex))throw ex;
+                        if(!mc.isAlive()){
+                            synchronized(muxLock){if(muxClient==mc)muxClient=null;}
+                        }
+                        throw ex;
+                    }finally{
+                        for(Socket s:checkSockets)drop(s);
+                        checkSockets.clear();
+                    }
+                }
+            }
+            // Fallback for older servers without /ws: 2-round staggered LTE-safe carrier race.
             int[] tiers=tierOrder(isPinned(p),server);
             Exception lastErrFinal=null;
             boolean useFallbackConnect=false;
@@ -776,7 +914,7 @@ final class LocalProxy implements Closeable {
                 if(status.matches("HTTP/1\\.[01] 200.*")){
                     return new CheckResult(readIpBody(in),rttMs);
                 }
-                if(!status.matches("HTTP/1\\.[01] (400|405|501).*"))throw new CheckTargetException();
+                if(!status.matches("HTTP/1\\.[01] (400|404|405|501).*"))throw new CheckTargetException();
             }finally{
                 drop(s);
             }

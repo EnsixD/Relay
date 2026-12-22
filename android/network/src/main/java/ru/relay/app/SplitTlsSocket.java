@@ -32,6 +32,7 @@ final class SplitTlsSocket extends Socket {
     private final InputStream rawIn;
     private final OutputStream rawOut;
     private final SSLEngine engine;
+    private final String coverSniUsed;
     private final Object engineLock = new Object();
     private final Object readLock = new Object();
     private final Object writeLock = new Object();
@@ -61,7 +62,7 @@ final class SplitTlsSocket extends Socket {
         }
     }
 
-    private static String coverSniForMode(int mode) {
+    static String coverSniForMode(int mode) {
         switch (mode) {
             case MODE_TLS13_REC5_SPRINT_90:
             case MODE_TLS13_REC5_SPRINT_180:
@@ -120,6 +121,7 @@ final class SplitTlsSocket extends Socket {
         this.rawOut = raw.getOutputStream();
 
         String coverSni = (pinned && isIpLiteral(host)) ? coverSniForMode(mode) : null;
+        this.coverSniUsed = coverSni;
         String peerHost = coverSni != null ? coverSni : host;
         this.engine = ctx.createSSLEngine(peerHost, port);
         this.engine.setUseClientMode(true);
@@ -490,6 +492,8 @@ final class SplitTlsSocket extends Socket {
         closed = true;
         try { raw.close(); } catch (IOException ignored) {}
     }
+
+    String coverSni() { return coverSniUsed; }
 
     @Override public InputStream getInputStream() { return tlsIn; }
     @Override public OutputStream getOutputStream() { return tlsOut; }

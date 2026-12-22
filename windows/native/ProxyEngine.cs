@@ -72,7 +72,11 @@ public sealed class ProxyEngine
     public static readonly ProxyEngine Instance = new();
 
     private const string RelayLinkPrefix = "relay://v1/";
-    private const string LabelDigest = "JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ";
+    private static readonly string[] LabelDigests =
+    [
+        "JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ",
+        "5LYLZDgxxuTMRZlWlu7fcb8LEFjc7Q18qT2SNyWSPQw",
+    ];
     private const string InternetSettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     private const string BypassList = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
 
@@ -211,6 +215,7 @@ public sealed class ProxyEngine
     private Process? _core;
     private Process? _winws;
     private string? _winwsStopFile;
+    private string? _winwsTarget;
     private int _port;
     private bool _paused;
     private volatile bool _shuttingDown;
@@ -242,10 +247,29 @@ public sealed class ProxyEngine
     public string ProxyName => _proxy is null ? "" : GetLabel(_proxy.Scheme, _proxy.Server, _proxy.ServerPort);
     public event Action? ConnectionDropped;
 
-    private static string BuildWinwsArgs(int proxyPort)
+    private static string? WriteUpstreamIpset(string dir, string? proxyHost)
     {
+        if (string.IsNullOrWhiteSpace(proxyHost)) return null;
+        if (!IPAddress.TryParse(proxyHost.Trim(), out var ip)) return null;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "winws-upstream.ipset");
+            var cidr = ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"{ip}/128\n" : $"{ip}/32\n";
+            File.WriteAllText(path, cidr, new UTF8Encoding(false));
+            return path;
+        }
+        catch { return null; }
+    }
+
+    private static string BuildWinwsArgs(int proxyPort, string? upstreamIpsetPath = null)
+    {
+        // On standard port 443, NEVER intercept global HTTPS traffic: only enable the
+        // Relay Upstream desync rule when strictly scoped to the VPS IP via --ipset.
+        bool addRelayUpstream = proxyPort is > 0 and <= 65535
+            && (proxyPort != 443 || !string.IsNullOrEmpty(upstreamIpsetPath));
         var tcpPorts = new List<int> { 2053, 2083, 2087, 2096, 8443 };
-        if (proxyPort is > 0 and <= 65535 && !tcpPorts.Contains(proxyPort))
+        if (addRelayUpstream && !tcpPorts.Contains(proxyPort))
             tcpPorts.Insert(0, proxyPort);
         var sb = new StringBuilder();
         sb.Append($"--wf-tcp-out={string.Join(',', tcpPorts)} ");
@@ -266,11 +290,13 @@ public sealed class ProxyEngine
         sb.Append("--hostlist-domains=discord.media ");
         sb.Append("--payload=tls_client_hello ");
         sb.Append("--lua-desync=multisplit:pos=1:seqovl=681:seqovl_pattern=tls_google");
-        if (proxyPort is > 0 and <= 65535)
+        if (addRelayUpstream)
         {
             sb.Append(" --new ");
             sb.Append("--name=\"Relay Upstream\" ");
             sb.Append($"--filter-tcp={proxyPort} ");
+            if (!string.IsNullOrEmpty(upstreamIpsetPath))
+                sb.Append($"--ipset=\"{upstreamIpsetPath}\" ");
             sb.Append("--out-range=-n4 ");
             sb.Append("--payload=tls_client_hello ");
             sb.Append("--lua-desync=multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda");
@@ -428,7 +454,7 @@ public sealed class ProxyEngine
     {
         var endpoint = $"{scheme.ToLowerInvariant()}://{host.ToLowerInvariant()}:{port}";
         var digest = Base64UrlEncode(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint)));
-        return digest == LabelDigest ? "RelayProxy" : "";
+        return Array.IndexOf(LabelDigests, digest) >= 0 ? "RelayProxy" : "";
     }
 
     private static string Base64UrlEncode(byte[] bytes) =>
@@ -904,7 +930,7 @@ public sealed class ProxyEngine
     {
         if (_routes.DiscordVoice && proposed.Scheme == "https")
         {
-            await Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, requireCore: false, waitReady: true)).ConfigureAwait(false);
+            await Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, proposed.Server, requireCore: false, waitReady: true)).ConfigureAwait(false);
         }
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         _activeCheckCts = cts;
@@ -926,7 +952,7 @@ public sealed class ProxyEngine
                 SetSystemProxy(_routes.SystemProxy ? trialPort : null);
             }
             WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, null, res);
-            if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, requireCore: true, waitReady: false));
+            if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, proposed.Server, requireCore: true, waitReady: false));
             return res;
         }
         catch (Exception ex)
@@ -949,7 +975,7 @@ public sealed class ProxyEngine
         lock (_gate) { _paused = false; }
         if (preStartWinws && _routes.DiscordVoice && proxySnap.Scheme == "https")
         {
-            await Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, requireCore: false, waitReady: true), externalCt).ConfigureAwait(false);
+            await Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, proxySnap.Server, requireCore: false, waitReady: true), externalCt).ConfigureAwait(false);
         }
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
         cts.CancelAfter(TimeSpan.FromSeconds(25));
@@ -992,7 +1018,7 @@ public sealed class ProxyEngine
                 SetSystemProxy(_routes.SystemProxy ? port : null);
             }
             WriteDiagnosticLog("ConnectOrCheck", _proxy, port, null, res);
-            if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, requireCore: true, waitReady: false));
+            if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, proxySnap.Server, requireCore: true, waitReady: false));
             return res;
         }
         catch (Exception ex)
@@ -1091,6 +1117,7 @@ public sealed class ProxyEngine
         File.WriteAllText(_routesPath, JsonSerializer.Serialize(_routes));
         bool wantWinws = false;
         int proxyPort = 0;
+        string? proxyHost = null;
         lock (_gate)
         {
             if (_proxy is not null && !_paused)
@@ -1100,6 +1127,7 @@ public sealed class ProxyEngine
                 SetSystemProxy(_routes.SystemProxy ? _port : null);
                 wantWinws = _routes.DiscordVoice;
                 proxyPort = _proxy.ServerPort;
+                proxyHost = _proxy.Server;
                 if (!wantWinws) StopWinwsUnsafe();
             }
             else
@@ -1107,7 +1135,7 @@ public sealed class ProxyEngine
                 StopWinwsUnsafe();
             }
         }
-        if (wantWinws) _ = Task.Run(() => EnsureWinwsStarted(proxyPort, requireCore: true, waitReady: false));
+        if (wantWinws) _ = Task.Run(() => EnsureWinwsStarted(proxyPort, proxyHost, requireCore: true, waitReady: false));
     }
 
     private void OnCoreExited(Process exited)
@@ -1154,13 +1182,43 @@ public sealed class ProxyEngine
         catch { return false; }
     }
 
-    private void EnsureWinwsStarted(int proxyPort, bool requireCore = true, bool waitReady = false)
+    private void EnsureWinwsStarted(int proxyPort, string? proxyHost = null, bool requireCore = true, bool waitReady = false)
     {
         var winwsExe = Path.Combine(_winwsDir, "winws2.exe");
         if (!File.Exists(winwsExe)) return;
 
+        var safeHost = (!string.IsNullOrWhiteSpace(proxyHost) && IPAddress.TryParse(proxyHost.Trim(), out var parsedIp))
+            ? parsedIp.ToString()
+            : "";
+        var targetKey = $"{safeHost}:{proxyPort}";
+
         bool elevated = IsElevated();
         string? stopFile = null;
+        bool restarted = false;
+        lock (_gate)
+        {
+            if (!_routes.DiscordVoice) return;
+            if (requireCore && (_paused || _core is null || _core.HasExited)) return;
+            if (_winws is { HasExited: false })
+            {
+                if (string.Equals(_winwsTarget, targetKey, StringComparison.Ordinal)) return;
+                StopWinwsUnsafe();
+                restarted = true;
+            }
+            else
+            {
+                try { if (Process.GetProcessesByName("winws2").Length > 0) return; } catch { }
+            }
+        }
+        if (restarted)
+        {
+            for (int i = 0; i < 15; i++)
+            {
+                try { if (Process.GetProcessesByName("winws2").Length == 0) break; } catch { break; }
+                Thread.Sleep(100);
+            }
+        }
+
         lock (_gate)
         {
             if (!_routes.DiscordVoice) return;
@@ -1172,7 +1230,8 @@ public sealed class ProxyEngine
             {
                 try
                 {
-                    var psi = new ProcessStartInfo(winwsExe, BuildWinwsArgs(proxyPort))
+                    var ipset = WriteUpstreamIpset(_root, safeHost);
+                    var psi = new ProcessStartInfo(winwsExe, BuildWinwsArgs(proxyPort, ipset))
                     {
                         WorkingDirectory = _winwsDir,
                         UseShellExecute = false,
@@ -1180,6 +1239,7 @@ public sealed class ProxyEngine
                     };
                     _winws = Process.Start(psi);
                     _winwsStopFile = null;
+                    _winwsTarget = targetKey;
                 }
                 catch { }
                 if (waitReady) Thread.Sleep(500);
@@ -1189,15 +1249,17 @@ public sealed class ProxyEngine
             stopFile = Path.Combine(_root, $"winws-stop-{Guid.NewGuid():N}.flag");
             try { if (File.Exists(stopFile)) File.Delete(stopFile); } catch { }
             _winwsStopFile = stopFile;
+            _winwsTarget = targetKey;
         }
 
         // Launch an invisible elevated Relay helper outside _gate so UAC never blocks the UI thread.
         try
         {
             var selfExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Relay.exe");
+            var hostArg = string.IsNullOrEmpty(safeHost) ? "" : $" \"{safeHost}\"";
             var psi = new ProcessStartInfo(selfExe)
             {
-                Arguments = $"--winws-host {Environment.ProcessId} \"{stopFile}\" {proxyPort}",
+                Arguments = $"--winws-host {Environment.ProcessId} \"{stopFile}\" {proxyPort}{hostArg}",
                 WorkingDirectory = AppContext.BaseDirectory,
                 UseShellExecute = true,
                 Verb = "runas",
@@ -1227,11 +1289,11 @@ public sealed class ProxyEngine
         catch (Win32Exception)
         {
             // User declined UAC prompt — Relay HTTP/HTTPS proxy continues working normally.
-            lock (_gate) { _winwsStopFile = null; }
+            lock (_gate) { _winwsStopFile = null; _winwsTarget = null; }
         }
         catch
         {
-            lock (_gate) { _winwsStopFile = null; }
+            lock (_gate) { _winwsStopFile = null; _winwsTarget = null; }
         }
     }
 
@@ -1276,6 +1338,7 @@ public sealed class ProxyEngine
             try { File.WriteAllText(_winwsStopFile, "stop"); } catch { }
             _winwsStopFile = null;
         }
+        _winwsTarget = null;
         bool hadDirectElevated = false;
         if (_winws is not null)
         {
@@ -1300,7 +1363,7 @@ public sealed class ProxyEngine
 
     // Elevated background helper: runs winws2.exe invisibly and terminates it automatically
     // (including unloading WinDivert64.sys) when Relay stops or exits — zero UAC on disconnect/uninstall.
-    public static void RunWinwsHost(int parentPid, string stopFilePath, int proxyPort = 0)
+    public static void RunWinwsHost(int parentPid, string stopFilePath, int proxyPort = 0, string? proxyHost = null)
     {
         var winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
         var winwsExe = Path.Combine(winwsDir, "winws2.exe");
@@ -1312,7 +1375,9 @@ public sealed class ProxyEngine
         Process? proc = null;
         try
         {
-            var args = BuildWinwsArgs(proxyPort);
+            var dataDir = Path.GetDirectoryName(stopFilePath) ?? winwsDir;
+            var ipset = WriteUpstreamIpset(dataDir, proxyHost);
+            var args = BuildWinwsArgs(proxyPort, ipset);
             var psi = new ProcessStartInfo(winwsExe, args)
             {
                 WorkingDirectory = winwsDir,
