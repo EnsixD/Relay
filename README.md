@@ -1,4 +1,4 @@
-![Relay — Per-app proxy for Linux and Android](docs/banner.png)
+![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
   <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-Setup-1.1.0.exe"><b>Windows</b></a> &nbsp; · &nbsp;
