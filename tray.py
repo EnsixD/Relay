@@ -1,65 +1,153 @@
 #!/usr/bin/python3
-import fcntl,json,sys,subprocess as sp
-from pathlib import Path
+"""System tray controller for Relay on Linux (GTK3 + AyatanaAppIndicator3)."""
+import fcntl
+import json
 import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import sys
 
-here=Path(__file__).resolve().parent
-root=Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')/'relay-ai'
-root.mkdir(parents=True,exist_ok=True,mode=0o700)
-lock=(root/'tray.lock').open('a')
+here = Path(__file__).resolve().parent
+root = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'relay-ai'
+root.mkdir(parents=True, exist_ok=True, mode=0o700)
+lock = (root / 'tray.lock').open('a')
 try:
-    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     sys.exit()
 
 import gi
-gi.require_version('Gtk','3.0')
-gi.require_version('AyatanaAppIndicator3','0.1')
-from gi.repository import Gio,Gtk,AyatanaAppIndicator3 as Indicator
+gi.require_version('Gtk', '3.0')
+gi.require_version('AyatanaAppIndicator3', '0.1')
+from gi.repository import Gio, GLib, Gtk, AyatanaAppIndicator3 as Indicator
+
+
+def electron_bin():
+    return shutil.which('electron43') or shutil.which('electron') or '/usr/bin/electron43'
+
 
 def launch(*args):
-    sp.Popen(args,start_new_session=True,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    sp.Popen(args, start_new_session=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
-def control(action,quit_ui=False):
-    request=json.dumps({'action':action}).encode()
-    result=sp.run(['/usr/bin/python3',here/'relay.py','rpc'],input=request,stdout=sp.PIPE)
+
+def rpc(payload):
+    result = sp.run(
+        ['/usr/bin/python3', here / 'relay.py', 'rpc'],
+        input=json.dumps(payload).encode('utf-8'),
+        stdout=sp.PIPE,
+        stderr=sp.DEVNULL,
+    )
+    lines = result.stdout.splitlines()
+    if not lines:
+        return None
     try:
-        answer=json.loads(result.stdout.splitlines()[-1])
-        if 'error' in answer:raise ValueError()
-    except (ValueError,IndexError):
-        launch('notify-send','Relay','Open Relay to check the connection.')
+        return json.loads(lines[-1])
+    except ValueError:
+        return None
+
+
+def lang_is_ru():
+    try:
+        return (root / 'language').read_text(encoding='utf-8').strip() == 'ru'
+    except OSError:
+        return False
+
+
+def control(action, quit_ui=False):
+    answer = rpc({'action': action})
+    if not answer or 'error' in answer:
+        if shutil.which('notify-send'):
+            msg = 'Откройте Relay для проверки подключения.' if lang_is_ru() else 'Open Relay to check the connection.'
+            launch('notify-send', 'Relay', msg)
+        refresh_menu()
         return
     if quit_ui:
         indicator.set_status(Indicator.IndicatorStatus.PASSIVE)
-        launch('/usr/bin/electron43',here/'main.js','--relay-quit')
+        launch(electron_bin(), here / 'main.js', '--relay-quit')
         Gtk.main_quit()
+        return
+    refresh_menu()
 
-indicator=Indicator.Indicator.new('relay-ai',str(here/'relay.svg'),Indicator.IndicatorCategory.APPLICATION_STATUS)
+
+indicator = Indicator.Indicator.new(
+    'relay-ai',
+    str(here / 'relay.svg'),
+    Indicator.IndicatorCategory.APPLICATION_STATUS,
+)
 indicator.set_status(Indicator.IndicatorStatus.ACTIVE)
 indicator.set_title('Relay')
-menu=Gtk.Menu()
-buttons=[]
-for label,callback in [
-    ('Открыть Relay',lambda *_:launch(here/'Relay')),
-    ('Подключиться',lambda *_:control('connect')),
-    ('Отключиться',lambda *_:control('disconnect')),
-    ('Отключиться и выйти',lambda *_:control('disconnect',True))]:
-    button=Gtk.MenuItem(label=label)
-    button.connect('activate',callback)
-    menu.append(button)
-    buttons.append((button,label))
-def translate(*args):
-    try:
-        lang=(root/'language').read_text()
-    except OSError:
-        lang='en'
-    for (button,label),english in zip(buttons,['Open Relay','Connect','Disconnect','Disconnect and quit']):
-        button.set_label(label if lang=='ru' else english)
-monitor=Gio.File.new_for_path(str(root/'language')).monitor_file(Gio.FileMonitorFlags.NONE,None)
-monitor.connect('changed',translate)
-translate()
+
+menu = Gtk.Menu()
+status_item = Gtk.MenuItem(label='Relay')
+status_item.set_sensitive(False)
+menu.append(status_item)
+menu.append(Gtk.SeparatorMenuItem())
+
+open_item = Gtk.MenuItem(label='Open Relay')
+open_item.connect('activate', lambda *_: launch(here / 'Relay'))
+menu.append(open_item)
+
+toggle_item = Gtk.MenuItem(label='Connect')
+_is_connected = False
+
+
+def on_toggle(*_):
+    control('disconnect' if _is_connected else 'connect')
+
+
+toggle_item.connect('activate', on_toggle)
+menu.append(toggle_item)
+
+quit_item = Gtk.MenuItem(label='Disconnect and quit')
+quit_item.connect('activate', lambda *_: control('disconnect', True))
+menu.append(quit_item)
+
+
+def refresh_menu(*_):
+    global _is_connected
+    ru = lang_is_ru()
+    st = rpc({'action': 'state'}) or {}
+    has_proxy = bool(st.get('proxy'))
+    running = bool(st.get('running') and not st.get('paused'))
+    _is_connected = running
+
+    if not has_proxy:
+        status_line = 'Прокси не настроен' if ru else 'No proxy yet'
+    elif running:
+        name = st.get('name') or st['proxy'].get('server', '')
+        ms = st.get('lastMs')
+        status_line = f'{name} · {ms} {"мс" if ru else "ms"}' if ms else (f'{name} · {"Подключён" if ru else "Connected"}')
+    else:
+        status_line = 'Нет подключения' if ru else 'Disconnected'
+
+    status_item.set_label(status_line)
+    open_item.set_label('Открыть Relay' if ru else 'Open Relay')
+    toggle_item.set_label(('Отключиться' if ru else 'Disconnect') if running else ('Подключиться' if ru else 'Connect'))
+    toggle_item.set_sensitive(has_proxy)
+    quit_item.set_label('Отключиться и выйти' if ru else 'Disconnect and quit')
+    return False
+
+
+_pending_refresh = 0
+
+
+def schedule_refresh(*_):
+    global _pending_refresh
+    if _pending_refresh:
+        GLib.source_remove(_pending_refresh)
+    _pending_refresh = GLib.timeout_add(250, refresh_menu)
+
+
+monitors = []
+for name in ('language', 'process.json', 'proxy.json', 'status.json'):
+    m = Gio.File.new_for_path(str(root / name)).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    m.connect('changed', schedule_refresh)
+    monitors.append(m)
+
+refresh_menu()
 menu.show_all()
 indicator.set_menu(menu)
-if sys.argv[1:]==['boot']:
-    launch('/usr/bin/python3',here/'relay.py','boot')
+if sys.argv[1:] == ['boot']:
+    launch('/usr/bin/python3', here / 'relay.py', 'boot')
 Gtk.main()

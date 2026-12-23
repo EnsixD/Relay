@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$(readlink -f "$0")")"
+ELECTRON="$(command -v electron43 || command -v electron || true)"
+if [ -z "$ELECTRON" ]; then
+  echo "Relay: electron43 (or electron) not found." >&2
+  exit 1
+fi
 /usr/bin/python3 "$PWD/tray.py" </dev/null >/dev/null 2>&1 &
-exec /usr/bin/electron43 "$PWD/main.js"
+exec "$ELECTRON" "$PWD/main.js"

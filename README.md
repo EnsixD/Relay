@@ -10,7 +10,7 @@
 
 # Relay
 
-Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. Windows supports the system proxy, Firefox and compatible command-line tools. On Linux, launch desktop apps, Firefox tabs and terminal tools. On Android, use the system HTTP proxy with compatible apps and Firefox, or connect Telegram to the local SOCKS5 proxy.
+Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. Windows, Linux and Android share the same Go network core and workflow: enable the system proxy (with safe previous-settings restore on desktop), open apps or sites directly, or connect Telegram to the local SOCKS5 proxy.
 
 <p align="center">
   <img src="docs/dark.png" width="46%" alt="Apps tab on Arch Linux in dark mode">
@@ -82,11 +82,12 @@ Disconnect before uninstalling or force-stopping the app. If the device still po
 
 Use percent encoding for special characters in URL credentials. An IP check confirms connectivity to the proxy. It cannot verify access to every service.
 
-### Linux launch modes
+### Linux behavior
 
-- **Open** runs the selected app once with proxy settings. Fully quit an existing instance first, including its tray process.
-- **Auto proxy** creates a user launcher or Fish command. Reopen the app from the menu or start a new Fish shell. Existing custom launchers and functions are preserved.
-- **Web** opens new tabs in your regular Firefox session. Quit Firefox once before first use, then start it through Relay. Keep Firefox set to **Use system proxy settings**. On Arch, Relay gives the browser a private dconf proxy configuration without changing your desktop proxy or Firefox profile. **Terminal** supports Codex CLI and Claude Code. Closing the window leaves the proxy and tray running.
+- **System proxy** (enabled by default in **Settings → Proxy → Where to use**) applies Relay’s loopback proxy to GNOME/GTK (`dconf`), KDE (`kioslaverc`), `systemd` user environment, and ephemeral terminal env (`fish/conf.d/90-relay-proxy.fish` and `proxy.env`) while recording your previous proxy settings in a lease. On disconnect or exit, Relay restores only the values it owns, removes the ephemeral terminal env files, and never alters desktop launchers or `.desktop` files.
+- **Apps & Terminal** auto-detects installed desktop clients (including `/opt` and Flatpak) and terminal CLI tools (`Codex CLI`, `Claude Code`, `Antigravity CLI`, `Gemini CLI`) live and launches them directly with the local proxy. **Telegram** receives the local SOCKS5 link when **Telegram** is enabled in **Where to use**.
+- **Web** opens chosen services or any custom URL in Firefox (falling back to `xdg-open`). Closing the window leaves the supervised `relay-net` core and tray icon running.
+- **Discord Voice (zapret)** is an optional UDP bypass in **Where to use** when `nfqws`/`nfqws2` and `nftables` are installed.
 
 ### Disconnect and reconnect
 

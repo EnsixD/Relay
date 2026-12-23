@@ -105,17 +105,25 @@
     <button id="route" data-icon="route"><span>Правила</span></button>
 
     <nav aria-label="Категории">
-      <button data-tab="apps" data-icon="grid" aria-pressed="true">Программы</button>
-      <button data-tab="web" data-icon="globe" aria-pressed="false">В браузере</button>
-      <button data-tab="cli" data-icon="terminal" aria-pressed="false">Терминал</button>
+      <button data-tab="apps" data-icon="grid" aria-pressed="true">Приложения</button>
+      <button data-tab="web" data-icon="globe" aria-pressed="false">Сайты</button>
     </nav>
 
-    <div class="caption"><span id="category">Приложения</span><span id="auto" title="Запускать через прокси из обычного меню">Автопрокси</span></div>
+    <div id="webUrlBar" hidden>
+      <input id="webUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://example.org" aria-label="Адрес сайта">
+      <button type="button" id="openUrl" aria-label="Открыть сайт" title="Открыть сайт" data-icon="arrowRight"></button>
+    </div>
+
+    <div class="caption"><span id="category">Приложения Linux</span></div>
     <div id="items"></div>
+    <div id="cliSection" hidden>
+      <div class="caption cli-caption"><span>Терминал</span></div>
+      <div id="cliItems"></div>
+    </div>
     <footer><span data-icon="info"></span><span id="hint"></span></footer>
   </main>
 
-  <!-- PAGE 2: SETTINGS (Full Android 3-tab sliding page) -->
+  <!-- PAGE 2: SETTINGS (Matches Windows & Android 3-tab layout) -->
   <section id="settings" class="page" hidden>
     <div class="stabs" role="tablist">
       <button data-stab="proxy" aria-selected="true">Прокси</button>
@@ -145,16 +153,35 @@
           </div>
           <div class="share-btns">
             <button type="button" id="copyVps" class="primary">Копировать</button>
-            <button type="button" id="openVpsFromSettings" data-icon="server">Свой VPS</button>
+            <button type="button" id="saveLink">Сохранить</button>
           </div>
+          <button type="button" id="openVpsFromSettings" class="share-vps-btn" data-icon="server">Свой VPS</button>
           <p id="shareHint" class="note">Для новой Relay. В ссылке есть пароль.</p>
         </div>
 
         <h3 class="sec-head">Где использовать</h3>
-        <div class="group-card">
+        <div class="group-card where-card">
           <label class="tick">
-            <span class="tick-icon" data-icon="terminal"></span>
-            <span class="tick-text"><b>Запускать в трее при входе в систему</b><small>Фоновая работа после входа</small></span>
+            <span class="tick-icon" data-icon="globe"></span>
+            <span class="tick-text"><b>Системный прокси</b><small>Браузер и совместимые приложения</small></span>
+            <input id="sysProxy" type="checkbox">
+          </label>
+          <div class="divider"></div>
+          <label class="tick">
+            <span class="tick-icon tick-brand"><img src="icons/telegram.svg" width="22" height="22" alt=""></span>
+            <span class="tick-text"><b>Telegram</b><small>Передавать SOCKS5 при открытии</small></span>
+            <input id="tgProxy" type="checkbox">
+          </label>
+          <div class="divider"></div>
+          <label class="tick">
+            <span class="tick-icon tick-brand"><img src="icons/discord.svg" width="22" height="22" alt=""></span>
+            <span class="tick-text"><b>Discord Voice (zapret)</b><small id="discordVoiceSub">Обход RTC для голосовых каналов (UDP)</small></span>
+            <input id="discordVoice" type="checkbox">
+          </label>
+          <div class="divider"></div>
+          <label class="tick">
+            <span class="tick-icon" data-icon="arrowRight"></span>
+            <span class="tick-text"><b>Запускать при входе в систему</b><small>В фоне в системном трее</small></span>
             <input id="autoStart" type="checkbox">
           </label>
         </div>
@@ -166,8 +193,8 @@
         <h3 class="sec-head">Какие сайты идут через прокси</h3>
         <div class="group-card">
           <select id="mode"><button type="button"><selectedcontent></selectedcontent></button>
-            <option data-icon="route" value="selected">Только выбранные сервисы</option>
             <option data-icon="globe" value="all">Все сайты, кроме исключений</option>
+            <option data-icon="route" value="selected">Только выбранные сервисы</option>
             <option data-icon="layers" value="profile">Правила HAPP</option>
           </select>
           <p id="modeHint" class="note"></p>
@@ -193,7 +220,7 @@
         </div>
       </div>
 
-      <!-- Tab 2: Вид (Android Theme Preview mini-cards!) -->
+      <!-- Tab 2: Вид -->
       <div class="spane" data-spane="style" hidden>
         <h3 class="sec-head">Оформление</h3>
         <div class="theme-grid">
@@ -243,12 +270,12 @@
       </div>
     </div>
 
-    <div class="settings-footer" id="settingsFooter">
+    <div class="settings-footer" id="settingsFooter" hidden>
       <button class="primary" id="apply">Применить изменения</button>
     </div>
   </section>
 
-  <!-- PAGE 3: HELP (Full Android Help cards) -->
+  <!-- PAGE 3: HELP -->
   <section id="guide" class="page" hidden>
     <div class="page-scroll">
       <div class="group-card help-card">
@@ -256,16 +283,16 @@
         <p>Вставьте ссылку Relay (relay://v1/…), HTTP, HTTPS или SOCKS5 и нажмите «Проверить и сохранить». Протокол определится автоматически.</p>
       </div>
       <div class="group-card help-card">
-        <h3 data-icon="grid">Запустите приложение</h3>
-        <p>Сначала полностью закройте уже работающий клиент. Кнопка «Открыть» запускает его через прокси один раз. Сайты открываются в обычном Firefox.</p>
+        <h3 data-icon="globe">Системный прокси</h3>
+        <p>При подключении Relay включает системный прокси (GNOME/GTK, KDE и systemd) без изменения ваших ярлыков. При отключении или выходе прежние настройки аккуратно восстанавливаются.</p>
       </div>
       <div class="group-card help-card">
-        <h3 data-icon="route">Настройте автопрокси</h3>
-        <p>Переключатель включает прокси для обычного ярлыка в меню или команды в новом терминале Fish. Relay можно закрыть. Чтобы отключить автопрокси, выключите переключатель и перезапустите клиент.</p>
+        <h3 data-icon="grid">Приложения и сайты</h3>
+        <p>Нажмите «Открыть» для запуска приложения или сайта через локальный прокси. Во вкладке «Сайты» можно ввести любой адрес вручную. Закрытие окна оставляет прокси и значок в трее.</p>
       </div>
       <div class="group-card help-card">
-        <h3 data-icon="globe">Telegram и проверка</h3>
-        <p>Telegram попросит подтвердить SOCKS5. Чтобы отключить его, зайдите в настройки Telegram. При смене прокси перезапустите приложения.</p>
+        <h3 data-icon="route">Telegram и Discord Voice</h3>
+        <p>Telegram получает ссылку локального SOCKS5 при открытии — отключите его в настройках Telegram после остановки Relay. Для голосовых каналов Discord доступен опциональный обход через zapret (nfqws).</p>
       </div>
     </div>
   </section>
@@ -293,7 +320,7 @@
 
 <dialog id="confirm" aria-labelledby="removeTitle">
   <h2 id="removeTitle">Удалить прокси?</h2>
-  <p>Relay отключит свои ярлыки и команды Fish, удалит локальные данные прокси, включая пароль к VPS-прокси, и остановит локальный сервер. Служба на VPS останется.</p>
+  <p>Relay восстановит системные настройки прокси, удалит локальные данные подключения, включая пароль к VPS-прокси, и остановит локальный сервер. Служба на VPS останется.</p>
   <div class="bottom"><button class="dismiss">Отмена</button><button id="remove">Удалить прокси</button></div>
 </dialog>
 

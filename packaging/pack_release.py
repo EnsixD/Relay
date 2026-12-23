@@ -29,6 +29,7 @@ LINUX_FILES = [
     "test_relay.py",
     "test_vps.py",
     "relay.py",
+    "proxy_lease.py",
     "routing.py",
     "vps.py",
     "tray.py",
