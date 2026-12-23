@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 """System tray controller for Relay on Linux (GTK3 + AyatanaAppIndicator3)."""
+import atexit
 import fcntl
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess as sp
 import sys
 
@@ -16,6 +18,12 @@ try:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     sys.exit()
+
+# Record PID so Electron Ctrl+Q / full-quit can cleanly signal the tray to exit.
+try:
+    (root / 'tray.pid').write_text(str(os.getpid()), encoding='utf-8')
+except OSError:
+    pass
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -54,18 +62,47 @@ def lang_is_ru():
         return False
 
 
+_cleaned_up = False
+
+
+def cleanup_on_exit(persist_pause=False):
+    global _cleaned_up
+    if _cleaned_up:
+        return
+    _cleaned_up = True
+    try:
+        indicator.set_status(Indicator.IndicatorStatus.PASSIVE)
+    except Exception:
+        pass
+    try:
+        if persist_pause:
+            rpc({'action': 'disconnect'})
+        else:
+            sp.run(['/usr/bin/python3', here / 'relay.py', 'stop-runtime'],
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=5)
+    except Exception:
+        pass
+    try:
+        (root / 'tray.pid').unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+atexit.register(cleanup_on_exit)
+
+
 def control(action, quit_ui=False):
+    if quit_ui:
+        cleanup_on_exit(persist_pause=True)
+        launch(electron_bin(), here / 'main.js', '--relay-quit')
+        Gtk.main_quit()
+        return
     answer = rpc({'action': action})
     if not answer or 'error' in answer:
         if shutil.which('notify-send'):
             msg = 'Откройте Relay для проверки подключения.' if lang_is_ru() else 'Open Relay to check the connection.'
             launch('notify-send', 'Relay', msg)
         refresh_menu()
-        return
-    if quit_ui:
-        indicator.set_status(Indicator.IndicatorStatus.PASSIVE)
-        launch(electron_bin(), here / 'main.js', '--relay-quit')
-        Gtk.main_quit()
         return
     refresh_menu()
 
@@ -138,6 +175,18 @@ def schedule_refresh(*_):
         GLib.source_remove(_pending_refresh)
     _pending_refresh = GLib.timeout_add(250, refresh_menu)
 
+
+def on_exit_signal(*_):
+    cleanup_on_exit(persist_pause=False)
+    Gtk.main_quit()
+    return GLib.SOURCE_REMOVE
+
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    try:
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, on_exit_signal)
+    except Exception:
+        signal.signal(sig, lambda *_: on_exit_signal())
 
 monitors = []
 for name in ('language', 'process.json', 'proxy.json', 'status.json'):

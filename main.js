@@ -1,5 +1,5 @@
 const {app, BrowserWindow, ipcMain, nativeTheme, dialog, screen, shell, clipboard} = require('electron')
-const {spawn} = require('node:child_process')
+const {spawn, spawnSync} = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
 
@@ -10,16 +10,92 @@ app.setName('Relay')
 app.setPath('userData', path.join(app.getPath('appData'), 'relay-ai', 'ui'))
 app.setDesktopName('relay-ai.desktop')
 
+const configDir = path.dirname(app.getPath('userData'))
+const uiPidPath = path.join(configDir, 'ui.pid')
+const trayPidPath = path.join(configDir, 'tray.pid')
+
+function writeUiPid() {
+  try {
+    fs.mkdirSync(configDir, {recursive: true, mode: 0o700})
+    const stat = fs.readFileSync('/proc/self/stat', 'utf8')
+    const start = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[19]
+    fs.writeFileSync(uiPidPath, JSON.stringify({pid: process.pid, start}), {mode: 0o600})
+  } catch {}
+}
+
+function removeUiPid() {
+  try { fs.unlinkSync(uiPidPath) } catch {}
+}
+
+function isTrayAlive() {
+  try {
+    const pid = Number(fs.readFileSync(trayPidPath, 'utf8').trim())
+    if (!Number.isInteger(pid) || pid <= 1) return false
+    const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+    return cmdline.includes('tray.py')
+  } catch {
+    return false
+  }
+}
+
+function stopTrayIfAlive() {
+  try {
+    const pid = Number(fs.readFileSync(trayPidPath, 'utf8').trim())
+    if (Number.isInteger(pid) && pid > 1) {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+      if (cmdline.includes('tray.py')) process.kill(pid, 'SIGTERM')
+    }
+  } catch {}
+}
+
+function cleanupRuntimeSync(persistPause) {
+  removeUiPid()
+  try {
+    if (persistPause) {
+      spawnSync(PYTHON_BIN, [BACKEND, 'rpc'], {
+        input: JSON.stringify({action: 'disconnect'}),
+        timeout: 5000
+      })
+    } else {
+      spawnSync(PYTHON_BIN, [BACKEND, 'stop-runtime'], {timeout: 5000})
+    }
+  } catch {}
+}
+
 let win
+let fullQuit = false
 const quitUI = process.argv.includes('--relay-quit')
+
 if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
   app.quit()
 } else {
+  writeUiPid()
+
   app.on('second-instance', (_event, _argv, _cwd, extra) => {
     if (extra?.quitUI) { app.quit(); return }
     win?.restore()
     win?.show()
     win?.focus()
+  })
+
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => {
+      if (!isTrayAlive()) cleanupRuntimeSync(false)
+      else removeUiPid()
+      app.quit()
+    })
+  }
+
+  app.on('will-quit', () => {
+    if (fullQuit) {
+      cleanupRuntimeSync(true)
+      stopTrayIfAlive()
+    } else if (!isTrayAlive()) {
+      // No tray running -> closing the window completely closes Relay, so restore system state.
+      cleanupRuntimeSync(false)
+    } else {
+      removeUiPid()
+    }
   })
 
   app.whenReady().then(() => {
@@ -49,16 +125,24 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
     win.webContents.setWindowOpenHandler(() => ({action: 'deny'}))
     win.webContents.on('will-navigate', e => e.preventDefault())
     win.webContents.session.setPermissionRequestHandler((_wc, _permission, done) => done(false))
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && (input.control || input.meta) && input.key.toLowerCase() === 'q') {
+        event.preventDefault()
+        fullQuit = true
+        win.close()
+      }
+    })
 
     ipcMain.on('window-action', (_e, action) => {
       if (action === 'close') win.close()
+      if (action === 'quit') { fullQuit = true; win.close() }
       if (action === 'min') win.minimize()
     })
 
     let russian = false
     ipcMain.on('language', (_, lang) => {
       russian = lang === 'ru'
-      const file = path.join(app.getPath('userData'), '..', 'language')
+      const file = path.join(configDir, 'language')
       fs.writeFile(file, russian ? 'ru' : 'en', () => {})
     })
 
@@ -111,7 +195,6 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
       } catch {}
     }
 
-    const configDir = path.dirname(app.getPath('userData'))
     if (fs.existsSync(configDir)) {
       const watcher = fs.watch(configDir, (_, file) => {
         if (['process.json', 'proxy.json', 'routes.json', 'status.json'].includes(file)) refresh()

@@ -588,15 +588,18 @@ def _kill_entry(entry, allowed_exes=None, wait_sec=2.0):
         pass
 
 
-def apply_system_proxy(port):
+def apply_system_proxy(port, extra_port=0):
     if port:
         proxy_lease.apply(ROOT, CONFIG, HOME, port, firefox_running=running('firefox'))
     else:
-        proxy_lease.release(ROOT, CONFIG)
+        saved = read(SETTINGS) or {}
+        target_port = extra_port or int(saved.get('port') or 0)
+        proxy_lease.release(ROOT, CONFIG, extra_port=target_port, firefox_running=running('firefox'))
 
 
 def stop():
     record = read(PID) or {}
+    rec_port = int(record.get('port') or 0)
     sup = record.get('supervisor')
     if sup:
         _kill_entry(sup)
@@ -604,7 +607,41 @@ def stop():
         _kill_entry(entry, {str(HERE / 'relay-net')}, wait_sec=1.5)
     PID.unlink(missing_ok=True)
     STATUS.unlink(missing_ok=True)
-    apply_system_proxy(None)
+    apply_system_proxy(None, extra_port=rec_port)
+
+
+def _is_tray_alive(root):
+    lock_path = root / 'tray.lock'
+    if not lock_path.is_file():
+        return False
+    try:
+        with lock_path.open('r+') as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(f, fcntl.LOCK_UN)
+                return False
+            except BlockingIOError:
+                return True
+    except OSError:
+        return False
+
+
+def _is_ui_alive(root):
+    ui_path = root / 'ui.pid'
+    if not ui_path.is_file():
+        return False
+    try:
+        entry = json.loads(ui_path.read_text(encoding='utf-8'))
+        if not (isinstance(entry, dict) and isinstance(entry.get('pid'), int) and entry['pid'] > 1):
+            return False
+        cur = process(entry['pid'])
+        return cur['start'] == str(entry.get('start'))
+    except (OSError, ValueError):
+        return False
+
+
+def _any_owner_alive(root):
+    return _is_tray_alive(root) or _is_ui_alive(root)
 
 
 def _spawn_managed_core(core_bin, payload, log_path):
@@ -708,6 +745,8 @@ def _run_supervisor():
     pid_path = Path(spec['pid_file'])
     status_path = Path(spec['status_file'])
     core_bin = Path(spec['core_bin'])
+    watch_owners = bool(spec.get('watch_owners', False))
+    owner_grace = float(spec.get('owner_grace', 1.2))
     log_path = root / 'relay-net.log'
     port = int(payload['port'])
 
@@ -752,8 +791,18 @@ def _run_supervisor():
         pass
 
     restart_times = deque()
+    owner_lost_at = None
     try:
         while not shutting_down:
+            if watch_owners:
+                if _any_owner_alive(root):
+                    owner_lost_at = None
+                else:
+                    now = time.monotonic()
+                    if owner_lost_at is None:
+                        owner_lost_at = now
+                    elif now - owner_lost_at >= owner_grace:
+                        break
             if network_refresh:
                 network_refresh = False
                 if core and core.poll() is None and core.stdin:
@@ -790,18 +839,20 @@ def _run_supervisor():
             if current and (current.get('supervisor') or {}).get('pid') == os.getpid():
                 pid_path.unlink(missing_ok=True)
                 status_path.unlink(missing_ok=True)
-                proxy_lease.release(root, config_dir)
+                proxy_lease.release(root, config_dir, extra_port=port)
         except Exception:
             pass
 
 
-def start(proxy, port):
+def start(proxy, port, watch_owners=None, owner_grace=1.2):
     """Start supervised `relay-net managed` and wait for verified `READY <port>`."""
     if proxy['server'] in ('localhost', LOCAL) and proxy['server_port'] == port:
         raise Problem('Адрес совпадает с локальным портом Relay.')
     core_bin = HERE / 'relay-net'
     if not core_bin.is_file():
         raise Problem('Сетевой модуль не установлен.')
+    if watch_owners is None:
+        watch_owners = _any_owner_alive(ROOT)
     spec = dict(
         payload=config(proxy, port),
         root=str(ROOT),
@@ -809,6 +860,8 @@ def start(proxy, port):
         pid_file=str(PID),
         status_file=str(STATUS),
         core_bin=str(core_bin),
+        watch_owners=bool(watch_owners),
+        owner_grace=float(owner_grace),
     )
     proc = sp.Popen(
         [sys.executable, str(HERE / 'relay.py'), 'supervise'],
@@ -1080,7 +1133,9 @@ def _exe_argv(exe):
 
 def browser_open_command(url, port):
     ff = binary('firefox')
-    env = _proxy_env(port)
+    pref = preferences()
+    # When system proxy is enabled, let Firefox follow dconf dynamically instead of freezing env vars.
+    env = os.environ.copy() if pref['system'] else _proxy_env(port)
     if ff:
         return [*_exe_argv(ff), '-new-tab', url], env
     opener = shutil.which('xdg-open')
@@ -1095,24 +1150,28 @@ def command(key, port, args):
     exe = binary(key)
     if not exe:
         raise Problem('Приложение не найдено.')
-    env = _proxy_env(port)
+    pref = preferences()
     argv = _exe_argv(exe)
     if key == 'firefox':
+        env = os.environ.copy() if pref['system'] else _proxy_env(port)
         target = args if args else (['-new-tab', 'about:newtab'] if running('firefox') else [])
         return [*argv, *target], env
     if key == 'telegram':
-        pref = preferences()
+        env = os.environ.copy()
         if args and args != ['--']:
             return [*argv, *args], env
         if port and pref['telegram']:
             return [*argv, '--', f'tg://socks?server={LOCAL}&port={port}'], env
         return argv, env
     if key in CLI_KEYS:
-        return [*argv, *args], env
+        return [*argv, *args], _proxy_env(port)
     if key not in APPS:
         raise Problem('Неизвестная программа.')
-    if not port:
-        return [*argv, *args], env
+    if not port or pref['system']:
+        # With system proxy active, avoid freezing ephemeral port env vars into long-lived GUI daemons
+        # (like Codex Desktop / Electron) so they immediately switch back when Relay disconnects.
+        return [*argv, *args], os.environ.copy()
+    env = _proxy_env(port)
     url = local(port)
     flags = (
         ['--proxy-server=' + url]
@@ -1245,6 +1304,9 @@ def handle(req):
     action = req['action']
     key = req.get('key')
     result = {}
+    if action == 'stop-runtime':
+        stop()
+        return state()
     if action in ('stop', 'disconnect'):
         if settings:
             write(SETTINGS, json.dumps(settings | {'paused': True}))
@@ -1336,13 +1398,16 @@ def main():
                             if delay == 15:
                                 return
                 return
+            if sys.argv[1:] == ['stop-runtime']:
+                stop()
+                return
             if sys.argv[1:] == ['cleanup-legacy']:
                 cleanup_legacy_hooks()
                 return
             if rpc:
                 print(json.dumps(handle(json.load(sys.stdin))))
                 return
-            raise Problem('Использование: relay.py rpc | boot | copy-vps')
+            raise Problem('Использование: relay.py rpc | boot | stop-runtime | copy-vps')
     except (Problem, OSError, KeyError, ValueError, TypeError, sp.SubprocessError) as exc:
         msg = str(exc) if isinstance(exc, Problem) else 'Ошибка запуска или доступа к файлу. Проверьте зависимости и права.'
         if rpc:

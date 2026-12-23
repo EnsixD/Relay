@@ -1,9 +1,11 @@
 """Loopback only. No account, external server or active user settings required."""
 import base64
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socketserver
 import subprocess as sp
@@ -70,7 +72,7 @@ class Test(unittest.TestCase):
             XDG_CONFIG_HOME=str(home / '.config'),
             XDG_DATA_HOME=str(home / '.local/share'),
         ))
-        self.enterContext(patch.object(r, 'apply_system_proxy', lambda port: None))
+        self.enterContext(patch.object(r, 'apply_system_proxy', lambda port, extra_port=0: None))
         self.addCleanup(r.stop)
 
     def test_parse(self):
@@ -169,7 +171,41 @@ class Test(unittest.TestCase):
         r.handle({'action': 'forget'})
         self.assertFalse(r.live() or r.SETTINGS.exists())
 
-    def test_disconnect(self):
+    def test_supervisor_auto_exits_and_cleans_up_when_all_owners_close(self):
+        r.write(r.ROOT / 'routes.json', json.dumps(dict(force='relay.invalid')))
+        server = self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL, 0), Endpoint))
+        server.socks = False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        # Hold tray.lock like a live tray process, then release it to simulate full app close.
+        tray_lock = (r.ROOT / 'tray.lock').open('a')
+        fcntl.flock(tray_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            proxy = r.parse(f'http://u:p@127.0.0.1:{server.server_address[1]}')
+            port = r.free_port()
+            r.start(proxy, port, watch_owners=True, owner_grace=0.35)
+            # Create ephemeral shell proxy files that supervisor must clean on exit.
+            pl._write_shell_env(r.ROOT, port)
+            (r.CONFIG / 'fish/conf.d').mkdir(parents=True, exist_ok=True)
+            pl._apply_fish_conf(r.ROOT, r.CONFIG, port)
+            self.assertIsNotNone(r.live())
+            self.assertTrue((r.ROOT / 'proxy.env').is_file())
+            self.assertTrue((r.CONFIG / 'fish/conf.d/90-relay-proxy.fish').is_file())
+        finally:
+            fcntl.flock(tray_lock, fcntl.LOCK_UN)
+            tray_lock.close()
+
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            if not r.live() and not (r.ROOT / 'proxy.env').exists():
+                break
+            time.sleep(0.1)
+        self.assertIsNone(r.live(), 'Supervisor should exit automatically when no Relay UI/tray is alive')
+        self.assertFalse((r.ROOT / 'proxy.env').exists())
+        self.assertFalse((r.CONFIG / 'fish/conf.d/90-relay-proxy.fish').exists())
+
+    def test_disconnect_and_stop_runtime(self):
         server = self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL, 0), Endpoint))
         server.socks = False
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -192,6 +228,11 @@ class Test(unittest.TestCase):
             self.assertTrue(after['running'])
             self.assertEqual(after['port'], before['port'])
             self.assertEqual(after['ip'], '192.0.2.1')
+
+        # stop-runtime stops core & releases system state without flipping paused to True.
+        st_rt = r.handle(dict(action='stop-runtime'))
+        self.assertFalse(st_rt['running'])
+        self.assertFalse(st_rt['paused'])
 
     def test_normalize_web_url(self):
         self.assertEqual(r.normalize_web_url('example.org'), 'https://example.org')
@@ -226,27 +267,40 @@ class Test(unittest.TestCase):
             self.assertEqual(r.binary('telegram'), 'flatpak:org.telegram.desktop')
             cmd, env = r.command('telegram', 34321, [])
             self.assertEqual(cmd[:3], ['flatpak', 'run', 'org.telegram.desktop'])
-            self.assertEqual(env['HTTPS_PROXY'], r.local(34321))
+            self.assertNotIn('HTTPS_PROXY', env)
             items = r.state()['items']
             cli_keys = {i['key'] for i in items if i['group'] == 'cli'}
             self.assertTrue({'codex', 'agy', 'gemini-cli'}.issubset(cli_keys))
 
     @patch.object(r, 'binary', lambda key: '/usr/bin/' + key)
     def test_launch_routing_and_where_prefs(self):
+        # With system proxy ON (default), GUI apps follow dconf live without frozen HTTP_PROXY env vars.
         cmd, env = r.command('openai', 34321, [])
         self.assertIn('-new-tab', cmd)
         self.assertNotIn('-new-instance', cmd)
         self.assertNotIn('-profile', cmd)
         self.assertEqual(cmd[-1], 'https://chatgpt.com')
-        self.assertEqual(env['HTTPS_PROXY'], r.local(34321))
+        self.assertNotIn('HTTPS_PROXY', env)
         self.assertFalse((r.DATA / 'relay-ai/firefox').exists())
 
+        for key in ['chatgpt', 'antigravity', 'discord']:
+            cmd, env = r.command(key, 34321, [])
+            self.assertEqual(cmd, ['/usr/bin/' + key])
+            self.assertNotIn('HTTPS_PROXY', env)
+
+        # CLI tools always receive proxy env directly.
+        cmd_cli, env_cli = r.command('codex', 34321, [])
+        self.assertEqual(cmd_cli, ['/usr/bin/codex'])
+        self.assertEqual(env_cli['HTTPS_PROXY'], r.local(34321))
+
+        # With system proxy OFF, launching GUI apps from Relay explicitly passes --proxy-server and env.
+        r.handle(dict(action='where', system=False))
         for key in ['chatgpt', 'antigravity', 'discord']:
             cmd, env = r.command(key, 34321, [])
             self.assertIn('--proxy-server=http://127.0.0.1:34321', cmd)
             self.assertEqual(env['https_proxy'], r.local(34321))
 
-        # Telegram respects prefs['telegram'] toggle
+        # Telegram respects prefs['telegram'] toggle.
         cmd_on, _ = r.command('telegram', 34321, [])
         self.assertIn('tg://socks?server=127.0.0.1&port=34321', cmd_on)
         r.handle(dict(action='where', telegram=False))
@@ -285,8 +339,10 @@ class ProxyLeaseTests(unittest.TestCase):
         self.config = self.home / '.config'
         self.root = self.config / 'relay-ai'
         self.root.mkdir(parents=True)
+        # Never touch real host systemd --user during unit tests.
+        self.enterContext(patch.object(pl, '_snapshot_systemd_env', return_value=None))
 
-    def test_lease_preserves_and_restores_previous_dconf_and_env(self):
+    def test_lease_preserves_and_restores_previous_dconf_and_firefox(self):
         fake_dconf = {
             'mode': "'manual'",
             'use-same-proxy': 'true',
@@ -299,8 +355,9 @@ class ProxyLeaseTests(unittest.TestCase):
             'socks/port': None,
             'autoconfig-url': None,
         }
-        fake_env = {k: None for k in pl.ENV_KEYS}
-        fake_env['HTTP_PROXY'] = 'http://127.0.0.1:10809'
+        ff_prof = self.home / '.mozilla/firefox/default.profile'
+        ff_prof.mkdir(parents=True)
+        (ff_prof / 'prefs.js').write_text('user_pref("network.proxy.type", 0);\n', encoding='utf-8')
 
         def apply_dconf(port):
             fake_dconf['mode'] = "'manual'"
@@ -315,33 +372,20 @@ class ProxyLeaseTests(unittest.TestCase):
                 if k in previous and (k not in applied or current.get(k) == applied[k]):
                     fake_dconf[k] = previous[k]
 
-        def apply_env(config_dir, port):
-            url = f'http://127.0.0.1:{port}'
-            desired = {k: (pl.NO_PROXY_VALUE if k.lower() == 'no_proxy' else url) for k in pl.ENV_KEYS}
-            fake_env.update(desired)
-            return desired, True
-
-        def restore_env(config_dir, previous, applied, current):
-            for k in pl.ENV_KEYS:
-                if k in applied and current.get(k) == applied[k]:
-                    fake_env[k] = previous.get(k)
-
         with patch.object(pl, '_snapshot_dconf', side_effect=lambda: dict(fake_dconf)), \
              patch.object(pl, '_apply_dconf', side_effect=apply_dconf), \
              patch.object(pl, '_restore_dconf', side_effect=restore_dconf), \
-             patch.object(pl, '_snapshot_kde', return_value=None), \
-             patch.object(pl, '_snapshot_systemd_env', side_effect=lambda: dict(fake_env)), \
-             patch.object(pl, '_apply_env', side_effect=apply_env), \
-             patch.object(pl, '_restore_env', side_effect=restore_env):
+             patch.object(pl, '_snapshot_kde', return_value=None):
             pl.apply(self.root, self.config, self.home, 41234)
             self.assertEqual(fake_dconf['http/port'], '41234')
-            self.assertEqual(fake_env['HTTP_PROXY'], 'http://127.0.0.1:41234')
+            self.assertTrue((ff_prof / 'user.js').is_file())
+            self.assertIn('network.proxy.type", 5', (ff_prof / 'prefs.js').read_text())
 
-            # Release must restore the pre-existing 10809 proxy!
+            # Release must restore the pre-existing 10809 proxy AND revert Firefox user.js/prefs.js!
             self.assertTrue(pl.release(self.root, self.config))
             self.assertEqual(fake_dconf['http/port'], '10809')
-            self.assertEqual(fake_env['HTTP_PROXY'], 'http://127.0.0.1:10809')
-            self.assertIsNone(fake_env['HTTPS_PROXY'])
+            self.assertFalse((ff_prof / 'user.js').exists())
+            self.assertIn('network.proxy.type", 0', (ff_prof / 'prefs.js').read_text())
 
     def test_lease_does_not_clobber_another_proxy_taking_over(self):
         fake_dconf = {k: None for k in pl.DCONF_KEYS}
@@ -359,26 +403,72 @@ class ProxyLeaseTests(unittest.TestCase):
         with patch.object(pl, '_snapshot_dconf', side_effect=lambda: dict(fake_dconf)), \
              patch.object(pl, '_apply_dconf', side_effect=apply_dconf), \
              patch.object(pl, '_restore_dconf', side_effect=restore_dconf), \
-             patch.object(pl, '_snapshot_kde', return_value=None), \
-             patch.object(pl, '_snapshot_systemd_env', return_value=None):
+             patch.object(pl, '_snapshot_kde', return_value=None):
             pl.apply(self.root, self.config, self.home, 42222)
-            # Another proxy takes over dconf while Relay is running
+            # Another proxy (e.g. Happ) takes over dconf while Relay is running
             fake_dconf['http/port'] = '10809'
             pl.release(self.root, self.config)
             self.assertEqual(fake_dconf['http/port'], '10809')
 
-    def test_lease_fish_terminal_env_lifecycle(self):
+    def test_legacy_systemd_env_scrubbing_only_unsets_relay_port(self):
+        env_dir = self.config / 'environment.d'
+        env_dir.mkdir(parents=True)
+        env_file = env_dir / '90-relay-proxy.conf'
+        env_file.write_text(pl.MARK + 'HTTP_PROXY=http://127.0.0.1:48109\nNO_PROXY=' + pl.NO_PROXY_VALUE + '\n')
+
+        fake_sys = {
+            'HTTP_PROXY': 'http://127.0.0.1:48109',
+            'HTTPS_PROXY': 'http://127.0.0.1:10809',  # Owned by Happ, MUST NOT be unset!
+            'NO_PROXY': pl.NO_PROXY_VALUE,
+        }
+        unset_calls = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:3] == ['systemctl', '--user', 'unset-environment']:
+                unset_calls.extend(cmd[3:])
+            return sp.CompletedProcess(cmd, 0, b'', b'')
+
+        with patch.object(pl, '_snapshot_systemd_env', return_value=fake_sys), \
+             patch.object(pl.shutil, 'which', side_effect=lambda name: '/usr/bin/systemctl' if name == 'systemctl' else None), \
+             patch.object(pl.sp, 'run', side_effect=fake_run):
+            pl._cleanup_legacy_systemd_env(self.config, {48109})
+        self.assertFalse(env_file.exists())
+        self.assertIn('HTTP_PROXY', unset_calls)
+        self.assertIn('NO_PROXY', unset_calls)
+        self.assertNotIn('HTTPS_PROXY', unset_calls)
+
+    def test_fish_dynamic_hook_cleans_already_open_terminal(self):
+        if not shutil.which('fish'):
+            self.skipTest('fish not installed')
         fish_dir = self.config / 'fish'
         fish_dir.mkdir(parents=True)
         with patch.object(pl, '_snapshot_dconf', return_value=None), \
-             patch.object(pl, '_snapshot_kde', return_value=None), \
-             patch.object(pl, '_snapshot_systemd_env', return_value=None), \
-             patch.object(pl.shutil, 'which', side_effect=lambda name: '/usr/bin/fish' if name == 'fish' else None):
+             patch.object(pl, '_snapshot_kde', return_value=None):
             pl.apply(self.root, self.config, self.home, 43333)
             fish_conf = fish_dir / 'conf.d/90-relay-proxy.fish'
             self.assertTrue(fish_conf.is_file())
-            self.assertIn("http://127.0.0.1:43333", fish_conf.read_text())
             self.assertTrue((self.root / 'proxy.env').is_file())
+
+            # Run a real interactive-style fish sequence:
+            # 1. Start with pre-existing user HTTP_PROXY=http://127.0.0.1:10809
+            # 2. Source 90-relay-proxy.fish -> switches to Relay's 43333
+            # 3. Delete proxy.env (simulating Relay disconnect/exit) -> emit fish_preexec
+            # 4. Verify live fish session IMMEDIATELY restored HTTP_PROXY=10809 and unset HTTPS_PROXY!
+            script = (
+                f"set -gx HTTP_PROXY 'http://127.0.0.1:10809'; "
+                f"set -e HTTPS_PROXY; "
+                f"source '{fish_conf}'; "
+                f'echo "ON:$HTTP_PROXY:$HTTPS_PROXY:$NODE_USE_ENV_PROXY"; '
+                f"rm -f '{self.root / 'proxy.env'}'; "
+                f"emit fish_preexec; "
+                f'echo "OFF:$HTTP_PROXY:$HTTPS_PROXY:$NODE_USE_ENV_PROXY"'
+            )
+            env = {k: v for k, v in os.environ.items() if 'proxy' not in k.lower()}
+            env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.config))
+            res = sp.run(['fish', '--no-config', '-c', script], env=env, capture_output=True, text=True, check=True)
+            lines = res.stdout.strip().splitlines()
+            self.assertEqual(lines[0], 'ON:http://127.0.0.1:43333:http://127.0.0.1:43333:1')
+            self.assertEqual(lines[1], 'OFF:http://127.0.0.1:10809::')
 
             pl.release(self.root, self.config)
             self.assertFalse(fish_conf.exists())
