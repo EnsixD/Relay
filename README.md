@@ -3,8 +3,7 @@
 <p align="center">
   <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-Setup-1.1.0.exe"><b>Windows</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-linux.tar.gz"><b>Linux</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-all-platforms.zip"><b>All platforms</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/relay-ai-1.1.0-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
@@ -34,22 +33,13 @@ Run `Relay-Setup-1.1.0.exe` and import your proxy. The installer includes the na
 
 ### Arch Linux · x86-64
 
-For a package installation, extract the all-platforms ZIP. From its `Relay-1.1.0` folder, run as a regular user
+Download `relay-ai-1.1.0-1-x86_64.pkg.tar.zst` from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-cd Linux/arch-pkgbuild
-makepkg -si
+sudo pacman -U relay-ai-1.1.0-1-x86_64.pkg.tar.zst
 ```
 
-Open **Relay** from the application menu or run `relay-ai`. For a portable installation, install the runtime dependencies listed in [PKGBUILD](packaging/PKGBUILD), then extract the Linux download.
-
-```sh
-tar -xzf Relay-1.1.0-linux.tar.gz
-cd Relay-1.1.0-linux
-./Relay
-```
-
-The desktop uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator. The archive includes both x86-64 and ARM64 network cores.
+Open **Relay** from the application menu or run `relay-ai`. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
 
 ### Android · 9 and newer
 
