@@ -28,6 +28,7 @@ public sealed record ProxyConfig(
 
 public sealed class RoutingPrefs
 {
+    [JsonPropertyName("routingVersion")] public int RoutingVersion { get; set; }
     [JsonPropertyName("system")] public bool SystemProxy { get; set; } = true;
     [JsonPropertyName("telegram")] public bool TelegramProxy { get; set; } = true;
     [JsonPropertyName("discordVoice")] public bool DiscordVoice { get; set; } = true;
@@ -78,72 +79,6 @@ public sealed class ProxyEngine
         "5LYLZDgxxuTMRZlWlu7fcb8LEFjc7Q18qT2SNyWSPQw",
     ];
     private const string InternetSettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    private const string BypassList = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
-
-    private static readonly string[] DirectDomains =
-    [
-        "ru", "su", "xn--p1ai", "xn--p1acf", "xn--80adxhks", "moscow", "spb.ru",
-        "yandex.com", "yandex.net", "yastatic.net", "yandexcloud.net", "vk.com",
-        "vk.me", "vk-cdn.net", "userapi.com", "mycdn.me", "okcdn.ru", "2gis.com",
-        "avito.st", "wildberries.com", "wbbasket.net", "ozonusercontent.com",
-        "tbank.com", "sberbank.com", "mailru.com", "rutube.video", "ya.cc", "dzeninfra.ru"
-    ];
-
-    private static readonly string[] ServiceDomains =
-    [
-        // AI & Dev
-        "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "openaiapi-site.azureedge.net",
-        "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
-        "openrouter.ai", "ollama.com", "huggingface.co", "hf.co", "antigravity.google",
-        "perplexity.ai", "pplx.ai", "deepseek.com", "gemini.com", "grok.com", "x.ai",
-        "github.com", "githubusercontent.com", "githubassets.com", "gitlab.com", "gitlab-static.net",
-        "bitbucket.org", "codeberg.org", "npmjs.org", "npmjs.com", "pypi.org", "pythonhosted.org",
-        "crates.io", "docker.io", "docker.com", "ghcr.io", "nuget.org",
-        // Google & YouTube
-        "googleapis.com", "google.com", "gstatic.com", "googleusercontent.com", "googlevideo.com",
-        "gvt1.com", "gvt2.com", "ggpht.com", "youtube.com", "youtu.be", "yt.be", "ytimg.com",
-        "youtube-nocookie.com", "youtubei.googleapis.com", "accounts.google.com",
-        // Messengers & Social
-        "telegram.org", "t.me", "telegram.me", "telegra.ph", "telegram-cdn.org",
-        "discord.com", "discordapp.com", "discord.gg", "discord.media", "discordapp.net",
-        "discordcdn.com", "discordstatus.com", "discord.co", "discord.gift", "discord.new", "discordassets.com",
-        "instagram.com", "cdninstagram.com", "cdninstagram.net", "instagram.net", "instagr.am", "ig.me", "igcdn.com", "igsonar.com",
-        "fbcdn.net", "facebook.com", "facebook.net", "fbsbx.com", "fb.com", "fb.me", "threads.net", "threads.com", "meta.com", "meta.ai", "whatsapp.com", "whatsapp.net",
-        "x.com", "twitter.com", "twimg.com", "t.co",
-        "reddit.com", "redd.it", "redditmedia.com", "redditstatic.com", "reddituploads.com",
-        // Auth & Captcha
-        "auth0.com", "auth0usercontent.com", "challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net",
-        "msftconnecttest.com", "detectportal.firefox.com",
-        // File Hosters, Cloud Storage & Downloaders
-        "mega.nz", "mega.co.nz", "mega.io", "mega.com",
-        "itch.io", "itch.zone",
-        "mediafire.com", "pixeldrain.com", "pixeldrain.net", "gofile.io",
-        "1fichier.com", "krakenfiles.com", "buzzheavier.com", "workupload.com",
-        "filebin.net", "catbox.moe", "dropbox.com", "dropboxusercontent.com", "dropboxstatic.com",
-        "box.com", "boxcdn.net", "onedrive.com", "1drv.ms", "sharepoint.com",
-        "sendspace.com", "uploadhaven.com", "qiwi.gg", "datanodes.to", "fuckingfast.co", "vikingfile.com",
-        "rapidgator.net", "nitroflare.com", "turbobit.net", "katfile.com", "ddownload.com", "hexupload.net",
-        "userscloud.com", "file.io", "wetransfer.com", "swisstransfer.com", "terabox.com", "teraboxapp.com",
-        "pcloud.com", "icedrive.net", "filen.io", "bunkr.cr", "bunkr.si", "bunkr.sk", "cyberfile.me",
-        "filecrypt.cc", "filecrypt.co", "pastebin.com", "paste.ee", "rentry.co", "rentry.org",
-        "proton.me", "protonmail.com", "archive.org", "sourceforge.net", "fsdn.com",
-        // Games, Mods & Creator Downloads
-        "nexusmods.com", "nexus-cdn.com", "modrinth.com", "curseforge.com", "forgecdn.net",
-        "gamebanana.com", "moddb.com", "indiedb.com", "loverslab.com", "f95zone.to",
-        "patreon.com", "patreonusercontent.com", "subscribestar.com", "subscribestar.adult",
-        "ko-fi.com", "gumroad.com", "boosty.to", "fanbox.cc", "pixiv.net", "pximg.net",
-        "deviantart.com", "wixmp.com", "artstation.com",
-        "steampowered.com", "steamcommunity.com", "steamstatic.com", "steamcontent.com",
-        "epicgames.com", "unrealengine.com", "gog.com", "gog-statics.com", "humblebundle.com",
-        "roblox.com", "rbxcdn.com", "minecraft.net", "mojang.com",
-        // Download Storage & CDN Backends
-        "r2.cloudflarestorage.com", "r2.dev", "cloudflare.com", "cloudflare-ipfs.com",
-        "amazonaws.com", "cloudfront.net", "wasabisys.com", "backblazeb2.com", "b2cdn.com",
-        "digitaloceanspaces.com", "blob.core.windows.net", "azureedge.net",
-        "fastly.net", "fastlylb.net", "b-cdn.net", "bunnycdn.com", "bunny.net",
-        "akamaized.net", "akamaihd.net", "hwcdn.net", "stackpathcdn.com", "jsdelivr.net", "unpkg.com"
-    ];
-
     public static readonly DesktopAppItem[] DesktopApps = BuildDesktopApps();
     public static readonly WebServiceItem[] WebServices = BuildWebServices();
 
@@ -213,26 +148,27 @@ public sealed class ProxyEngine
     private readonly object _logGate = new();
     private readonly Queue<string> _coreLogs = new();
 
-    private Process? _core;
+    private volatile Process? _core;
     private Process? _winws;
     private string? _winwsStopFile;
     private string? _winwsTarget;
     private int _port;
-    private bool _paused;
+    private volatile bool _paused;
     private volatile bool _shuttingDown;
     private int _coreGeneration;
     private int _networkGeneration;
     private readonly Queue<long> _restartTimes = new();
     private ProxyConfig? _proxy;
     private RoutingPrefs _routes = new();
-    private CancellationTokenSource? _activeCheckCts;
+    private volatile CancellationTokenSource? _activeCheckCts;
 
     public ProxyConfig? Proxy => _proxy;
     public RoutingPrefs Routes => _routes;
     public UiPrefs Ui { get; private set; } = new();
     public int Port => _port;
     public bool Paused => _paused;
-    public bool IsRunning { get { lock (_gate) return _core is { HasExited: false }; } }
+    // Do not take the worker lock on the WPF dispatcher. Exited clears this reference.
+    public bool IsRunning => _core is not null;
     public bool IsWinwsRunning
     {
         get
@@ -312,7 +248,8 @@ public sealed class ProxyEngine
     private const uint INTERNET_PER_CONN_PROXY_SERVER = 2;
     private const uint INTERNET_PER_CONN_PROXY_BYPASS = 3;
     private const uint PROXY_TYPE_DIRECT = 0x00000001;
-    private const uint PROXY_TYPE_PROXY = 0x00000002;
+    private const uint PROXY_TYPE_AUTO_PROXY_URL = 0x00000004;
+    private const uint INTERNET_PER_CONN_AUTOCONFIG_URL = 4;
 
     private ProxyEngine()
     {
@@ -326,7 +263,7 @@ public sealed class ProxyEngine
         _winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
         Load();
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkChanged;
-        if ((_paused && _port > 0) || (_proxy is null && File.Exists(Path.Combine(_root, "native-system-lease.dat"))))
+        if ((_paused && _port > 0) || File.Exists(Path.Combine(_root, "native-system-lease.dat")))
             SetSystemProxy(null);
     }
 
@@ -345,6 +282,13 @@ public sealed class ProxyEngine
                 _routes = JsonSerializer.Deserialize<RoutingPrefs>(File.ReadAllText(_routesPath)) ?? new();
         }
         catch { _routes = new(); }
+        // Upgrade old profiles once. Subsequent explicit choices are preserved.
+        if (_routes.RoutingVersion == 0)
+        {
+            _routes.RoutingVersion = 1;
+            _routes.Selective = false;
+            _routes.Bypass = true;
+        }
 
         try
         {
@@ -540,38 +484,6 @@ public sealed class ProxyEngine
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private string BuildCoreConfigJson(ProxyConfig proxy, int port)
-    {
-        var rules = new List<object>();
-        var force = SplitDomains(_routes.Force);
-        var direct = SplitDomains(_routes.Direct);
-        if (force.Length > 0) rules.Add(new { action = "proxy", suffix = force });
-        if (direct.Length > 0) rules.Add(new { action = "direct", suffix = direct });
-        if (_routes.Bypass) rules.Add(new { action = "direct", suffix = DirectDomains });
-        if (_routes.Selective)
-        {
-            rules.Add(new { action = "proxy", suffix = ServiceDomains });
-            rules.Add(new { action = "proxy", ip = new[] { "0.0.0.0/0", "::/0" } });
-        }
-        return JsonSerializer.Serialize(new
-        {
-            port,
-            remote = false,
-            proxy,
-            rules,
-            final = _routes.Selective ? "direct" : "proxy",
-            strategy = "AsIs",
-            pac = ""
-        });
-    }
-
-    private static string[] SplitDomains(string raw) =>
-        (raw ?? "").Split([',', ' ', '\n', '\r', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(d => d.ToLowerInvariant().TrimStart('*').Trim('.'))
-            .Where(d => d.Length > 0 && d.Length <= 253)
-            .Distinct()
-            .ToArray();
-
     private void AppendCoreLog(string? line)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
@@ -624,6 +536,7 @@ public sealed class ProxyEngine
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
@@ -635,7 +548,7 @@ public sealed class ProxyEngine
             // Accept readiness only from this child after bind, and keep stdin open as a lease.
             proc.ErrorDataReceived += (_, e) => AppendCoreLog(e.Data);
             proc.BeginErrorReadLine();
-            proc.StandardInput.WriteLine(BuildCoreConfigJson(proxy, port));
+            proc.StandardInput.WriteLine(WindowsRouting.Build(_routes, port, proxy));
             proc.StandardInput.Flush();
             var ready = proc.StandardOutput.ReadLineAsync();
             if (!ready.Wait(TimeSpan.FromSeconds(4)) || ready.Result != $"READY {port}" || proc.HasExited)
@@ -646,7 +559,7 @@ public sealed class ProxyEngine
         }
         catch
         {
-            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+            try { if (!proc.HasExited) proc.Kill(); } catch { }
             proc.Dispose();
             throw;
         }
@@ -666,7 +579,7 @@ public sealed class ProxyEngine
                 await tcp.ConnectAsync(IPAddress.Loopback, port, timeoutCts.Token).ConfigureAwait(false);
                 tcp.NoDelay = true;
                 var stream = tcp.GetStream();
-                var req = $"GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n";
+                var req = $"GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nX-Relay-Probe: 1\r\nConnection: close\r\n\r\n";
                 var sw = Stopwatch.StartNew();
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(req), timeoutCts.Token).ConfigureAwait(false);
                 using var reader = new StreamReader(stream, Encoding.ASCII, false, 4096, leaveOpen: true);
@@ -746,8 +659,19 @@ public sealed class ProxyEngine
             cts.Token.ThrowIfCancellationRequested();
             lock (_gate)
             {
+                cts.Token.ThrowIfCancellationRequested();
                 if (_shuttingDown || trial.HasExited) throw new OperationCanceledException();
-                PersistConnection(proposed, trialPort, false);
+                // Keep the working session until PAC and storage both succeed.
+                try
+                {
+                    SetSystemProxy(_routes.SystemProxy ? trialPort : null);
+                    PersistConnection(proposed, trialPort, false);
+                }
+                catch
+                {
+                    SetSystemProxy(_routes.SystemProxy && IsRunning && !_paused ? _port : null);
+                    throw;
+                }
                 StopCoreUnsafe();
                 _proxy = proposed;
                 _port = trialPort;
@@ -755,7 +679,6 @@ public sealed class ProxyEngine
                 _core = trial;
                 LastIp = res.Ip;
                 LastMs = res.Ms;
-                SetSystemProxy(_routes.SystemProxy ? trialPort : null);
             }
             WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, null, res);
             if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, proposed.Server, requireCore: true, waitReady: false));
@@ -793,6 +716,8 @@ public sealed class ProxyEngine
         {
             lock (_gate)
             {
+                cts.Token.ThrowIfCancellationRequested();
+                if (_shuttingDown) throw new OperationCanceledException();
                 _paused = false;
                 if (_core is null || _core.HasExited)
                 {
@@ -819,12 +744,13 @@ public sealed class ProxyEngine
             var res = await ProbeLocalPortAsync(port, cts.Token).ConfigureAwait(false);
             lock (_gate)
             {
+                cts.Token.ThrowIfCancellationRequested();
                 if (_paused || _shuttingDown || !ReferenceEquals(_proxy, proxySnap) || _port != port)
                     throw new OperationCanceledException();
                 LastIp = res.Ip;
                 LastMs = res.Ms;
                 Persist();
-                SetSystemProxy(_routes.SystemProxy ? port : null);
+                if (!existingSession) SetSystemProxy(_routes.SystemProxy ? port : null);
             }
             WriteDiagnosticLog("ConnectOrCheck", _proxy, port, null, res);
             if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, proxySnap.Server, requireCore: true, waitReady: false));
@@ -924,18 +850,43 @@ public sealed class ProxyEngine
 
     public void ApplyRoutes(RoutingPrefs routes)
     {
-        _routes = routes;
-        File.WriteAllText(_routesPath, JsonSerializer.Serialize(_routes));
+        routes.RoutingVersion = 1;
         bool wantWinws = false;
         int proxyPort = 0;
         string? proxyHost = null;
         lock (_gate)
         {
-            if (_proxy is not null && !_paused)
+            if (_shuttingDown) return;
+            var payload = WindowsRouting.Build(routes, _port);
+            if (Encoding.UTF8.GetByteCount(payload) > 4000000) throw new FormatException("Rules too large.");
+            var temp = _routesPath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(routes));
+            var previous = _routes;
+            bool live = _core is { HasExited: false } && !_paused && _proxy is not null;
+            bool policyChanged = previous.Bypass != routes.Bypass || previous.Selective != routes.Selective ||
+                                 previous.Force != routes.Force || previous.Direct != routes.Direct;
+            try
             {
-                StopCoreUnsafe();
-                _core = StartCoreProcess(_proxy, _port);
-                SetSystemProxy(_routes.SystemProxy ? _port : null);
+                if (live && policyChanged) SendRoutes(_core!, payload);
+                if (live && (previous.SystemProxy != routes.SystemProxy || (policyChanged && routes.SystemProxy)))
+                    SetSystemProxy(routes.SystemProxy ? _port : null);
+                File.Move(temp, _routesPath, overwrite: true);
+                _routes = routes;
+            }
+            catch
+            {
+                if (live && policyChanged)
+                {
+                    // A broken command pipe must not leave the UI and core on different rules.
+                    StopCoreUnsafe();
+                    try { _core = StartCoreProcess(_proxy!, _port); }
+                    catch { _paused = true; LastIp = ""; StopWinwsUnsafe(); }
+                }
+                if (live) SetSystemProxy(!_paused && previous.SystemProxy ? _port : null);
+                throw;
+            }
+            if (live && _proxy is not null)
+            {
                 wantWinws = _routes.DiscordVoice;
                 proxyPort = _proxy.ServerPort;
                 proxyHost = _proxy.Server;
@@ -947,6 +898,15 @@ public sealed class ProxyEngine
             }
         }
         if (wantWinws) _ = Task.Run(() => EnsureWinwsStarted(proxyPort, proxyHost, requireCore: true, waitReady: false));
+    }
+
+    private static void SendRoutes(Process core, string payload)
+    {
+        // The worker serializes stdin with network-change notifications. Keep the
+        // listener and existing tunnels alive until new connections use the new rules.
+        core.StandardInput.WriteLineAsync("routes " + payload).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        var reply = core.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        if (reply != "ROUTES OK") throw new IOException("Routing update failed.");
     }
 
     private async void OnNetworkChanged(object? sender, EventArgs args)
@@ -1020,8 +980,9 @@ public sealed class ProxyEngine
         {
             var proc = _core;
             _core = null;
-            try { if (!proc.HasExited) proc.Kill(true); } catch { }
-            try { proc.Dispose(); } catch { }
+            try { if (!proc.HasExited) proc.Kill(); } catch { }
+            try { proc.WaitForExit(1500); } catch { }
+            proc.Dispose();
         }
     }
 
@@ -1050,8 +1011,10 @@ public sealed class ProxyEngine
         bool restarted = false;
         lock (_gate)
         {
-            if (!_routes.DiscordVoice) return;
-            if (requireCore && (_paused || _core is null || _core.HasExited)) return;
+            if (_shuttingDown || !_routes.DiscordVoice) return;
+            if (requireCore && (_paused || _core is null || _core.HasExited ||
+                _proxy is null || _proxy.Server != proxyHost || _proxy.ServerPort != proxyPort)) return;
+            if (_winws is null && _winwsStopFile is not null && _winwsTarget == targetKey) return;
             if (_winws is { HasExited: false })
             {
                 if (string.Equals(_winwsTarget, targetKey, StringComparison.Ordinal)) return;
@@ -1074,8 +1037,9 @@ public sealed class ProxyEngine
 
         lock (_gate)
         {
-            if (!_routes.DiscordVoice) return;
-            if (requireCore && (_paused || _core is null || _core.HasExited)) return;
+            if (_shuttingDown || !_routes.DiscordVoice) return;
+            if (requireCore && (_paused || _core is null || _core.HasExited ||
+                _proxy is null || _proxy.Server != proxyHost || _proxy.ServerPort != proxyPort)) return;
             if (_winws is { HasExited: false }) return;
             try { if (Process.GetProcessesByName("winws2").Length > 0) return; } catch { }
 
@@ -1120,7 +1084,7 @@ public sealed class ProxyEngine
             var host = Process.Start(psi);
             lock (_gate)
             {
-                if (!_routes.DiscordVoice || (requireCore && _paused))
+                if (_shuttingDown || !_routes.DiscordVoice || _winwsStopFile != stopFile || (requireCore && (_paused || _core is null)))
                 {
                     try { if (stopFile is not null) File.WriteAllText(stopFile, "stop"); } catch { }
                     host?.Dispose();
@@ -1141,11 +1105,11 @@ public sealed class ProxyEngine
         catch (Win32Exception)
         {
             // User declined UAC prompt — Relay HTTP/HTTPS proxy continues working normally.
-            lock (_gate) { _winwsStopFile = null; _winwsTarget = null; }
+            lock (_gate) { if (_winwsStopFile == stopFile) { _winwsStopFile = null; _winwsTarget = null; } }
         }
         catch
         {
-            lock (_gate) { _winwsStopFile = null; _winwsTarget = null; }
+            lock (_gate) { if (_winwsStopFile == stopFile) { _winwsStopFile = null; _winwsTarget = null; } }
         }
     }
 
@@ -1305,21 +1269,26 @@ public sealed class ProxyEngine
         });
     }
 
-    private static bool ApplyWinInetPerConnectionProxy(int? port)
+    private static bool ApplyWinInetPerConnectionProxy(string? pacUrl)
     {
         IntPtr serverPtr = IntPtr.Zero;
         IntPtr bypassPtr = IntPtr.Zero;
+        IntPtr pacPtr = IntPtr.Zero;
         IntPtr optsPtr = IntPtr.Zero;
         IntPtr listPtr = IntPtr.Zero;
         try
         {
-            bool enable = port is > 0;
-            serverPtr = Marshal.StringToHGlobalUni(enable ? $"127.0.0.1:{port}" : "");
-            bypassPtr = Marshal.StringToHGlobalUni(enable ? BypassList : "");
-
-            var options = new InternetPerConnOption[3];
+            serverPtr = Marshal.StringToHGlobalUni("");
+            bypassPtr = Marshal.StringToHGlobalUni("");
+            pacPtr = Marshal.StringToHGlobalUni(pacUrl ?? "");
+            var options = new InternetPerConnOption[pacUrl is null ? 3 : 4];
             options[0].dwOption = INTERNET_PER_CONN_FLAGS;
-            options[0].Value.dwValue = enable ? (PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY) : PROXY_TYPE_DIRECT;
+            options[0].Value.dwValue = pacUrl is null ? PROXY_TYPE_DIRECT : PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL;
+            if (pacUrl is not null)
+            {
+                options[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
+                options[3].Value.pszValue = pacPtr;
+            }
             options[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
             options[1].Value.pszValue = serverPtr;
             options[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
@@ -1341,16 +1310,14 @@ public sealed class ProxyEngine
             listPtr = Marshal.AllocHGlobal(list.dwSize);
             Marshal.StructureToPtr(list, listPtr, false);
 
-            bool ok = InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, listPtr, list.dwSize);
-            InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-            InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
-            return ok;
+            return InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, listPtr, list.dwSize);
         }
         catch { return false; }
         finally
         {
             if (listPtr != IntPtr.Zero) Marshal.FreeHGlobal(listPtr);
             if (optsPtr != IntPtr.Zero) Marshal.FreeHGlobal(optsPtr);
+            if (pacPtr != IntPtr.Zero) Marshal.FreeHGlobal(pacPtr);
             if (bypassPtr != IntPtr.Zero) Marshal.FreeHGlobal(bypassPtr);
             if (serverPtr != IntPtr.Zero) Marshal.FreeHGlobal(serverPtr);
         }
@@ -1363,17 +1330,16 @@ public sealed class ProxyEngine
         {
             if (port is > 0)
             {
-                ProxyLease.Apply(lease, port.Value, () =>
+                // A fresh URL invalidates per-URL PAC caches when the rules change.
+                string url = $"http://127.0.0.1:{port}/proxy.pac?v={Guid.NewGuid():N}";
+                ProxyLease.Apply(lease, port.Value, url, () =>
                 {
-                    ApplyWinInetPerConnectionProxy(port);
+                    if (!ApplyWinInetPerConnectionProxy(url)) throw new IOException("Cannot configure Windows PAC.");
                     using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKey);
-                    key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
-                    key.SetValue("ProxyServer", $"127.0.0.1:{port}", RegistryValueKind.String);
-                    key.SetValue("ProxyOverride", BypassList, RegistryValueKind.String);
-                    using var env = Registry.CurrentUser.CreateSubKey("Environment");
-                    foreach (var name in ProxyLease.EnvironmentNames)
-                        env.SetValue(name, name == "NO_PROXY" ? "localhost,127.0.0.1,::1,.local" : $"http://127.0.0.1:{port}",
-                            RegistryValueKind.String);
+                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                    key.DeleteValue("ProxyServer", false);
+                    key.DeleteValue("ProxyOverride", false);
+                    key.SetValue("AutoConfigURL", url, RegistryValueKind.String);
                 });
                 EnsureFirefoxSystemProxy();
                 NotifySystemProxy();
@@ -1395,11 +1361,16 @@ public sealed class ProxyEngine
                 NotifySystemProxy();
             }
         }
-        catch (Exception ex) { AppendCoreLog("System proxy update failed: " + ex.GetType().Name); }
+        catch (Exception ex)
+        {
+            AppendCoreLog("System proxy update failed: " + ex.GetType().Name);
+            if (port is > 0) throw new IOException("Windows PAC configuration failed.", ex);
+        }
     }
 
     public void ReleaseOnExit()
     {
+        if (_shuttingDown) return;
         _shuttingDown = true;
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         CancelCheck();

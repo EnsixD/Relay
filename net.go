@@ -59,6 +59,7 @@ type options struct {
 	Proxy                upstream
 	Rules                []rule
 	Final, Strategy, PAC string
+	GameBypass           bool
 }
 
 var cfg options
@@ -405,9 +406,38 @@ func lookup(host string) []netip.Addr {
 	}
 	return result
 }
+
+// Managed Windows clients replace immutable rules without dropping open streams.
+var updatedRoutes atomic.Pointer[options]
+var gameClient = func(net.Conn) bool { return false }
+
+func routingOptions() *options {
+	if r := updatedRoutes.Load(); r != nil {
+		return r
+	}
+	return &cfg
+}
+
+func updateRoutes(data []byte) bool {
+	var next options
+	if json.Unmarshal(data, &next) != nil || next.Port != cfg.Port || !next.GameBypass ||
+		(next.Final != "proxy" && next.Final != "direct") || next.PAC == "" {
+		return false
+	}
+	for i := range next.Rules {
+		next.Rules[i].init()
+	}
+	updatedRoutes.Store(&next)
+	return true
+}
+
 func route(host string) string {
+	return routingOptions().route(host)
+}
+
+func (cfg *options) route(host string) string {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if host == "api.ipify.org" || host == "checkip.amazonaws.com" {
+	if !cfg.GameBypass && (host == "api.ipify.org" || host == "checkip.amazonaws.com") {
 		return "proxy"
 	}
 	var ips []netip.Addr
@@ -966,7 +996,7 @@ func dialPublic(parent context.Context, host string, port int) net.Conn {
 	return nil
 }
 
-func dial(host string, port int) (net.Conn, io.Reader) {
+func dial(host string, port int, client net.Conn, probe bool) (net.Conn, io.Reader) {
 	if len(host) == 0 || len(host) > 253 || port < 1 || port > 65535 || strings.ContainsAny(host, "\r\n\t /@?#%\\") {
 		return nil, nil
 	}
@@ -975,7 +1005,16 @@ func dial(host string, port int) (net.Conn, io.Reader) {
 		c := dialPublic(context.Background(), host, port)
 		return c, c
 	}
-	switch route(host) {
+	policy := routingOptions()
+	action := policy.route(host)
+	if policy.GameBypass {
+		if probe && (host == "api.ipify.org" || host == "checkip.amazonaws.com") {
+			action = "proxy"
+		} else if action == "proxy" && client != nil && gameClient(client) {
+			action = "direct"
+		}
+	}
+	switch action {
 	case "direct":
 		c, _ := net.DialTimeout("tcp", dst, 12*time.Second)
 		return c, c
@@ -2031,7 +2070,7 @@ func serveMuxTarget(m *muxSession, st *muxStream, dst string) {
 		_ = m.sendFrame(muxClose, st.id, nil, 0)
 		return
 	}
-	target, _ := dial(host, port)
+	target, _ := dial(host, port, nil, false)
 	if target == nil {
 		_ = m.sendFrame(muxClose, st.id, nil, 0)
 		return
@@ -2692,8 +2731,9 @@ func handle(c net.Conn) {
 				return
 			}
 		}
-		if !cfg.Remote && req.RequestURI == "/proxy.pac" && req.Host == "127.0.0.1:"+strconv.Itoa(cfg.Port) {
-			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\nContent-Length: %d\r\n\r\n%s", len(cfg.PAC), cfg.PAC)
+		if !cfg.Remote && req.URL.Path == "/proxy.pac" && !req.URL.IsAbs() && req.Host == "127.0.0.1:"+strconv.Itoa(cfg.Port) {
+			pac := routingOptions().PAC
+			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-store\r\nContent-Length: %d\r\n\r\n%s", len(pac), pac)
 			return
 		}
 		if req.Method != "CONNECT" && req.URL.Scheme != "http" {
@@ -2706,7 +2746,11 @@ func handle(c net.Conn) {
 		}
 	}
 	limit.N = 1 << 62
-	peer, in := dial(host, port)
+	probe := req != nil && req.Header.Get("X-Relay-Probe") == "1"
+	if probe {
+		req.Header.Del("X-Relay-Probe")
+	}
+	peer, in := dial(host, port, c, probe)
 	if peer == nil {
 		if isSocks {
 			c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -2742,6 +2786,7 @@ func handle(c net.Conn) {
 	}()
 	relayStream(c, in, peer, &clientHalfClosed)
 }
+
 type replayConn struct {
 	net.Conn
 	r io.Reader
@@ -2974,7 +3019,16 @@ func main() {
 		fmt.Printf("READY %d\n", cfg.Port)
 		go func() {
 			cmd := bufio.NewScanner(io.MultiReader(decoder.Buffered(), input))
+			cmd.Buffer(make([]byte, 4096), 4<<20)
 			for cmd.Scan() {
+				if managed && bytes.HasPrefix(cmd.Bytes(), []byte("routes ")) {
+					if updateRoutes(cmd.Bytes()[len("routes "):]) {
+						fmt.Println("ROUTES OK")
+					} else {
+						fmt.Println("ROUTES ERROR")
+					}
+					continue
+				}
 				if cmd.Text() == "network" {
 					refreshNetwork()
 				}

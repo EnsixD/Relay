@@ -51,6 +51,7 @@ internal sealed class ProxyLease
     public Dictionary<string, Entry?> Previous { get; set; } = new();
     public Dictionary<string, Entry?> Applied { get; set; } = new();
     public int Port { get; set; }
+    public string? PacUrl { get; set; }
 
     private static Dictionary<string, Entry?> Snapshot()
     {
@@ -79,12 +80,22 @@ internal sealed class ProxyLease
     }
 
     private bool Owns(Dictionary<string, Entry?> current) =>
-        current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}" &&
-        current.GetValueOrDefault("ProxyEnable")?.Value == "1";
+        PacUrl is not null
+            ? current.GetValueOrDefault("AutoConfigURL")?.Value == PacUrl &&
+              current.GetValueOrDefault("ProxyEnable")?.Value != "1"
+            : current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}" &&
+              current.GetValueOrDefault("ProxyEnable")?.Value == "1";
 
-    internal static void Apply(string path, int port, Action set)
+    internal static void Apply(string path, int port, string pacUrl, Action set)
     {
         var lease = Load(path) ?? new();
+        // An older version may have crashed while a manual proxy and global
+        // environment variables were leased. Restore only values it still owns.
+        if (lease.Port > 0 && lease.PacUrl is null)
+        {
+            Release(path);
+            lease = new();
+        }
         var current = Snapshot();
         bool owned = lease.Owns(current);
         foreach (var (name, value) in current)
@@ -94,6 +105,7 @@ internal sealed class ProxyLease
                 lease.Previous[name] = value;
         }
         lease.Port = port;
+        lease.PacUrl = pacUrl;
         lease.Applied.Clear();
         lease.Save(path);
         try { set(); }
