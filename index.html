@@ -103,7 +103,7 @@
       </div>
     </section>
 
-    <button id="route" data-icon="route"><strong>Правила</strong><span></span></button>
+    <button id="route" data-icon="route"><strong>Правила</strong></button>
     <button id="lookLink"><i></i>Оформление</button>
     </aside>
     <div class="catalog">
@@ -197,37 +197,16 @@
 
       <!-- Tab 1: Правила -->
       <div class="spane" data-spane="routes" hidden>
-        <h2 class="sec-head">Маршрутизация</h2>
-        <div class="group-card">
-          <div class="route-choices" role="group" aria-label="Маршрутизация">
-            <label><span>Все сайты, кроме исключений<small>Правила ниже имеют приоритет</small></span><input type="radio" name="routingChoice" value="all"></label>
-            <label><span>Только выбранные сервисы<small>ИИ, видео и социальные сети</small></span><input type="radio" name="routingChoice" value="selected"></label>
-            <label><span>Правила HAPP<small>Импорт списков и исключений</small></span><input type="radio" name="routingChoice" value="profile"></label>
-          </div>
-          <select hidden id="mode"><button type="button"><selectedcontent></selectedcontent></button>
-            <option data-icon="globe" value="all">Все сайты, кроме исключений</option>
-            <option data-icon="route" value="selected">Только выбранные сервисы</option>
-            <option data-icon="layers" value="profile">Правила HAPP</option>
-          </select>
-          <p id="modeHint" class="note" hidden></p>
-          <div id="importBox" hidden>
-            <label class="tick"><span class="tick-text"><b>ИИ и соцсети через прокси</b><small>В приоритете перед правилами HAPP</small></span><input id="priority" type="checkbox"></label>
-            <div id="profileInfo"></div>
-            <textarea id="raw" aria-label="Профиль HAPP" placeholder="Вставьте happ://routing/onadd/… или JSON" rows="2"></textarea>
-            <div class="tools"><button id="builtin">RoscomVPN</button><button id="jsonFile">Из файла</button><button id="geoFolder">Папка Geo</button></div>
-            <p id="folderLabel"></p>
-            <p class="note">Недостающие базы загрузятся по HTTPS из профиля. Используйте доверенные ссылки. Настройки DNS не импортируются.</p>
-          </div>
-        </div>
-
-        <h2 class="sec-head">Исключения и свои домены</h2>
-        <div class="group-card">
-          <label class="tick"><span class="tick-text"><b>Российские сайты напрямую</b><small>Зоны .ru, .рф, .su и популярные сервисы</small></span><input id="bypass" type="checkbox"></label>
+        <h2 class="sec-head">Без прокси</h2>
+        <div class="group-card direct-rules">
+          <div><b>Российские сайты</b><small>Зоны .ru, .рф, .su и российские сервисы</small></div>
           <div class="divider"></div>
-          <label class="block" for="force">Всегда через прокси</label>
-          <input id="force" placeholder="example.com, site.ru">
-          <label class="block" for="direct">Всегда напрямую</label>
-          <input id="direct" placeholder="example.org, work.net">
+          <div><b>Игры и лаунчеры</b><small>Steam, Epic Games, Battle.net и другие</small></div>
+        </div>
+        <p class="note">Остальные сайты открываются через прокси.</p>
+        <h2 class="sec-head">Свои исключения</h2>
+        <div class="group-card">
+          <textarea id="direct" aria-label="Домены" rows="3" placeholder="example.com, site.org"></textarea>
           <p class="note">Укажите домены через запятую. Поддомены включены.</p>
         </div>
       </div>
@@ -282,7 +261,7 @@
             <button type="button" data-language="ru">Русский</button>
           </div>
         </div>
-        <p class="ver-note">Relay 1.2.0</p>
+        <p class="ver-note">Relay 1.2.1</p>
       </div>
     </div>
 

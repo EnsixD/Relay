@@ -30,11 +30,9 @@ val services = listOf(
 )
 
 data class Rules(val system: Boolean = true, val telegram: Boolean = true,
-    val bypass: Boolean = true, val priority: Boolean = true, val mode: Int = 0,
-    val force: String = "", val direct: String = "", val profile: String = "") {
-    fun json(raw: String) = JSONObject().put("system",system).put("auto",telegram)
-        .put("bypass",bypass).put("priority",priority).put("selective",mode == 1)
-        .put("force",force).put("direct",direct).put("profile",if(mode == 2) raw else "remove")
+    val direct: String = "", val excluded: List<String> = emptyList()) {
+    fun json() = JSONObject().put("system",system).put("auto",telegram)
+        .put("direct",direct).put("excluded",org.json.JSONArray(excluded))
 }
 
 data class Screen(
@@ -48,11 +46,6 @@ data class Screen(
 ) {
     fun t(ruText: String,enText: String) = if (ru) ruText else enText
     val hasProxy get() = address.isNotBlank()
-    fun modeTitle(mode: Int = rules.mode) = when(mode) {
-        0 -> t("Все сайты, кроме исключений","All sites except exclusions")
-        1 -> t("Только выбранные сервисы","Selected services only")
-        else -> t("Профиль HAPP","HAPP profile")
-    }
 }
 
 class RelayModel(private val app: Application) : AndroidViewModel(app) {
@@ -94,7 +87,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         val result = engine.state(app,JSONObject())
         val p = result.getJSONObject("prefs")
         val proxy = result.optJSONObject("proxy")
-        val profile = p.optJSONObject("profile")?.optString("name").orEmpty()
+        val apps = p.optJSONArray("excluded") ?: org.json.JSONArray()
         val lastIp = result.optString("lastIp")
         val lastMs = result.optLong("lastMs")
         val isRunning = result.optBoolean("running")
@@ -116,15 +109,14 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 vpnActive=result.optBoolean("vpnActive"),
                 details=if(isPaused || !isRunning) "" else if(old.details.isNotBlank()) old.details else cachedDetails,
                 rules=Rules(p.optBoolean("system",true),p.optBoolean("auto",true),
-                    p.optBoolean("bypass",true),p.optBoolean("priority",true),
-                    if(profile.isNotBlank()) 2 else if(p.optBoolean("selective")) 1 else 0,
-                    p.optString("force"),p.optString("direct"),profile))
+                    p.optString("direct"), List(apps.length()) { apps.getString(it) }))
         }
     }
     fun resume() {
         if(!current.ready || current.busy) return
         viewModelScope.launch(Dispatchers.IO) {
             refreshInstalled()
+            engine.refreshExclusions(app)
             if(!current.busy) {
                 var latest=snapshot()
                 if(latest.running && !latest.paused && latest.rules.system && !latest.active && SystemProxy.canApply(app)) {
@@ -228,9 +220,8 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     fun save(value: String,scheme: String,done: ()->Unit) = perform(done, timeoutMs=25_000L) {
         engine.check(app,Engine.parse(value,scheme),progress)
     }
-    fun apply(rules: Rules,raw: String,done: ()->Unit) = perform(done) {
-        require(rules.mode!=2 || raw.isNotBlank() || rules.profile.isNotBlank())
-        engine.configure(app,rules.json(raw.trim()),progress)
+    fun apply(rules: Rules,done: ()->Unit) = perform(done) {
+        engine.configure(app,rules.json(),progress)
         null
     }
     fun read(uri: Uri,done: (String)->Unit) {
@@ -248,8 +239,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         val s=current
         val pkg=s.installed[item?.pkg]
         val install=!web && pkg==null
-        val telegram=!web && item?.title=="Telegram" && s.rules.telegram
-        if(!install && (web || telegram || s.rules.system) && (!s.running || s.paused)) {
+        val excluded=!web && pkg in s.rules.excluded
+        val telegram=!excluded && !web && item?.title=="Telegram" && s.rules.telegram
+        if(!install && !excluded && (web || telegram || s.rules.system) && (!s.running || s.paused)) {
             notice(s.t("Сначала подключите прокси.","Connect the proxy first."));return
         }
         try {

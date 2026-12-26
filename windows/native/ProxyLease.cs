@@ -12,7 +12,7 @@ internal sealed class ProxyLease
 {
     private const string Internet = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     private const string Connections = Internet + @"\Connections";
-    internal static readonly string[] EnvironmentNames = ["HTTP_PROXY", "HTTPS_PROXY", "WSS_PROXY", "NO_PROXY"];
+    internal static readonly string[] EnvironmentNames = ["HTTP_PROXY", "HTTPS_PROXY", "WSS_PROXY", "WS_PROXY", "ALL_PROXY", "NO_PROXY"];
     private static readonly (string Key, string[] Names)[] Groups =
     [
         (Internet, ["ProxyEnable", "ProxyServer", "ProxyOverride", "AutoConfigURL"]),
@@ -81,8 +81,9 @@ internal sealed class ProxyLease
 
     private bool Owns(Dictionary<string, Entry?> current) =>
         PacUrl is not null
-            ? current.GetValueOrDefault("AutoConfigURL")?.Value == PacUrl &&
-              current.GetValueOrDefault("ProxyEnable")?.Value != "1"
+            ? current.GetValueOrDefault("AutoConfigURL")?.Value == PacUrl ||
+              (current.GetValueOrDefault("ProxyEnable")?.Value == "1" &&
+               current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}")
             : current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}" &&
               current.GetValueOrDefault("ProxyEnable")?.Value == "1";
 

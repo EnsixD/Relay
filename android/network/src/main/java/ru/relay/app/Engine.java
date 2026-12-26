@@ -87,7 +87,7 @@ final class Engine {
         SharedPreferences store=c.getSharedPreferences("relay",Context.MODE_PRIVATE);
         prefs=new JSONObject(store.getString("prefs","{\"auto\":true,\"system\":true,\"priority\":true,\"bypass\":true,\"selective\":false,\"direct\":\"\",\"force\":\"\"}"));
         if(!prefs.has("system"))prefs.put("system",true);
-        profile=store.getString("profile","");
+        profile="";
         secret=UUID.randomUUID().toString();
         if(store.contains("encrypted")){
             try{
@@ -98,6 +98,30 @@ final class Engine {
             }catch(Exception e){proxy=null;port=0;}
         }
         disk=store;
+        refreshExclusions(c);
+    }
+
+    // Only add a payment service or game on first discovery. Clearing a checkbox
+    // remains effective across restarts, package updates and unrelated settings edits.
+    synchronized void refreshExclusions(Context c) {
+        if(!ProxyVpnService.supported() || disk==null)return;
+        try {
+            Set<String> known=new HashSet<>(disk.getStringSet("seenAutomatic",Collections.emptySet()));
+            Set<String> fresh=AppBypass.automatic(c);
+            fresh.removeAll(known);
+            if(fresh.isEmpty())return;
+            known.addAll(fresh);
+            JSONObject updated=new JSONObject(prefs.toString());
+            JSONArray apps=updated.optJSONArray("excluded");
+            if(apps==null)apps=new JSONArray();
+            for(int i=0;i<apps.length();i++)fresh.remove(apps.optString(i));
+            for(String name:fresh)apps.put(name);
+            updated.put("excluded",apps);
+            if(disk.edit().putString("prefs",updated.toString()).putStringSet("seenAutomatic",known).commit()){
+                prefs=updated;
+                if(local!=null)syncSystem(c);
+            }
+        } catch(JSONException | RuntimeException ignored) { /* Keep saved rules if discovery fails. */ }
     }
     private void save(JSONObject p,int socketPort)throws Exception{
         JSONObject data=new JSONObject().put("proxy",p).put("port",socketPort).put("secret",secret);
@@ -106,16 +130,13 @@ final class Engine {
         byte[] encrypted=cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
         if(!disk.edit().putString("iv",Base64.getEncoder().encodeToString(cipher.getIV())).putString("encrypted",Base64.getEncoder().encodeToString(encrypted)).commit())throw new IllegalStateException();
     }
-    void configure(Context c,JSONObject req,Routes.Progress progress)throws Exception{
-        String next=req.optString("profile","");
-        if(next.equals("remove"))next="";
-        else if(next.isEmpty())next=profile;
+    synchronized void configure(Context c,JSONObject req,Routes.Progress progress)throws Exception{
+        String next="";
         JSONObject candidate=new JSONObject();
-        for(String k:new String[]{"auto","priority","bypass","selective","direct","force"})candidate.put(k,req.get(k));
+        for(String k:new String[]{"auto","direct","excluded"})candidate.put(k,req.get(k));
         candidate.put("system",req.optBoolean("system",prefs.optBoolean("system",true)));
         Routes parsed=new Routes(c,candidate,next,progress);
-        candidate.put("profile",parsed.summary);
-        if(!disk.edit().putString("prefs",candidate.toString()).putString("profile",next).commit())throw new IllegalStateException();
+        if(!disk.edit().putString("prefs",candidate.toString()).commit())throw new IllegalStateException();
         routes=parsed;profile=next;prefs=candidate;
         LocalProxy active=local;
         if(active!=null)active.configure(proxy,routes);
@@ -123,7 +144,8 @@ final class Engine {
     }
     boolean wantsService(){return proxy!=null&&!paused()&&(telegram()||prefs.optBoolean("system"));}
     synchronized void syncSystem(Context c){
-        if(local!=null&&wantsService()&&prefs.optBoolean("system"))SystemProxy.apply(c,local.port());
+        if(local!=null&&wantsService()&&prefs.optBoolean("system"))
+            SystemProxy.apply(c,local.port(),prefs.optJSONArray("excluded"));
         else SystemProxy.release(c);
     }
     void syncService(Context c){

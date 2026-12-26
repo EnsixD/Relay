@@ -76,7 +76,7 @@ nav button[aria-pressed=true],#accentName{color:var(--accent)}
 #swatches button:before{content:"";width:30px;height:30px;border-radius:50%;background:var(--tone);transition:transform .16s ease}
 #swatches button:hover:before{transform:scale(1.05)}
 #swatches button[aria-pressed=true]:before{outline:2px solid var(--tone);outline-offset:3px}
-#swatches button[aria-pressed=true]:after{content:"";position:absolute;height:11px;width:6px;border:solid var(--on-accent);border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
+#swatches button[aria-pressed=true]:after{content:"";position:absolute;inset:0;margin:auto;width:16px;height:12px;background:var(--on-accent);clip-path:polygon(0 53%,10% 40%,36% 72%,90% 0,100% 14%,36% 100%)}
 #swatches button:focus-visible,.route-choices input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .mini-dark .mini-pill{background:var(--accent-night)}
 .mini-light .mini-pill{background:var(--accent-day)}
@@ -90,9 +90,16 @@ body,dialog{font-family:InterTight,sans-serif}
 .connection-pane{flex:none}
 .catalog{flex:none}
 #lookLink{display:none}
-#route strong{display:none}
-#route span{min-width:0}
-#route span:empty{display:none}
+#route strong{font-weight:550}
+#swatches button{display:grid;place-items:center}
+#swatches button[aria-pressed=true]:before{transform:none}
+.direct-rules>div:not(.divider){display:grid;grid-template-columns:24px 1fr;gap:4px 10px}
+.direct-rules>div:not(.divider):before{content:"✓";grid-row:span 2;color:var(--accent);align-self:center;text-align:center;font-size:18px}
+.direct-rules small{color:var(--muted);font-size:13px}
+#settings .theme-card[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--accent);background:var(--selected)}
+#settings .theme-check{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
+#settings .theme-check svg{width:14px;height:14px}
+#direct{resize:vertical;min-height:76px}
 .stabs button svg{display:none}
 @media(min-width:710px) {
   #homePage{display:grid;grid-template-columns:clamp(282px,38vw,340px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:28px;padding:10px 20px 20px;overflow:hidden}
@@ -106,16 +113,10 @@ body,dialog{font-family:InterTight,sans-serif}
   .actions button{padding:0 10px}
   #panel:not(.configured) .actions{gap:6px}
   #panel:not(.configured) .actions button{flex:auto;font-size:13px;padding:0 6px;gap:5px}
-  #route,#lookLink{margin:0 20px;white-space:normal;height:auto;min-height:48px;flex:none;padding:10px 2px;gap:12px;justify-content:flex-start;font-size:16px;border-radius:0;text-align:left}
-  #lookLink{display:flex}
-  #lookLink i{background:var(--accent);width:16px;height:16px;margin:0 1px;border-radius:50%}
+  #route,#lookLink{margin:1px 12px;display:flex;align-items:center;min-height:46px;flex:none;padding:0 12px;gap:12px;justify-content:flex-start;font-size:15px;border-radius:12px;text-align:left}
+  #lookLink i{border:2px solid var(--accent);background:linear-gradient(90deg,transparent 50%,var(--accent) 50%);width:16px;height:16px;margin:0 1px;border-radius:50%}
   #lookLink::after{content:"›";margin-left:auto;font-size:22px;color:var(--muted)}
-  #route{border-top:1px solid var(--line);padding-top:22px;display:grid;grid-template-columns:18px 1fr auto;grid-template-rows:auto auto;gap:3px 12px}
-  #route svg{grid-row:1/3}
-  #route strong{display:block;font-weight:600}
-  #route span{font-size:13px;color:var(--muted);font-weight:400;grid-row:2}
-  #route::after{grid-column:3;grid-row:1/3}
-  #route:hover,#lookLink:hover{background:none;color:var(--accent)}
+  #route:hover,#lookLink:hover{background:var(--selected)}
   nav{margin:0;height:56px;flex:none;background:none;border:0;border-radius:0;padding:0;border-bottom:1px solid var(--line)}
   nav button{font-size:20px;letter-spacing:-.35px;height:100%}
   nav:before{inset:auto auto 0 0;width:50%;height:3px;border-radius:2px;background:var(--accent)}

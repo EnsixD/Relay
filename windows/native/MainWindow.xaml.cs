@@ -139,7 +139,6 @@ public partial class MainWindow : Window
         TabGrid.SizeChanged += (_, _) => PositionTabIndicator(animate: false);
         SettingsTabGrid.SizeChanged += (_, _) => PositionSettingsTabIndicator(animate: false);
         TxtWebUrl.TextChanged += (_, _) => WebUrlPlaceholder.Visibility = string.IsNullOrEmpty(TxtWebUrl.Text) ? Visibility.Visible : Visibility.Collapsed;
-        TxtForce.TextChanged += (_, _) => ForcePlaceholder.Visibility = string.IsNullOrEmpty(TxtForce.Text) ? Visibility.Visible : Visibility.Collapsed;
         TxtDirect.TextChanged += (_, _) => DirectPlaceholder.Visibility = string.IsNullOrEmpty(TxtDirect.Text) ? Visibility.Visible : Visibility.Collapsed;
 
         // Auto-refresh installed PC apps whenever user returns to the window
@@ -153,6 +152,7 @@ public partial class MainWindow : Window
 
         Loaded += (_, _) =>
         {
+            _ = RefreshAppsAsync();
             DrawHeroArt();
             PositionTabIndicator(animate: false);
             if (!_startedInTray) PlayEntrance();
@@ -368,10 +368,6 @@ public partial class MainWindow : Window
             ChkTelegramProxy.IsChecked = _engine.Routes.TelegramProxy;
             ChkDiscordVoice.IsChecked = _engine.Routes.DiscordVoice;
             ChkAutoStart.IsChecked = ProxyEngine.IsAutoStartEnabled();
-            RbAll.IsChecked = !_engine.Routes.Selective;
-            RbSelective.IsChecked = _engine.Routes.Selective;
-            ChkBypass.IsChecked = _engine.Routes.Bypass;
-            TxtForce.Text = _engine.Routes.Force;
             TxtDirect.Text = _engine.Routes.Direct;
             _syncingToggles = false;
             UpdateSettingsView();
@@ -448,12 +444,9 @@ public partial class MainWindow : Window
         ProxyTitle.Foreground = ink;
         ProxySubtitle.Foreground = new SolidColorBrush(Color.FromArgb(204, ink.Color.R, ink.Color.G, ink.Color.B));
         IcoEdit.Stroke = ink;
-        RouteChevron.Foreground = muted;
 
         TabTrack.Background = bg;
         RouteDivider.Background = border;
-        RouteText.Foreground = muted;
-        ColourDot.Fill = accent;
         RouteHeading.Foreground = AppearanceLink.Foreground = ink;
         TabTrack.BorderBrush = border;
         TabIndicator.Background = accent;
@@ -492,21 +485,19 @@ public partial class MainWindow : Window
         RoutesHeading.Foreground = ink;
         ExceptionsHeading.Foreground = ink;
         ModeCard.Background = surface;
-        RbAllTitle.Foreground = ink; RbAllSub.Foreground = muted;
-        RbSelTitle.Foreground = ink; ModeSelSub.Foreground = muted; ModeDiv.Fill = border;
+        GamesTitle.Foreground = ink; GamesSub.Foreground = RestHint.Foreground = muted; ModeDiv.Fill = border;
         DomainsCard.Background = surface;
-        DomainsDiv.Fill = border;
         BypassTitle.Foreground = ink; BypassSub.Foreground = muted;
-        ForceLabel.Foreground = ink; DirectLabel.Foreground = ink; DomainsHint.Foreground = muted;
-        ForcePlaceholder.Foreground = muted; DirectPlaceholder.Foreground = muted;
-        TxtForce.Background = bg; TxtForce.BorderBrush = border; TxtForce.Foreground = ink;
+        DomainsHint.Foreground = DirectPlaceholder.Foreground = muted;
         TxtDirect.Background = bg; TxtDirect.BorderBrush = border; TxtDirect.Foreground = ink;
 
         AccentCard.Background = surface; AccentLabel.Foreground = ink;
         ThemeLabel.Foreground = ink;
         LangLabel.Foreground = ink;
-        PreviewDark.Background = surface; PreviewDark.BorderBrush = !_light ? accent : border;
-        PreviewLight.Background = surface; PreviewLight.BorderBrush = _light ? accent : border;
+        PreviewDark.Background = !_light ? Tint(24) : surface;
+        PreviewLight.Background = _light ? Tint(24) : surface;
+        PreviewDark.BorderBrush = !_light ? accent : surface;
+        PreviewLight.BorderBrush = _light ? accent : surface;
         PreviewDarkLbl.Foreground = ink; PreviewLightLbl.Foreground = ink;
         CheckDark.Visibility = !_light ? Visibility.Visible : Visibility.Collapsed;
         CheckLight.Visibility = _light ? Visibility.Visible : Visibility.Collapsed;
@@ -652,18 +643,15 @@ public partial class MainWindow : Window
         WhereDiscordSub.Text = T("Обход RTC для голосовых каналов (UDP)", "Bypass voice channel blocking (UDP)");
         WhereAutoTitle.Text = T("Запускать при включении ПК", "Start with Windows");
         WhereAutoSub.Text = T("В фоне в системном трее", "Silently in the system tray");
-        RoutesHeading.Text = T("Маршрутизация", "Routing mode");
-        ExceptionsHeading.Text = T("Исключения и свои домены", "Exclusions & custom domains");
-        RbAllTitle.Text = T("Все сайты, кроме исключений", "All sites except exclusions");
-        RbAllSub.Text = T("Игры и лаунчеры идут напрямую", "Games and launchers connect directly");
-        RbSelTitle.Text = T("Только выбранные сервисы", "Selected services only");
-        ModeSelSub.Text = T("ИИ, видео, соцсети и загрузчики", "AI, video, social media & downloaders");
-        BypassTitle.Text = T("Российские сайты напрямую", "Bypass Russian sites");
-        BypassSub.Text = T("Зоны .ru, .рф, .su и популярные сервисы", ".ru, .рф, .su and popular services");
-        ForceLabel.Text = T("Через прокси, кроме исключений", "Proxy unless excluded");
-        DirectLabel.Text = T("Всегда напрямую", "Always direct");
-        DomainsHint.Text = T("Домены через запятую. Прямые правила важнее.", "Separate with commas. Direct rules take priority.");
-        BtnApplySettings.Content = T("Применить изменения", "Apply changes");
+        RoutesHeading.Text = T("Без прокси", "Direct connections");
+        ExceptionsHeading.Text = T("Свои исключения", "Custom exclusions");
+        BypassTitle.Text = T("Российские сайты", "Russian sites");
+        BypassSub.Text = T("Зоны .ru, .рф, .su и российские сервисы", ".ru, .рф, .su and Russian services");
+        GamesTitle.Text = T("Игры и лаунчеры", "Games and launchers");
+        GamesSub.Text = T("Steam, Epic Games, Battle.net и другие", "Steam, Epic Games, Battle.net and more");
+        RestHint.Text = T("Остальные сайты открываются через прокси.", "Other sites use the proxy.");
+        DomainsHint.Text = T("Домены через запятую. Поддомены включены.", "Separate domains with commas. Includes subdomains.");
+        BtnApplySettings.Content = T("Сохранить", "Save");
         ThemeLabel.Text = T("Тема", "Theme");
         PreviewDarkLbl.Text = T("Тёмная", "Dark");
         PreviewLightLbl.Text = T("Светлая", "Light");
@@ -742,9 +730,6 @@ public partial class MainWindow : Window
             : live ? $"{p.Scheme.ToUpperInvariant()} · {_engine.LastMs} {T("мс", "ms")}"
             : $"{p.Scheme.ToUpperInvariant()} · {(_engine.Paused ? T("Отключено", "Paused") : T("Сохранён", "Saved"))}";
 
-        RouteText.Text = _engine.Routes.Selective
-            ? T("Только выбранные сервисы", "Selected services only")
-            : T("Все сайты, кроме исключений", "All sites except exclusions");
 
         ErrorBanner.Text = _error;
         ErrorBanner.Visibility = string.IsNullOrWhiteSpace(_error) ? Visibility.Collapsed : Visibility.Visible;
@@ -774,7 +759,7 @@ public partial class MainWindow : Window
         BtnCheck.IsEnabled = BtnForget.IsEnabled = BtnApplySettings.IsEnabled = !_busy;
         ChkSystemProxy.IsEnabled = ChkTelegramProxy.IsEnabled = ChkDiscordVoice.IsEnabled = !_busy;
         SecRoutes.IsEnabled = !_busy;
-        BtnApplySettings.Content = _busyText ?? T("Применить изменения", "Apply changes");
+        BtnApplySettings.Content = _busyText ?? T("Сохранить", "Save");
         DrawHeroArt();
         SyncArtLoop();
     }
@@ -1240,9 +1225,6 @@ public partial class MainWindow : Window
             SystemProxy = ChkSystemProxy.IsChecked == true,
             TelegramProxy = ChkTelegramProxy.IsChecked == true,
             DiscordVoice = ChkDiscordVoice.IsChecked == true,
-            Bypass = includeDomains ? ChkBypass.IsChecked == true : current.Bypass,
-            Selective = includeDomains ? RbSelective.IsChecked == true : current.Selective,
-            Force = includeDomains ? TxtForce.Text.Trim() : current.Force,
             Direct = includeDomains ? TxtDirect.Text.Trim() : current.Direct,
         };
         bool ok = await RunChangeAsync(() => _engine.ApplyRoutes(next), T("Применяем…", "Applying…"));

@@ -1,5 +1,5 @@
 pkgname=relay-ai
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="Relay — system and per-app proxy for Linux"
 arch=('x86_64')
@@ -23,7 +23,7 @@ package() {
   local app="$pkgdir/usr/lib/relay-ai"
   install -dm755 "$app" "$pkgdir/usr/bin"
   install -m755 Relay relay-net relay-net-arm64 packaging/discord-voice-zapret.sh "$app/"
-  install -m644 *.js *.css relay.svg index.html RoscomVPN.json relay.py proxy_lease.py routing.py vps.py tray.py "$app/"
+  install -m644 *.js *.css relay.svg index.html RoscomVPN.json direct-domains.json relay.py proxy_lease.py routing.py vps.py tray.py "$app/"
   install -Dm644 typography/font/*.ttf -t "$app/typography/font/"
   install -Dm644 typography/raw/inter_tight_license.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 icons/* -t "$app/icons/"

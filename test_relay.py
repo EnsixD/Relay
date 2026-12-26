@@ -48,6 +48,21 @@ class Endpoint(socketserver.StreamRequestHandler):
         return data
 
 
+class RoutingTests(unittest.TestCase):
+    def test_direct_policy_survives_old_modes(self):
+        old = dict(direct='example.net', force='steamcommunity.com', selective=True,
+                   bypass=False, profile={'file': 'missing.json'})
+        with patch.object(r, 'preferences', return_value=old):
+            policy = r.config({}, 12345)
+        self.assertEqual(policy['final'], 'proxy')
+        self.assertEqual([rule['action'] for rule in policy['rules']], ['direct'])
+        names = policy['rules'][0]['suffix']
+        for name in ('example.net', 'vk.com', 'ru', 'xn--p1ai', 'steamcommunity.com', 'epicgames.com'):
+            self.assertIn(name, names)
+        for name in ('chatgpt.com', 'antigravity.google', 'googleapis.com'):
+            self.assertNotIn(name, names)
+
+
 class Test(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

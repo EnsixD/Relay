@@ -102,13 +102,11 @@ final class Routes {
         return new JSONObject(raw);
     }
     Routes(Context c,JSONObject prefs,String raw,Progress progress)throws Exception{
-        JSONObject def=new JSONObject(asset(c,"defaults.json"));
-        manual(prefs.optString("force"),"proxy");
+        defaults(new JSONArray(asset(c,"direct-domains.json")),"direct");
         manual(prefs.optString("direct"),"direct");
         boolean profile=!raw.isEmpty();
         if(profile){
             JSONObject p=parse(c,raw);
-            if(prefs.optBoolean("priority",true))defaults(def.getJSONArray("SERVICES"),"proxy");
             String order=p.optString("RouteOrder","block-proxy-direct").toLowerCase(Locale.ROOT);
             if(!new HashSet<>(Arrays.asList(order.split("-"))).equals(new HashSet<>(Arrays.asList("block","proxy","direct")))||order.split("-").length!=3)throw new IllegalArgumentException();
             JSONObject counts=new JSONObject();int count=0;
@@ -147,16 +145,14 @@ final class Routes {
             strategy=p.optString("DomainStrategy","AsIs");
             summary=new JSONObject().put("name",p.optString("Name","HAPP")).put("counts",counts).put("final",fallback);
         }else{
-            boolean selected=prefs.optBoolean("selective",true);
-            if(selected)defaults(def.getJSONArray("SERVICES"),"proxy");
-            fallback=selected?"direct":"proxy";strategy="AsIs";
+            fallback="proxy";strategy="AsIs";
         }
-        if(prefs.optBoolean("bypass",true))defaults(def.getJSONArray("DIRECT"),"direct");
     }
     static boolean literal(String h){return h.contains(":")||h.matches("[0-9.]+");}
     String choose(String hostname){
         String host=hostname.toLowerCase(Locale.ROOT);
         if(host.endsWith("."))host=host.substring(0,host.length()-1);
+        if(!literal(host))try{host=IDN.toASCII(host);}catch(IllegalArgumentException ignored){}
         if(host.equals("api.ipify.org")||host.equals("checkip.amazonaws.com"))return "proxy";
         boolean ip=literal(host);
         InetAddress[] addresses=null;

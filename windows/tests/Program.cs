@@ -52,9 +52,9 @@ try
         string[] rest = ["tanki.su.example.com", "notsteamcommunity.com", "example.com", "1.1.1.1", "2606:4700:4700::1111"];
         var cases = new Dictionary<string, bool>();
         foreach (var host in direct) cases.Add(host, false);
-        foreach (var host in russian) cases.Add(host, !prefs.Bypass);
-        foreach (var host in rest) cases.Add(host, !prefs.Selective);
-        foreach (var host in new[] {"force.test", "abc.force.test", "www.youtube.com", "chatgpt.com"}) cases.Add(host, true);
+        foreach (var host in russian) cases.Add(host, false);
+        foreach (var host in rest) cases.Add(host, true);
+        foreach (var host in new[] {"force.test", "abc.force.test", "www.youtube.com", "chatgpt.com", "auth.openai.com", "api.openai.com", "antigravity.google", "daily-cloudcode-pa.googleapis.com"}) cases.Add(host, true);
 
         using var test = Start("test", cases.Keys);
         test.StandardInput.WriteLine(config);

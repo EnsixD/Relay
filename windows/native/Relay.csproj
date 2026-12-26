@@ -8,13 +8,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Relay</AssemblyName>
     <RootNamespace>Relay</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Product>Relay</Product>
     <Company>Relay</Company>
     <ApplicationIcon>relay.ico</ApplicationIcon>
     <SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../direct-domains.json" LogicalName="direct-domains.json" />
     <Resource Include="relay.ico" />
     <Resource Include="..\..\typography\font\*.ttf" Link="Fonts\%(Filename)%(Extension)" />
     <Resource Include="assets\*.png" />

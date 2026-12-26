@@ -167,7 +167,30 @@
             </Setter>
         </Style>
 
-        <!-- Sleek Android Material 3 RadioButton (ring on the right, title + note on the left) -->
+        <Style x:Key="QuickRow" TargetType="Button" BasedOn="{StaticResource TabBtn}">
+            <Setter Property="Height" Value="46"/>
+            <Setter Property="Margin" Value="-8,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Hover" CornerRadius="12" Background="Transparent" Padding="10,0">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource SelectionTint}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource SelectionTint}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Hover" Property="Opacity" Value=".7"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="AndroidRadio" TargetType="RadioButton">
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -312,12 +335,15 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Grid Height="46" Background="Transparent">
-                            <Ellipse x:Name="Ring" Width="40" Height="40" StrokeThickness="2"/>
-                            <Ellipse Width="30" Height="30" Fill="{TemplateBinding Background}"/>
-                            <Path x:Name="Tick" Data="M0,6 L5,11 L14,1" Stroke="{TemplateBinding Foreground}"
-                                  StrokeThickness="2.4" StrokeLineJoin="Round" HorizontalAlignment="Center"
-                                  VerticalAlignment="Center" Visibility="Hidden"/>
+                        <Grid Height="48" Background="Transparent">
+                            <Canvas Width="40" Height="40" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    SnapsToDevicePixels="False" UseLayoutRounding="False">
+                                <Ellipse x:Name="Ring" Width="40" Height="40" StrokeThickness="2"/>
+                                <Ellipse Canvas.Left="5" Canvas.Top="5" Width="30" Height="30" Fill="{TemplateBinding Background}"/>
+                                <Path x:Name="Tick" Data="M13,20 L18,25 L27,15" Stroke="{TemplateBinding Foreground}"
+                                      StrokeThickness="2.4" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round" Visibility="Hidden"/>
+                            </Canvas>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">

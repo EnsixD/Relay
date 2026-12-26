@@ -1,15 +1,15 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.0/Relay-Setup-1.2.0.exe"><b>Windows</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.0/Relay-1.2.0-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.0/relay-ai-1.2.0-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.1/Relay-Setup-1.2.1.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.1/Relay-1.2.1-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.1/relay-ai-1.2.1-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
 # Relay
 
-Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. Windows, Linux and Android share the same Go network core and workflow: enable the system proxy (with safe previous-settings restore on desktop), open apps or sites directly, or connect Telegram to the local SOCKS5 proxy.
+Use one HTTP, HTTPS or SOCKS5 proxy for compatible apps and sites. Windows, Linux and Android share the same Go network core and workflow: enable the system proxy (with safe previous-settings restore on desktop), open apps or sites directly, or connect Telegram to the local SOCKS5 proxy.
 
 <p align="center">
   <img src="docs/dark.png" width="46%" alt="Apps tab on Arch Linux in dark mode">
@@ -29,34 +29,36 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.2.0.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.2.1.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
 
-Since 1.1.1, Relay for Windows uses a local PAC script for compatible clients. It leaves the manual system proxy disabled and no longer sets global HTTP_PROXY or HTTPS_PROXY variables. Restart launchers that inherited old proxy settings. Upgrading once selects **All sites except exclusions** with Russian bypass enabled. You can switch back to **Selected services only** in Settings → Routing. Custom lists are retained.
+Relay 1.2.1 sets the Windows system proxy, PAC and user proxy environment while connected. This lets compatible apps and CLI backends start from Explorer or a new terminal. Fully restart Codex, Antigravity and other apps after switching connections if they cache their environment. On disconnect Relay restores values it still owns.
 
-Local destinations, known gaming domains and recognized game or launcher processes go direct. Russian zones and listed services also go direct when the bypass is enabled. Direct rules take precedence over forced proxy entries. These rules cover new requests from PAC-aware apps and the local HTTP/SOCKS listener. Apps with their own networking, unrecognized games and existing connections can behave differently.
+Windows also checks the connecting process for recognized games and launchers. All three builds share the exclusions in `direct-domains.json`.
 
 Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the Windows-specific client detection file is included. Check the packaged core with `dotnet run --project windows/tests -c Release -- windows/publish/relay-net.exe`.
 
 ### Arch Linux · x86-64
 
-Download `relay-ai-1.2.0-1-x86_64.pkg.tar.zst` from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
+Download `relay-ai-1.2.1-1-x86_64.pkg.tar.zst` from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-sudo pacman -U relay-ai-1.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U relay-ai-1.2.1-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from the application menu or run `relay-ai`. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
 
 ### Android · 9 and newer
 
-Relay 1.1 uses native Kotlin and Compose. Install the signed APK and grant the system proxy permission from an authorized computer. Earlier builds require the original signing key to update in place. Save your proxy link before switching signing keys.
+Install the signed APK over the previous version. Android 10+ can advertise the local proxy through a system profile without routing internet packets through a tunnel. Apps that ignore the Android proxy are unaffected. Android 9 requires the optional ADB permission.
 
 ```sh
-adb install -r Relay-1.2.0-android.apk
+adb install -r Relay-1.2.1-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
-This optional permission allows changes to secure settings. Relay uses it for the Android HTTP proxy. Some manufacturers block the grant command. You can also install with `adb install -r -g Relay-1.2.0-android.apk` to grant all requested runtime and development permissions. Without ADB, use the displayed loopback HTTP address in Wi-Fi settings or use Telegram’s SOCKS5 integration.
+The optional ADB permission enables the global proxy when no apps are excluded. Android 10+ requires consent for the local profile when app exclusions are in use. The profile uses Android’s VPN slot and displays its icon.
+
+**Routing → App exclusions** lists installed packages in your Android profile, including system components. Relay uses QUERY_ALL_PACKAGES for local discovery. Games and detected contactless payment apps are initially selected. Uncheck any to override. Tap **Done** and **Apply changes**. Explicit proxies configured inside other apps, including Telegram SOCKS5, must be disabled there separately.
 
 Open **Add proxy**, paste the link or import a text file and choose **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 
@@ -80,7 +82,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Linux behavior
 
-- **System proxy** (enabled by default in **Settings → Proxy → Where to use**) applies Relay’s loopback proxy dynamically to GNOME/GTK (`dconf`), KDE (`kioslaverc`), Firefox `user.js` and a self-cleaning Fish terminal hook (`fish/conf.d/90-relay-proxy.fish` + `proxy.env`) while recording previous settings in a lease. Relay does not poison `systemd --user` or D-Bus with frozen `HTTP_PROXY` variables, so running GUI apps switch back instantly on disconnect or full app exit (`Ctrl+Q`, tray quit, or closing without tray) and even already-open Fish shells automatically drop Relay’s proxy vars on the next prompt/command.
+- **System proxy** applies Relay to GNOME, KDE and Firefox, fills unset systemd user proxy variables and maintains the Fish shell hook. New processes can inherit the proxy. Restart apps that cache the environment after connecting or disconnecting.
 - **Apps & Terminal** auto-detects installed desktop clients (including `/opt` and Flatpak) and terminal CLI tools (`Codex CLI`, `Claude Code`, `Antigravity CLI`, `Gemini CLI`) live and launches them directly with the local proxy. **Telegram** receives the local SOCKS5 link when **Telegram** is enabled in **Where to use**.
 - **Web** opens chosen services or any custom URL in Firefox (falling back to `xdg-open`). Closing the window leaves the supervised `relay-net` core and tray icon running.
 - **Discord Voice (zapret)** is an optional UDP bypass in **Where to use** when `nfqws`/`nfqws2` and `nftables` are installed.
@@ -91,11 +93,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Routing
 
-**Selected services only** routes supported service domains through the proxy. Other domains connect directly. **All sites except exclusions** sends requests through the proxy unless a rule says otherwise. Android starts in the latter mode. The Russian-sites switch includes .ru, .рф, .su and a curated domain list.
-
-For **HAPP rules**, paste a `happ://routing/onadd/` link or load a JSON profile, then choose **Apply**. Relay reads Direct, Proxy and Block lists. GeoSite and GeoIP groups require matching databases. Use trusted profile URLs. The built-in RoscomVPN preset contains routing references only. It does not provide a proxy subscription.
-
-Manual proxy entries take priority over manual direct entries, followed by optional AI and social overrides, profile rules and built-in exclusions. Some profile dialects and advanced rule modifiers are unsupported. DNS and VPN settings are not imported. IP-based matching can use local DNS. After editing rules, restart open clients.
+Relay sends compatible traffic through the proxy by default. Russian domain zones, listed Russian services, game and launcher domains, and your own exclusions go direct. Enter extra domains separated by commas under **Routing**. Subdomains are included. Legacy selective mode, forced proxy lists and HAPP profiles no longer affect routing.
 
 ### Your own VPS · Linux only
 
@@ -115,7 +113,7 @@ Relay restricts the selected private SSH key to owner-only access if necessary. 
 
 ## Privacy and limitations
 
-- No VPN interface, root-level network routing or system DNS changes. Clients and extensions can ignore proxy flags. UDP calls and some sign-in flows may require separate support.
+- No internet packet tunneling or system DNS changes. Android app exclusions require a local VPN profile. Clients can ignore proxy flags. UDP calls and some sign-in flows may require separate support.
 - Only use trusted proxies. Ordinary HTTP and SOCKS5 do not encrypt the proxy connection. HTTPS site traffic still uses TLS.
 - Linux stores credentials in private files under `~/.config/relay-ai` with mode 0600. Android encrypts saved credentials with Android Keystore. Do not share configuration files.
 - Other processes on the same device can reach the loopback proxy. Android sites use the selected browser’s session.

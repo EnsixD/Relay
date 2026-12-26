@@ -82,9 +82,10 @@ private fun Home(s: Screen,m: RelayModel) {
             m.notice(s.t("Разрешите «Прокси Android», чтобы браузер и приложения работали через Relay.","Allow Android proxy so browsers and apps use Relay."))
         }
     }
+    val globalAllowed = s.permitted && s.rules.excluded.isEmpty()
     fun ensureSystemProxy(after: (() -> Unit)? = null) {
         if(s.active) { after?.invoke(); return }
-        if(s.permitted || s.vpnPrepared) {
+        if(globalAllowed || s.vpnPrepared) {
             m.activateSystemProxy { ok ->
                 if(ok) after?.invoke()
                 else m.notice(s.t("Не удалось применить прокси Android.","Could not apply Android proxy."))
@@ -102,8 +103,8 @@ private fun Home(s: Screen,m: RelayModel) {
             dialog = "settings"
         }
     }
-    LaunchedEffect(waitingNotifPerm, s.running, s.paused, s.active, s.permitted, s.vpnSupported, s.vpnPrepared, s.rules.system, s.busy) {
-        if(!waitingNotifPerm && !autoAskedVpn && s.hasProxy && s.running && !s.paused && !s.busy && s.rules.system && !s.active && !s.permitted && s.vpnSupported && !s.vpnPrepared) {
+    LaunchedEffect(waitingNotifPerm, s.running, s.paused, s.active, globalAllowed, s.vpnSupported, s.vpnPrepared, s.rules.system, s.busy) {
+        if(!waitingNotifPerm && !autoAskedVpn && s.hasProxy && s.running && !s.paused && !s.busy && s.rules.system && !s.active && !globalAllowed && s.vpnSupported && !s.vpnPrepared) {
             autoAskedVpn = true
             ensureSystemProxy()
         }
@@ -120,7 +121,7 @@ private fun Home(s: Screen,m: RelayModel) {
         val url = address.takeIf { item==null }.orEmpty()
         if(!s.hasProxy && (website || s.installed.containsKey(item?.pkg))) edit()
         else if(website && s.running && !s.paused && !s.active) {
-            if(s.rules.system && (s.permitted || s.vpnSupported)) ensureSystemProxy { m.open(item,true,url) }
+            if(s.rules.system && (globalAllowed || s.vpnSupported)) ensureSystemProxy { m.open(item,true,url) }
             else {
                 m.notice(s.t("Включите «Прокси Android» в настройках.","Enable Android proxy in Settings."))
                 settings()
@@ -153,14 +154,14 @@ private fun Home(s: Screen,m: RelayModel) {
                 Connection(s,m,edit,moving) {initialTab=1;m.notice("");dialog="settings"}
                 if(s.hasProxy && s.running && s.rules.system && !s.active && !s.busy) {
                     val prompt = when {
-                        !s.permitted && s.vpnSupported -> s.t("Разрешите «Прокси Android» в 1 нажатие ›","Allow Android proxy in 1 tap ›")
-                        !s.permitted -> s.t("Прокси Android требует разрешения ADB ›","Android proxy needs ADB permission ›")
+                        !globalAllowed && s.vpnSupported -> s.t("Разрешите «Прокси Android» в 1 нажатие ›","Allow Android proxy in 1 tap ›")
+                        !globalAllowed -> s.t("Прокси Android требует разрешения ADB ›","Android proxy needs ADB permission ›")
                         else -> s.t("Прокси Android не применён ›","Android proxy not applied ›")
                     }
-                    val bannerColor = if(!s.permitted && s.vpnSupported) p.accent else MaterialTheme.colorScheme.error
+                    val bannerColor = if(!globalAllowed && s.vpnSupported) p.accent else MaterialTheme.colorScheme.error
                     Text(prompt,
                         Modifier.clickable {
-                            if(s.permitted || s.vpnSupported) ensureSystemProxy()
+                            if(globalAllowed || s.vpnSupported) ensureSystemProxy()
                             else settings()
                         }.padding(10.dp),color=bannerColor,fontSize=14.sp,fontWeight=FontWeight.Medium)
                 }
@@ -298,7 +299,7 @@ private fun Connection(s: Screen,m: RelayModel,edit: ()->Unit,moving: Boolean,ro
         Row(Modifier.fillMaxWidth().clickable(onClick=routing).padding(horizontal=17.dp)
             .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
             Glyph(R.drawable.ic_route,null,17,p.accent)
-            Text(s.modeTitle(),Modifier.weight(1f).padding(horizontal=10.dp),fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+            Text(s.t("Правила","Routing"),Modifier.weight(1f).padding(horizontal=10.dp),fontWeight=FontWeight.SemiBold,fontSize=14.sp)
             Text("›",color=p.muted,fontSize=21.sp)
         }
     }

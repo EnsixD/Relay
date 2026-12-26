@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent if HERE.name == "packaging" else HERE.parent / "Relay"
 DIST = REPO.parent / "dist"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 RELEASE = f"Relay-{VERSION}"
 LINUX_EXEC_NAMES = {"Relay", "relay-net", "relay-net-arm64", "discord-voice-zapret.sh", "build.sh"}
 
@@ -42,6 +42,7 @@ LINUX_FILES = [
     "appearance.css",
     "relay.svg",
     "RoscomVPN.json",
+    "direct-domains.json",
     "LICENSE",
     "NOTICE.md",
     "README.md",
@@ -81,7 +82,7 @@ def verify_apk(apk):
             name = f"{abi}/librelaynet.so"
             if z.read(f"lib/{name}") != (REPO / "android/app/src/main/jniLibs" / name).read_bytes():
                 raise ValueError(f"Stale Android core for {abi}")
-        for name in ("Go-dependencies.txt", "Go-LICENSE", "LICENSE", "NOTICE.md", "RoscomVPN.json"):
+        for name in ("direct-domains.json", "Go-dependencies.txt", "Go-LICENSE", "LICENSE", "NOTICE.md", "RoscomVPN.json"):
             if f"assets/{name}" not in z.namelist():
                 raise ValueError(f"Missing Android asset {name}")
 
@@ -144,7 +145,7 @@ Portable Linux with the dependencies in packaging/PKGBUILD
   ./Relay
 
 Windows, Android and Linux use a proxy. Applications that ignore system proxy
-settings may require their own configuration. No VPN adapter is installed.
+settings may require their own configuration. Android app exclusions require\na local Android VPN profile without traffic tunneling.
 """.encode())
     archive = stage / f"{RELEASE}-all-platforms.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:

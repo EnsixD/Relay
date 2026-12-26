@@ -63,9 +63,9 @@ document.querySelectorAll('[data-icon]').forEach(el => el.prepend(icon(el.datase
 
 const editor = $('#editor'), field = $('#address'), panel = $('#panel'), items = $('#items')
 const homePage = $('#homePage'), settingsPage = $('#settings'), guidePage = $('#guide'), vps = $('#vps')
-const feedback = $('#feedback'), mode = $('#mode'), raw = $('#raw')
+const feedback = $('#feedback')
 let data = {items: []}, tab = 'apps', stab = 'proxy', page = 'home', compactLink = true
-let busy = false, timer, pending, status = 'idle', details = '', folder = '', revision = 0, refreshPending = false
+let busy = false, timer, pending, status = 'idle', details = '', revision = 0, refreshPending = false
 let syncingWhere = false
 
 function toast(msg) {
@@ -115,18 +115,8 @@ function populateSettings() {
     : t('Требуется zapret (nfqws) и nftables')
   $('#autoStart').checked = !!p.auto
   syncingWhere = false
-  $('#priority').checked = p.priority
-  $('#bypass').checked = p.bypass
   $('#direct').value = p.direct
-  $('#force').value = p.force
-  mode.value = p.profile ? 'profile' : p.selective ? 'selected' : 'all'
-  $('#profileInfo').textContent = p.profile
-    ? p.profile.name + t('  ·  напрямую ') + p.profile.counts.direct + t('  ·  прокси ') + p.profile.counts.proxy + t('  ·  блок ') + p.profile.counts.block
-    : ''
   $('#localPort').textContent = data.port ? t('Локальный адрес') + ' · 127.0.0.1:' + data.port : ''
-  folder = ''
-  $('#folderLabel').textContent = ''
-  mode.onchange()
   updateShareCard()
 }
 
@@ -146,12 +136,6 @@ function updateShareCard() {
 
 function update() {
   const p = data.proxy
-  const pref = data.prefs
-  if (pref) {
-    $('#route span').textContent = pref.profile
-      ? 'HAPP · ' + pref.profile.name
-      : pref.selective ? t('Только выбранные сервисы') : t('Все сайты, кроме исключений')
-  }
   const st = p && !data.paused ? status : 'idle'
   panel.className = st
   panel.classList.toggle('configured', !!p)
@@ -494,7 +478,7 @@ async function task(host, req) {
       details = res.ms + t(' мс')
       toast(t('HTTPS-прокси подключён · ') + res.ip)
     } else {
-      toast(res.prefs.profile ? t('Правила ') + res.prefs.profile.name + t(' применены') : t('Настройки сохранены'))
+      toast(t('Настройки сохранены'))
     }
     update()
   } catch (err) {
@@ -514,50 +498,8 @@ async function task(host, req) {
 
 vps.oncancel = e => { if (busy) e.preventDefault() }
 vps.onclose = () => { notice(''); $('#sshPassword').value = '' }
-const routingChoices = document.querySelectorAll('input[name="routingChoice"]')
-routingChoices.forEach(input => {
-  input.addEventListener('change', () => {
-    mode.value = input.value
-    mode.onchange()
-  })
-})
-mode.onchange = () => {
-  routingChoices.forEach(input => { input.checked = input.value === mode.value })
-  $('#importBox').hidden = mode.value !== 'profile'
-  $('#modeHint').textContent = {
-    profile: t('Импорт списков Direct, Proxy и Block из HAPP.'),
-    selected: t('ИИ, Telegram, Discord, YouTube, Instagram и другие сервисы через прокси. Остальные домены напрямую.'),
-    all: t('Прокси для всех адресов через Relay, с учётом исключений.')
-  }[mode.value]
-}
-$('#builtin').onclick = () => {
-  raw.value = 'RoscomVPN'
-  $('#profileInfo').textContent = t('RoscomVPN · 14 напрямую · 5 через прокси · 3 блокировки')
-}
-$('#jsonFile').onclick = async () => {
-  const v = await window.relay.choose('profile')
-  if (v) { raw.value = v; $('#profileInfo').textContent = t('Профиль выбран') }
-}
-$('#geoFolder').onclick = async () => {
-  folder = await window.relay.choose('folder')
-  $('#folderLabel').textContent = folder
-}
-raw.oninput = () => {
-  $('#profileInfo').textContent = raw.value ? t('Профиль будет проверен перед применением') : ''
-}
 $('#apply').onclick = () => {
-  const profile = mode.value === 'profile' ? raw.value.trim() : 'remove'
-  if (!profile && !data.prefs.profile) return notice(t('Вставьте ссылку или выберите RoscomVPN.'), true)
-  task(settingsPage, {
-    action: 'preferences',
-    priority: $('#priority').checked,
-    bypass: $('#bypass').checked,
-    selective: mode.value === 'selected',
-    direct: $('#direct').value,
-    force: $('#force').value,
-    profile,
-    folder
-  })
+  task(settingsPage, {action: 'preferences', direct: $('#direct').value})
 }
 
 function resetTrust() {

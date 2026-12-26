@@ -43,6 +43,13 @@ const english={
   "Проверить подключение": "Check connection",
   "Проверить": "Check",
   "Правила": "Rules",
+  "Без прокси": "Direct connections",
+  "Российские сайты": "Russian sites",
+  "Зоны .ru, .рф, .su и российские сервисы": ".ru, .рф, .su and Russian services",
+  "Игры и лаунчеры": "Games and launchers",
+  "Steam, Epic Games, Battle.net и другие": "Steam, Epic Games, Battle.net and more",
+  "Остальные сайты открываются через прокси.": "Other sites use the proxy.",
+  "Свои исключения": "Custom exclusions",
   "Категории": "Categories",
   "Программы": "Apps",
   "В браузере": "Web",
@@ -75,7 +82,6 @@ const english={
   "Российские сайты напрямую": "Connect directly to Russian sites",
   "Зоны .ru, .рф, .su и популярные сервисы": ".ru, .рф, .su and popular Russian services",
   "Маршрутизация": "Routing",
-  "Только выбранные сервисы · PAC": "Selected services only · PAC",
   "Все сайты, кроме исключений": "All sites except exclusions",
   "Правила HAPP": "HAPP rules",
   "ИИ и соцсети через прокси": "Proxy AI and social apps",
@@ -107,7 +113,6 @@ const english={
   "Я сверил отпечаток и разрешаю установку службы relay-ai-proxy на сервере": "I verified the fingerprint and approve installing relay-ai-proxy on this server.",
   "Подключить ранее установленный": "Reconnect existing server",
   "Проверить SSH": "Check SSH",
-  "PAC · Только выбранные сервисы": "PAC · Selected services only",
   "Сохранён": "Saved",
   "Проверяем соединение": "Checking connection",
   "Ошибка проверки": "Check failed",
@@ -176,7 +181,6 @@ const english={
   "Локальный сервер остановится. Данные прокси будут удалены с телефона.": "The local server will stop. The proxy credentials will be removed from this phone.",
   "Прокси для Telegram": "Telegram proxy",
   "Оставлять Relay в фоне после запуска Telegram": "Keep Relay running after opening Telegram",
-  "Только выбранные сервисы": "Selected services only",
   "Базы Geo загружаются по HTTPS из профиля. Используйте доверенные ссылки. Настройки DNS не импортируются.": "Geo databases download over HTTPS using profile links. Use trusted links only. DNS settings are not imported.",
   "Встроенный браузер": "Relay browser",
   "Прокси действует в браузере Relay с учётом правил.": "Relay browser uses your proxy and routing rules.",
@@ -289,7 +293,6 @@ const english={
   "Цвет акцента": "Accent color",
   "Маршрутизация": "Routing mode",
   "Правила ниже имеют приоритет": "Rules below take priority",
-  "ИИ, видео и социальные сети": "AI, video and social media",
   "Импорт списков и исключений": "Import lists and exclusions",
   "Применить изменения": "Apply changes",
   "Какие сайты идут через прокси": "Which sites use the proxy",
@@ -388,7 +391,7 @@ document.addEventListener('DOMContentLoaded',()=>{
        html.lang=btn.dataset.language
        localStorage.setItem('language',html.lang)
        apply()
-       update();render();mode.onchange()
+       update();render()
        return
      }
      if(changing||html.dataset.theme===btn.dataset.look)return

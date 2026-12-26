@@ -103,64 +103,7 @@ WEB = {
 
 PROBE = 'http://api.ipify.org/'
 
-DIRECT = [
-    'ru', 'su', 'xn--p1ai', 'xn--p1acf', 'xn--80adxhks', 'moscow', 'spb.ru',
-    'yandex.com', 'yandex.net', 'yastatic.net', 'yandexcloud.net', 'vk.com',
-    'vk.me', 'vk-cdn.net', 'userapi.com', 'mycdn.me', 'okcdn.ru', '2gis.com',
-    'avito.st', 'wildberries.com', 'wbbasket.net', 'ozonusercontent.com',
-    'tbank.com', 'sberbank.com', 'mailru.com', 'rutube.video', 'ya.cc', 'dzeninfra.ru',
-]
-
-SERVICES = [
-    'chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com', 'openaiapi-site.azureedge.net',
-    'anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com',
-    'openrouter.ai', 'ollama.com', 'huggingface.co', 'hf.co', 'antigravity.google',
-    'googleapis.com', 'google.com', 'gstatic.com', 'googleusercontent.com', 'googlevideo.com',
-    'youtube.com', 'youtu.be', 'youtube-nocookie.com', 'ytimg.com', 'ggpht.com',
-    'googleadservices.com', 'doubleclick.net', 'telegram.org', 't.me', 'telegram.me',
-    'telegra.ph', 'telegram-cdn.org', 'discord.com', 'discordapp.com', 'discord.gg',
-    'discord.media', 'discordapp.net', 'discordcdn.com', 'discordstatus.com',
-    'instagram.com', 'cdninstagram.com', 'instagr.am', 'fbcdn.net', 'facebook.com',
-    'fbsbx.com', 'threads.net', 'whatsapp.com', 'whatsapp.net', 'grok.com', 'x.ai',
-    'x.com', 'twitter.com', 'twimg.com', 't.co', 'reddit.com', 'redd.it',
-    'redditmedia.com', 'redditstatic.com', 'perplexity.ai', 'deepseek.com', 'gemini.com',
-    'github.com', 'githubusercontent.com', 'githubassets.com',
-    'auth0.com', 'auth0usercontent.com', 'challenges.cloudflare.com', 'hcaptcha.com',
-    'recaptcha.net', 'arkoselabs.com', 'funcaptcha.com', 'intercom.io', 'intercomcdn.com',
-    'googleapis.cn', 'gvt1.com', 'gvt2.com', 'youtubei.googleapis.com', 'yt.be',
-    'googleweblight.com', 'accounts.google.com', 'discord.co', 'discord.gift',
-    'discord.new', 'discordassets.com', 'cdninstagram.net', 'instagram.net', 'ig.me',
-    'igcdn.com', 'igsonar.com', 'facebook.net', 'fb.com', 'fb.me', 'threads.com',
-    'meta.com', 'meta.ai', 'tiktokcdn.com', 'reddituploads.com', 'pplx.ai',
-    'perplexityusercontent.com', 'msftconnecttest.com', 'detectportal.firefox.com',
-    'mega.nz', 'mega.co.nz', 'mega.io', 'mega.com', 'itch.io', 'itch.zone',
-    'mediafire.com', 'pixeldrain.com', 'pixeldrain.net', 'gofile.io', '1fichier.com',
-    'krakenfiles.com', 'buzzheavier.com', 'workupload.com', 'filebin.net', 'catbox.moe',
-    'dropbox.com', 'dropboxusercontent.com', 'dropboxstatic.com', 'box.com', 'boxcdn.net',
-    'onedrive.com', '1drv.ms', 'sharepoint.com', 'sendspace.com', 'uploadhaven.com',
-    'qiwi.gg', 'datanodes.to', 'fuckingfast.co', 'vikingfile.com', 'rapidgator.net',
-    'nitroflare.com', 'turbobit.net', 'katfile.com', 'ddownload.com', 'hexupload.net',
-    'userscloud.com', 'file.io', 'wetransfer.com', 'swisstransfer.com', 'terabox.com',
-    'teraboxapp.com', 'pcloud.com', 'icedrive.net', 'filen.io', 'bunkr.cr', 'bunkr.si',
-    'bunkr.sk', 'cyberfile.me', 'filecrypt.cc', 'filecrypt.co', 'pastebin.com', 'paste.ee',
-    'rentry.co', 'rentry.org', 'proton.me', 'protonmail.com', 'archive.org',
-    'sourceforge.net', 'fsdn.com', 'gitlab.com', 'gitlab-static.net', 'bitbucket.org',
-    'codeberg.org', 'npmjs.org', 'npmjs.com', 'pypi.org', 'pythonhosted.org', 'crates.io',
-    'docker.io', 'docker.com', 'ghcr.io', 'nuget.org',
-    'nexusmods.com', 'nexus-cdn.com', 'modrinth.com', 'curseforge.com', 'forgecdn.net',
-    'gamebanana.com', 'moddb.com', 'indiedb.com', 'loverslab.com', 'f95zone.to',
-    'patreon.com', 'patreonusercontent.com', 'subscribestar.com', 'subscribestar.adult',
-    'ko-fi.com', 'gumroad.com', 'boosty.to', 'fanbox.cc', 'pixiv.net', 'pximg.net',
-    'deviantart.com', 'wixmp.com', 'artstation.com', 'steampowered.com', 'steamcommunity.com',
-    'steamstatic.com', 'steamcontent.com', 'epicgames.com', 'unrealengine.com', 'gog.com',
-    'gog-statics.com', 'humblebundle.com', 'roblox.com', 'rbxcdn.com', 'minecraft.net',
-    'mojang.com', 'r2.cloudflarestorage.com', 'r2.dev', 'cloudflare.com', 'cloudflare-ipfs.com',
-    'amazonaws.com', 'cloudfront.net', 'wasabisys.com', 'backblazeb2.com', 'b2cdn.com',
-    'digitaloceanspaces.com', 'blob.core.windows.net', 'azureedge.net', 'fastly.net',
-    'fastlylb.net', 'b-cdn.net', 'bunnycdn.com', 'bunny.net', 'akamaized.net', 'akamaihd.net',
-    'hwcdn.net', 'stackpathcdn.com', 'jsdelivr.net', 'unpkg.com',
-]
-SERVICES = list(dict.fromkeys(SERVICES))
+DIRECT = json.loads((HERE / 'direct-domains.json').read_text(encoding='utf-8'))
 
 DEFAULTS = dict(
     system=True,
@@ -176,7 +119,7 @@ DEFAULTS = dict(
 
 
 def preferences():
-    return DEFAULTS | (read(ROOT / 'routes.json') or {})
+    return DEFAULTS | (read(ROOT / 'routes.json') or {}) | dict(selective=False, bypass=True, profile=None, force='')
 
 
 def domains(value):
@@ -308,24 +251,11 @@ def configure(req, settings):
     if 'auto' in req:
         set_autostart(bool(req['auto']))
     old = preferences()
-    new = dict(
-        old,
-        priority=req.get('priority', True),
-        selective=req.get('selective', False),
-        bypass=bool(req['bypass']),
-        direct=', '.join(domains(req['direct'])),
-        force=', '.join(domains(req['force'])),
-    )
+    new = dict(old, direct=', '.join(domains(req['direct'])))
     if 'system' in req:
         new['system'] = bool(req['system'])
     if 'telegram' in req:
         new['telegram'] = bool(req['telegram'])
-    profile = old['profile']
-    if req.get('profile') == 'remove':
-        profile = None
-    elif req.get('profile'):
-        profile = routing.validate(routing.decode(req['profile']), DATA, req.get('folder', ''))
-    new['profile'] = profile
     if new != old:
         write(ROOT / 'routes.json', json.dumps(new))
         if settings and not settings.get('paused'):
@@ -488,43 +418,16 @@ def free_port():
 
 def config(proxy, port):
     pref = preferences()
-    profile = pref['profile']
-    force = domains(pref['force'])
-    direct = domains(pref['direct'])
-    bypass = DIRECT if pref['bypass'] else []
-    rules = [dict(suffix=force, action='proxy'), dict(suffix=direct, action='direct')]
-    if profile:
-        cached = read(Path(profile['file']))
-        if not cached:
-            raise Problem('Кэш профиля удалён. Повторите импорт HAPP.')
-        if pref['priority']:
-            priority = [
-                v for v in SERVICES
-                if v not in ('github.com', 'githubusercontent.com', 'githubassets.com',
-                             'doubleclick.net', 'googleadservices.com')
-            ]
-            rules.append(dict(suffix=priority, action='proxy'))
-        rules.extend(cached['rules'])
-    rules.append(dict(suffix=bypass, action='direct'))
-    selective = pref['selective'] and not profile
+    bypass = DIRECT + domains(pref['direct'])
+    rules = [dict(suffix=bypass, action='direct')]
     pac = (
         'function FindProxyForURL(url,host) {'
-        'host=host.toLowerCase();'
-        'function has(a){for(var i=0;i<a.length;i++) if(host===a[i]||dnsDomainIs(host,"."+a[i]))return true;return false;}'
-        'var via="PROXY 127.0.0.1:PORT";'
-        'if(has(FORCED))return via;if(has(BYPASS))return "DIRECT";return has(SITES)?via:"DIRECT";}'
-    ).replace('PORT', str(port)).replace('FORCED', json.dumps(force + ['api.ipify.org', 'checkip.amazonaws.com'])).replace('BYPASS', json.dumps(direct + bypass)).replace('SITES', json.dumps(SERVICES))
-    if selective:
-        rules.append(dict(suffix=SERVICES, action='proxy'))
-        rules.append(dict(ip=['0.0.0.0/0', '::/0'], action='proxy'))
-    return dict(
-        port=port,
-        proxy=proxy,
-        rules=rules,
-        pac=pac,
-        strategy=profile['strategy'] if profile else 'AsIs',
-        final=profile['final'] if profile else ('direct' if selective else 'proxy'),
+        'host=host.toLowerCase().replace(/[.]$/,"");'
+        'var direct=' + json.dumps(bypass) + ';'
+        'for(var i=0;i<direct.length;i++) if(host===direct[i]||dnsDomainIs(host,"."+direct[i]))return "DIRECT";'
+        'return "PROXY 127.0.0.1:' + str(port) + '";}'
     )
+    return dict(port=port, proxy=proxy, rules=rules, pac=pac, strategy='AsIs', final='proxy')
 
 
 def local(port):

@@ -22,6 +22,7 @@ public class ProxyVpnService extends VpnService {
     private static volatile ProxyVpnService instance;
     private static volatile ParcelFileDescriptor tun;
     private static volatile int activePort;
+    private static volatile java.util.List<String> activeApps = java.util.Collections.emptyList();
 
     public static boolean supported() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
@@ -49,12 +50,12 @@ public class ProxyVpnService extends VpnService {
         return port > 0 && tun != null && activePort == port;
     }
 
-    public static boolean start(Context c, int port) {
+    public static boolean start(Context c, int port, java.util.ArrayList<String> apps) {
         if (!prepared(c) || port <= 0) return false;
-        if (isActive(port)) return true;
+        if (isActive(port) && activeApps.equals(apps)) return true;
         Intent intent = new Intent(c, ProxyVpnService.class)
             .setAction(ACTION_APPLY)
-            .putExtra(EXTRA_PORT, port);
+            .putStringArrayListExtra("apps", apps).putExtra(EXTRA_PORT, port);
         try {
             c.startService(intent);
             return true;
@@ -115,16 +116,19 @@ public class ProxyVpnService extends VpnService {
             return START_NOT_STICKY;
         }
         synchronized (LOCK) {
-            if (tun != null && activePort == port) {
+            java.util.ArrayList<String> apps = intent.getStringArrayListExtra("apps");
+            if (apps == null) apps = new java.util.ArrayList<>();
+            if (tun != null && activePort == port && apps.equals(activeApps)) {
                 return START_STICKY;
             }
-            ParcelFileDescriptor next = establishProxyOnly(port);
+            ParcelFileDescriptor next = establishProxyOnly(port, apps);
             if (next == null) {
                 closeTunLocked();
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
             ParcelFileDescriptor old = tun;
+            activeApps = apps;
             tun = next;
             activePort = port;
             if (old != null) {
@@ -134,7 +138,7 @@ public class ProxyVpnService extends VpnService {
         return START_STICKY;
     }
 
-    private ParcelFileDescriptor establishProxyOnly(int port) {
+    private ParcelFileDescriptor establishProxyOnly(int port, java.util.List<String> apps) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
         try {
             Builder b = new Builder();
@@ -149,9 +153,12 @@ public class ProxyVpnService extends VpnService {
             b.allowFamily(OsConstants.AF_INET);
             b.allowFamily(OsConstants.AF_INET6);
             b.setMetered(false);
-            try {
-                b.addDisallowedApplication(getPackageName());
-            } catch (Exception ignored) {}
+            java.util.Set<String> direct = new java.util.HashSet<>(apps);
+            direct.add(getPackageName());
+            for (String name : direct) {
+                try { b.addDisallowedApplication(name); }
+                catch (android.content.pm.PackageManager.NameNotFoundException removed) { /* uninstalled */ }
+            }
             return b.establish();
         } catch (Throwable ignored) {
             return null;

@@ -4,7 +4,7 @@ Mirrors windows/native/ProxyLease.cs with Linux desktop guarantees:
 - Dynamically configures GNOME/GTK (`dconf /system/proxy/`) and KDE (`kioslaverc`)
   so GUI apps (Firefox, Electron, Chromium, Codex Desktop, etc.) follow connect/disconnect
   live without freezing dead proxy ports into process environments.
-- Never writes irreversible D-Bus activation env or static systemd user env for GUI apps.
+- Only fills unset systemd user proxy variables for new apps until disconnect.
 - Provides a self-cleaning Fish terminal hook (`conf.d/90-relay-proxy.fish` + `proxy.env`)
   that updates live terminals while connected and automatically unsets/restores proxy vars
   even inside already-open Fish shells the moment Relay disconnects or exits.
@@ -535,6 +535,19 @@ def apply(root: Path, config_dir: Path, home: Path, port: int, firefox_running: 
         if snap is not None:
             new_applied['kde'] = snap
 
+    # New systemd-activated desktop apps and their CLI children can ignore
+    # GNOME/KDE. Only fill unset variables. Release checks the exact endpoint.
+    env = _snapshot_systemd_env()
+    if env is not None:
+        values = [f'{name}=http://127.0.0.1:{port}' for name in ENV_KEYS
+                  if name.lower() != 'no_proxy' and env.get(name) is None]
+        if values:
+            try:
+                sp.run(['systemctl', '--user', 'set-environment', *values],
+                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+            except (OSError, sp.SubprocessError):
+                pass
+
     # 3. Dynamic self-cleaning terminal proxy files (Fish conf.d + proxy.env)
     _write_shell_env(root, port)
     if _apply_fish_conf(root, config_dir, port):
@@ -563,9 +576,9 @@ def release(root: Path, config_dir: Path, extra_port: int = 0, firefox_running: 
 
     # Always remove ephemeral shell proxy files and legacy markers first so live terminals
     # drop Relay's proxy on their very next prompt/command.
+    _remove_fish_conf(config_dir)
     for ephemeral in ('proxy.env', 'sys-dconf.owned', 'sys-kde.owned', 'browser.dconf'):
         (root / ephemeral).unlink(missing_ok=True)
-    _remove_fish_conf(config_dir)
 
     lease_port = int(lease.get('port') or 0) if lease else 0
     _cleanup_legacy_systemd_env(config_dir, {p for p in (lease_port, extra_port) if p})

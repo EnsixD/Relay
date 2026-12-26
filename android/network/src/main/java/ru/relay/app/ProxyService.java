@@ -69,11 +69,15 @@ public class ProxyService extends Service {
             if(Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)){SystemProxy.release(c);return;}
             if(!Intent.ACTION_BOOT_COMPLETED.equals(action)&&!Intent.ACTION_MY_PACKAGE_REPLACED.equals(action))return;
             if(!c.getSystemService(android.os.UserManager.class).isUserUnlocked())return;
-            try{
-                Engine.instance.load(c);
-                if(Engine.instance.wantsService())start(c);
-                else SystemProxy.release(c);
-            }catch(Exception ex){SystemProxy.release(c);}
+            PendingResult pending=goAsync();
+            new Thread(()->{
+                try{
+                    Engine.instance.load(c);
+                    if(Engine.instance.wantsService())start(c);
+                    else SystemProxy.release(c);
+                }catch(Exception ex){SystemProxy.release(c);}
+                finally{pending.finish();}
+            },"Relay-boot").start();
         }
     }
 }

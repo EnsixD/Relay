@@ -49,8 +49,16 @@ final class SystemProxy {
             return true;
         }
     }
-    static synchronized boolean apply(Context c,int port){
+    static synchronized boolean apply(Context c,int port,org.json.JSONArray excluded){
         if(port<=0)return false;
+        java.util.ArrayList<String> apps=new java.util.ArrayList<>();
+        if(excluded!=null)for(int i=0;i<excluded.length();i++)apps.add(excluded.optString(i));
+        // A global HTTP proxy outranks a per-network proxy, even for excluded UIDs.
+        if(!apps.isEmpty()){
+            if(lease(c).contains("owner")&&!release(c))return false;
+            if(!empty(raw(c)))return false;
+            return ProxyVpnService.start(c,port,apps);
+        }
         if(permitted(c)){
             // Prefer silent Settings.Global.HTTP_PROXY (no VPN icon) whenever ADB permission is granted.
             ProxyVpnService.stop(c);
@@ -80,7 +88,7 @@ final class SystemProxy {
         }
         // Zero-ADB path: advertise 127.0.0.1:<port> via Android 10+ proxy-only VpnService (no packet tunneling).
         if(ProxyVpnService.prepared(c)){
-            return ProxyVpnService.start(c,port);
+            return ProxyVpnService.start(c,port,apps);
         }
         return false;
     }

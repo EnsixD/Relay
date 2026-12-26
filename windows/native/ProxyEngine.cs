@@ -93,14 +93,23 @@ public sealed class ProxyEngine
         [
             new("ChatGPT", "https://chatgpt.com/download/",
                 [Path.Combine(local, "Programs", "ChatGPT", "ChatGPT.exe")],
-                ["OpenAI.ChatGPT", "OpenAI.Codex_"],
+                ["OpenAI.ChatGPT"],
                 "assets/logo_openai", Mono: true),
+            new("Codex", "https://openai.com/codex/",
+                [Path.Combine(local, "Programs", "Codex", "Codex.exe")],
+                ["OpenAI.Codex_"], "assets/logo_codex", Mono: true),
             new("Claude", "https://claude.com/download",
                 [Path.Combine(local, "AnthropicClaude", "claude.exe"), Path.Combine(local, "Programs", "claude-desktop", "Claude.exe")],
                 ["Claude_"],
                 "assets/logo_anthropic.png"),
             new("Antigravity", "https://antigravity.google/download",
-                [Path.Combine(local, "Programs", "Antigravity", "Antigravity.exe")],
+                [Path.Combine(local, "Programs", "Antigravity", "Antigravity.exe"),
+                 Path.Combine(pf, "Antigravity", "Antigravity.exe")],
+                [],
+                "assets/logo_antigravity.png"),
+            new("Antigravity IDE", "https://antigravity.google/download",
+                [Path.Combine(local, "Programs", "Antigravity IDE", "Antigravity IDE.exe"),
+                 Path.Combine(pf, "Antigravity IDE", "Antigravity IDE.exe")],
                 [],
                 "assets/logo_antigravity.png"),
             new("Telegram", "https://desktop.telegram.org/",
@@ -249,7 +258,9 @@ public sealed class ProxyEngine
     private const uint INTERNET_PER_CONN_PROXY_SERVER = 2;
     private const uint INTERNET_PER_CONN_PROXY_BYPASS = 3;
     private const uint PROXY_TYPE_DIRECT = 0x00000001;
+    private const uint PROXY_TYPE_PROXY = 0x00000002;
     private const uint PROXY_TYPE_AUTO_PROXY_URL = 0x00000004;
+    private const string LocalBypass = "<local>;localhost;127.*;[::1];*.local;*.ru;*.su;*.xn--p1ai";
     private const uint INTERNET_PER_CONN_AUTOCONFIG_URL = 4;
 
     private ProxyEngine()
@@ -283,13 +294,10 @@ public sealed class ProxyEngine
                 _routes = JsonSerializer.Deserialize<RoutingPrefs>(File.ReadAllText(_routesPath)) ?? new();
         }
         catch { _routes = new(); }
-        // Upgrade old profiles once. Subsequent explicit choices are preserved.
-        if (_routes.RoutingVersion == 0)
-        {
-            _routes.RoutingVersion = 1;
-            _routes.Selective = false;
-            _routes.Bypass = true;
-        }
+        _routes.RoutingVersion = 2;
+        _routes.Selective = false;
+        _routes.Bypass = true;
+        _routes.Force = "";
 
         try
         {
@@ -851,7 +859,7 @@ public sealed class ProxyEngine
 
     public void ApplyRoutes(RoutingPrefs routes)
     {
-        routes.RoutingVersion = 1;
+        routes.RoutingVersion = 2;
         bool wantWinws = false;
         int proxyPort = 0;
         string? proxyHost = null;
@@ -1270,7 +1278,7 @@ public sealed class ProxyEngine
         });
     }
 
-    private static bool ApplyWinInetPerConnectionProxy(string? pacUrl)
+    private static bool ApplyWinInetPerConnectionProxy(string? pacUrl, string server = "")
     {
         IntPtr serverPtr = IntPtr.Zero;
         IntPtr bypassPtr = IntPtr.Zero;
@@ -1279,12 +1287,12 @@ public sealed class ProxyEngine
         IntPtr listPtr = IntPtr.Zero;
         try
         {
-            serverPtr = Marshal.StringToHGlobalUni("");
-            bypassPtr = Marshal.StringToHGlobalUni("");
+            serverPtr = Marshal.StringToHGlobalUni(server);
+            bypassPtr = Marshal.StringToHGlobalUni(pacUrl is null ? "" : LocalBypass);
             pacPtr = Marshal.StringToHGlobalUni(pacUrl ?? "");
             var options = new InternetPerConnOption[pacUrl is null ? 3 : 4];
             options[0].dwOption = INTERNET_PER_CONN_FLAGS;
-            options[0].Value.dwValue = pacUrl is null ? PROXY_TYPE_DIRECT : PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL;
+            options[0].Value.dwValue = pacUrl is null ? PROXY_TYPE_DIRECT : PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY | PROXY_TYPE_AUTO_PROXY_URL;
             if (pacUrl is not null)
             {
                 options[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
@@ -1335,12 +1343,18 @@ public sealed class ProxyEngine
                 string url = $"http://127.0.0.1:{port}/proxy.pac?v={Guid.NewGuid():N}";
                 ProxyLease.Apply(lease, port.Value, url, () =>
                 {
-                    if (!ApplyWinInetPerConnectionProxy(url)) throw new IOException("Cannot configure Windows PAC.");
+                    string endpoint = $"127.0.0.1:{port}";
+                    if (!ApplyWinInetPerConnectionProxy(url, endpoint)) throw new IOException("Cannot configure Windows proxy.");
                     using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKey);
-                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
-                    key.DeleteValue("ProxyServer", false);
-                    key.DeleteValue("ProxyOverride", false);
+                    key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                    key.SetValue("ProxyServer", endpoint, RegistryValueKind.String);
+                    key.SetValue("ProxyOverride", LocalBypass, RegistryValueKind.String);
                     key.SetValue("AutoConfigURL", url, RegistryValueKind.String);
+                    // CLI backends do not evaluate PAC. Explorer refreshes its environment
+                    // on WM_SETTINGCHANGE, so clients can also start outside Relay.
+                    using var env = Registry.CurrentUser.CreateSubKey("Environment");
+                    foreach (string name in ProxyLease.EnvironmentNames)
+                        env.SetValue(name, name == "NO_PROXY" ? "localhost,127.0.0.1,::1,.local" : $"http://{endpoint}");
                 });
                 EnsureFirefoxSystemProxy();
                 NotifySystemProxy();
@@ -1492,7 +1506,7 @@ public sealed class ProxyEngine
         var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
         bool proxyLive = _port > 0 && IsRunning && !_paused;
         bool usePerAppFlags = proxyLive && !_routes.SystemProxy;
-        if (usePerAppFlags)
+        if (proxyLive)
         {
             var url = $"http://127.0.0.1:{_port}";
             psi.Environment["HTTP_PROXY"] = url;
@@ -1520,7 +1534,7 @@ public sealed class ProxyEngine
                 psi.ArgumentList.Add($"--proxy-server=http://127.0.0.1:{_port}");
             }
         }
-        else if (usePerAppFlags && item.Title is "Antigravity" or "Cursor" or "Claude" or "ChatGPT")
+        else if (usePerAppFlags && item.Title is "Antigravity" or "Antigravity IDE" or "Cursor" or "Claude" or "ChatGPT" or "Codex")
         {
             psi.ArgumentList.Add($"--proxy-server=http://127.0.0.1:{_port}");
             psi.ArgumentList.Add("--disable-quic");
