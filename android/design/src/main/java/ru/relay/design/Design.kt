@@ -12,8 +12,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 
@@ -32,16 +33,39 @@ private val day = Palette(
 )
 val Colors = staticCompositionLocalOf { night }
 
+data class Accent(val ru: String, val en: String, val dark: Color, val light: Color) {
+    fun color(day: Boolean) = if (day) light else dark
+}
+
+val relayAccents = listOf(
+    Accent("Синий","Blue",Color(0xff9dbfff),Color(0xff245bc1)),
+    Accent("Мята","Mint",Color(0xff63dfbe),Color(0xff00755e)),
+    Accent("Лаванда","Lavender",Color(0xffc1a8ff),Color(0xff7341bd)),
+    Accent("Роза","Rose",Color(0xffffa7c4),Color(0xffb32e68)),
+    Accent("Янтарь","Amber",Color(0xffffc477),Color(0xff974d07)),
+    Accent("Бирюза","Teal",Color(0xff72dbf7),Color(0xff006d87))
+)
+
+private val InterTight = FontFamily(
+    Font(R.font.inter_regular), Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold)
+)
+
 @Composable
-fun RelayTheme(light: Boolean, content: @Composable () -> Unit) {
-    val p = if (light) day else night
+fun RelayTheme(light: Boolean, accentIndex: Int = 0, content: @Composable () -> Unit) {
+    val base = if (light) day else night
+    val accent by animateColorAsState(relayAccents.getOrElse(accentIndex) { relayAccents.first() }.color(light),
+        tween(185),label="accent")
+    val p = base.copy(accent=accent, panel=base.surface, panelEnd=lerp(base.surface,accent,.09f))
     val scheme = if (light) lightColorScheme() else darkColorScheme()
     MaterialTheme(colorScheme = scheme.copy(
-        primary = p.accent, onPrimary = if (light) Color.White else Color(0xff0e1b34),
+        primary = p.accent, secondary = p.accent, onPrimary = if (light) Color.White else Color(0xff0e1b34),
         surface = p.surface, onSurface = p.ink, background = p.bg,
         onBackground = p.ink, surfaceContainerHigh = p.surface, onSurfaceVariant = p.muted
     )) {
-        CompositionLocalProvider(Colors provides p, LocalContentColor provides p.ink, content = content)
+        CompositionLocalProvider(Colors provides p, LocalContentColor provides p.ink) {
+            ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = InterTight), content)
+        }
     }
 }
 
@@ -60,14 +84,14 @@ fun Action(label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
         accent -> p.accent
         else -> p.ink
     }.copy(alpha = if (enabled) 1f else .55f)
-    val shape = RoundedCornerShape(if(compact) 14.dp else 12.dp)
+    val shape = RoundedCornerShape(if(compact) 50.dp else 14.dp)
     val clicks = remember { MutableInteractionSource() }
     val pressed by clicks.collectIsPressedAsState()
     val scale = animateFloatAsState(if(pressed) .955f else 1f,tween(130),label="press")
     val fill by animateColorAsState(when {
         primary -> p.accent
-        accent -> if(p==night) Color(0xff253a60) else Color(0xffdbe7fd)
-        else -> if(p==night) Color(0xff2a303c) else Color(0xffe4e9f2)
+        accent -> lerp(p.surface,p.accent,.11f)
+        else -> p.action
     },tween(160),label="button color")
     Row(modifier.graphicsLayer { scaleX=scale.value;scaleY=scale.value }
         .heightIn(min = if (compact) 40.dp else 44.dp)

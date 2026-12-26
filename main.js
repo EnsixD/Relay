@@ -103,8 +103,8 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
     win = new BrowserWindow({
       // A dialog opens floating on Hyprland while retaining normal resize and drag controls.
       type: 'dialog',
-      width: 448,
-      height: Math.min(790, screen.getPrimaryDisplay().workArea.height - 32),
+      width: Math.min(800, screen.getPrimaryDisplay().workArea.width - 24),
+      height: Math.min(640, screen.getPrimaryDisplay().workArea.height - 32),
       minWidth: 412,
       minHeight: 560,
       frame: false,

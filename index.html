@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' file: data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' file: data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Relay</title>
 <link rel="stylesheet" href="style.css">
@@ -41,6 +41,7 @@
 <div id="pages">
   <!-- PAGE 1: HOME -->
   <main id="homePage" class="page active">
+    <aside class="connection-pane">
     <section id="panel">
       <div class="relay-art" aria-hidden="true">
         <div class="circuits"><div class="wavefront"></div><div class="wavefront echo"></div></div>
@@ -102,7 +103,10 @@
       </div>
     </section>
 
-    <button id="route" data-icon="route"><span>Правила</span></button>
+    <button id="route" data-icon="route"><strong>Правила</strong><span></span></button>
+    <button id="lookLink"><i></i>Оформление</button>
+    </aside>
+    <div class="catalog">
 
     <nav aria-label="Категории">
       <button data-tab="apps" data-icon="grid" aria-pressed="true">Приложения</button>
@@ -115,20 +119,23 @@
     </div>
 
     <div class="caption"><span id="category">Приложения Linux</span></div>
+    <div class="services-scroll">
     <div id="items"></div>
     <div id="cliSection" hidden>
       <div class="caption cli-caption"><span>Терминал</span></div>
       <div id="cliItems"></div>
     </div>
     <footer><span data-icon="info"></span><span id="hint"></span></footer>
+    </div>
+    </div>
   </main>
 
-  <!-- PAGE 2: SETTINGS (Matches Windows & Android 3-tab layout) -->
+  <!-- PAGE 2: SETTINGS -->
   <section id="settings" class="page" hidden>
     <div class="stabs" role="tablist">
-      <button data-stab="proxy" aria-selected="true">Прокси</button>
-      <button data-stab="routes" aria-selected="false">Правила</button>
-      <button data-stab="style" aria-selected="false">Вид</button>
+      <button data-icon="globe" data-stab="proxy" aria-selected="true">Прокси</button>
+      <button data-icon="route" data-stab="routes" aria-selected="false">Правила</button>
+      <button data-icon="prefs" data-stab="style" aria-selected="false">Оформление</button>
     </div>
 
     <div class="page-scroll">
@@ -159,7 +166,7 @@
           <p id="shareHint" class="note">Для новой Relay. В ссылке есть пароль.</p>
         </div>
 
-        <h2 class="sec-head">Где использовать</h2>
+        <h2 class="sec-head">Подключения</h2>
         <div class="group-card where-card">
           <label class="tick">
             <span class="tick-icon" data-icon="globe"></span>
@@ -190,14 +197,19 @@
 
       <!-- Tab 1: Правила -->
       <div class="spane" data-spane="routes" hidden>
-        <h2 class="sec-head">Какие сайты идут через прокси</h2>
+        <h2 class="sec-head">Маршрутизация</h2>
         <div class="group-card">
-          <select id="mode"><button type="button"><selectedcontent></selectedcontent></button>
+          <div class="route-choices" role="group" aria-label="Маршрутизация">
+            <label><span>Все сайты, кроме исключений<small>Правила ниже имеют приоритет</small></span><input type="radio" name="routingChoice" value="all"></label>
+            <label><span>Только выбранные сервисы<small>ИИ, видео и социальные сети</small></span><input type="radio" name="routingChoice" value="selected"></label>
+            <label><span>Правила HAPP<small>Импорт списков и исключений</small></span><input type="radio" name="routingChoice" value="profile"></label>
+          </div>
+          <select hidden id="mode"><button type="button"><selectedcontent></selectedcontent></button>
             <option data-icon="globe" value="all">Все сайты, кроме исключений</option>
             <option data-icon="route" value="selected">Только выбранные сервисы</option>
             <option data-icon="layers" value="profile">Правила HAPP</option>
           </select>
-          <p id="modeHint" class="note"></p>
+          <p id="modeHint" class="note" hidden></p>
           <div id="importBox" hidden>
             <label class="tick"><span class="tick-text"><b>ИИ и соцсети через прокси</b><small>В приоритете перед правилами HAPP</small></span><input id="priority" type="checkbox"></label>
             <div id="profileInfo"></div>
@@ -222,7 +234,7 @@
 
       <!-- Tab 2: Вид -->
       <div class="spane" data-spane="style" hidden>
-        <h2 class="sec-head">Оформление</h2>
+        <h2 class="sec-head">Тема</h2>
         <div class="theme-grid">
           <button type="button" class="theme-card" data-look="dark" aria-pressed="true">
             <div class="mini-screen mini-dark">
@@ -259,6 +271,10 @@
           </button>
         </div>
 
+        <div class="group-card accent-card">
+          <div class="accent-heading"><b>Цвет акцента</b><span id="accentName"></span></div>
+          <div id="swatches" role="group" aria-label="Цвет акцента"></div>
+        </div>
         <h2 class="sec-head">Язык</h2>
         <div class="group-card lang-card">
           <div class="lang-track">
@@ -266,7 +282,7 @@
             <button type="button" data-language="ru">Русский</button>
           </div>
         </div>
-        <p class="ver-note">Relay 1.1.0</p>
+        <p class="ver-note">Relay 1.2.0</p>
       </div>
     </div>
 

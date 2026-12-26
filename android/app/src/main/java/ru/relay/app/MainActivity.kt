@@ -13,12 +13,14 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
@@ -42,7 +44,7 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(style,style)
             }
             var intro by rememberSaveable { mutableStateOf(savedInstanceState==null && android.animation.ValueAnimator.areAnimatorsEnabled()) }
-            RelayTheme(s.light) {
+            RelayTheme(s.light,s.accent) {
                 Box(Modifier.fillMaxSize()) {
                     Home(s,model)
                     if(intro) Box(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -107,9 +109,11 @@ private fun Home(s: Screen,m: RelayModel) {
         }
     }
     val edit={ m.notice("");dialog="edit" }
-    val settings={ m.notice("");dialog="settings" }
+    var initialTab by rememberSaveable { mutableIntStateOf(0) }
+    val settings={ initialTab=0;m.notice("");dialog="settings" }
     val close={ m.notice("");dialog="" }
     val list=rememberLazyListState()
+    LaunchedEffect(web) { list.scrollToItem(0) }
     val motion=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val moving=motion.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && dialog.isEmpty()
     fun launch(item: Service?,website: Boolean) {
@@ -134,25 +138,19 @@ private fun Home(s: Screen,m: RelayModel) {
         enter togetherWith exit
     },label="page") { destination ->
     when(destination) {
-        "settings" -> Settings(s,m,close,{ ensureSystemProxy() })
+        "settings" -> Settings(s,m,close,{ ensureSystemProxy() },initialTab)
         "help" -> Help(s,close)
-        else -> Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding().padding(horizontal=11.dp)) {
-        Row(Modifier.fillMaxWidth().height(57.dp).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
+        else -> Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding().padding(horizontal=15.dp)) {
+        Row(Modifier.fillMaxWidth().height(61.dp).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
             Image(painterResource(R.drawable.relay),null,Modifier.size(30.dp))
             Text("Relay",Modifier.weight(1f).padding(start=10.dp),fontWeight=FontWeight.Bold,
                 fontSize=22.sp,letterSpacing=(-.5).sp)
-            IconButton(onClick=settings) { Glyph(R.drawable.ic_prefs,s.t("Настройки","Settings")) }
+
             IconButton(onClick={dialog="help"}) { Glyph(R.drawable.ic_help,s.t("Справка","Help")) }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f),state=list,contentPadding=PaddingValues(bottom=12.dp)) {
             item("status") {
-                Connection(s,m,edit,moving)
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick=settings)
-                    .padding(horizontal=10.dp).heightIn(min=49.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Glyph(R.drawable.ic_route,null,18,p.accent)
-                    Text(s.modeTitle(),Modifier.weight(1f).padding(horizontal=10.dp),fontWeight=FontWeight.SemiBold,fontSize=14.sp)
-                    Text("›",color=p.muted,fontSize=24.sp)
-                }
+                Connection(s,m,edit,moving) {initialTab=1;m.notice("");dialog="settings"}
                 if(s.hasProxy && s.running && s.rules.system && !s.active && !s.busy) {
                     val prompt = when {
                         !s.permitted && s.vpnSupported -> s.t("Разрешите «Прокси Android» в 1 нажатие ›","Allow Android proxy in 1 tap ›")
@@ -169,62 +167,69 @@ private fun Home(s: Screen,m: RelayModel) {
                 if(s.error.isNotBlank()) Text(s.error,Modifier.padding(9.dp),color=MaterialTheme.colorScheme.error,fontSize=14.sp)
             }
             item("tabs") {
-                val shape=RoundedCornerShape(17.dp)
-                val slide=animateFloatAsState(if(web)1f else 0f,tween(220,easing=FastOutSlowInEasing),label="active tab")
-                Box(Modifier.fillMaxWidth().padding(top=4.dp).clip(shape).background(if(s.light) p.action else Color(0xff11141a))
-                    .border(1.dp,p.border,shape).padding(5.dp)) {
-                    Box(Modifier.matchParentSize()) {
-                        Box(Modifier.fillMaxWidth(.5f).fillMaxHeight().graphicsLayer { translationX=size.width*slide.value }
-                            .background(if(s.light) p.surface else Color(0xff2a3241),RoundedCornerShape(13.dp)))
-                    }
-                    Row {
-                    listOf(false,true).forEach { site ->
-                        Row(Modifier.weight(1f).heightIn(min=41.dp).clip(RoundedCornerShape(13.dp))
-                            .clickable { web=site },verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
-                            Glyph(if(site) R.drawable.ic_globe else R.drawable.ic_grid,null,20,if(web==site) p.accent else p.muted)
-                            Text(if(site) s.t("Сайты","Web") else s.t("Приложения","Applications"),
-                                Modifier.padding(start=8.dp),fontSize=15.sp,fontWeight=FontWeight.Bold,color=if(web==site)p.ink else p.muted)
+                Row(Modifier.fillMaxWidth().padding(top=20.dp,bottom=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Text(if(web)s.t("Сайты","Web") else s.t("Приложения","Apps"),
+                                Modifier.weight(1f),fontSize=28.sp,letterSpacing=(-.9).sp,fontWeight=FontWeight.Bold)
+                            Text(services.size.toString(),color=p.muted,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
                         }
-                    }
-                }
-                }
-                AnimatedVisibility(web,enter=expandVertically(tween(235))+fadeIn(),exit=shrinkVertically(tween(190))+fadeOut()) {
+                    AnimatedVisibility(web,enter=expandVertically(tween(235))+fadeIn(),exit=shrinkVertically(tween(190))+fadeOut()) {
                 OutlinedTextField(address,{address=it},Modifier.fillMaxWidth().padding(top=10.dp),singleLine=true,
                     placeholder={ Text("https://example.org") },shape=RoundedCornerShape(14.dp),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Go),
                     keyboardActions=KeyboardActions(onGo={launch(null,true)}),
                     trailingIcon={ IconButton(onClick={launch(null,true)}) { Glyph(R.drawable.ic_arrow,s.t("Открыть","Open")) } })
                 }
-                Text(if(web) s.t("Системный браузер","System browser") else s.t("Приложения Android","Android apps"),
-                    Modifier.padding(start=6.dp,top=13.dp,bottom=9.dp),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=p.muted)
-            }
-            itemsIndexed(services,key={ _,item -> item.pkg }) { i,item ->
-                val installed=s.installed.containsKey(item.pkg)
-                val top=if(i==0)19.dp else 0.dp
-                val bottom=if(i==services.lastIndex)19.dp else 0.dp
-                val shape=RoundedCornerShape(top,top,bottom,bottom)
-                Column(Modifier.fillMaxWidth().clip(shape).background(p.surface)) {
-                    if(i!=0) HorizontalDivider(Modifier.padding(start=54.dp,end=14.dp),color=p.border)
-                    Row(Modifier.fillMaxWidth().heightIn(min=66.dp).padding(horizontal=11.dp,vertical=8.dp),
-                        verticalAlignment=Alignment.CenterVertically) {
-                        val mono=item.title in listOf("ChatGPT","Grok","X")
-                        Image(painterResource(item.icon),null,Modifier.size(28.dp),
-                            colorFilter=if(mono) ColorFilter.tint(p.ink) else null)
-                        Column(Modifier.weight(1f).padding(start=10.dp)) {
-                            Text(item.title,fontWeight=FontWeight.Bold,fontSize=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            AnimatedVisibility(web || !installed,enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
-                                Text(if(web)item.url else s.t("Не установлено","Not installed"),
-                                    color=p.muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(web) Spacer(Modifier.height(12.dp))
+                }
+                items(services.chunked(2),key={ it.first().pkg }) { pair ->
+                    Row(Modifier.fillMaxWidth().padding(bottom=10.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        pair.forEach { item ->
+                            val installed=s.installed.containsKey(item.pkg)
+                            val open=installed || web
+                            val mono=item.title in listOf("ChatGPT","Grok","X")
+                            val action=if(open)s.t("Открыть","Open") else s.t("Установить","Install")
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(19.dp)).background(p.surface)
+                                .clickable(onClickLabel=action) { launch(item,web) }.padding(15.dp)) {
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    Image(painterResource(item.icon),null,Modifier.size(30.dp),
+                                        colorFilter=if(mono) ColorFilter.tint(p.ink) else null)
+                                    Spacer(Modifier.weight(1f))
+                                    Glyph(if(open)R.drawable.ic_arrow else R.drawable.ic_plus,null,17,p.muted)
+                                }
+                                Text(item.title,Modifier.padding(top=10.dp),fontWeight=FontWeight.SemiBold,
+                                    fontSize=17.sp,letterSpacing=(-.3).sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(if(web)item.url else action,color=if(open)p.muted else p.accent,
+                                    fontSize=13.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
                         }
-                        Action(if(installed || web)s.t("Открыть","Open") else s.t("Установить","Install"),
-                            { launch(item,web) },Modifier.widthIn(min=if(s.ru)108.dp else 94.dp),compact=true,accent=!installed&&!web)
+                        if(pair.size==1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            HorizontalDivider(color=p.border)
+            Row(Modifier.fillMaxWidth().padding(vertical=6.dp)) {
+                val icons=listOf(R.drawable.ic_grid,R.drawable.ic_globe,R.drawable.ic_route,R.drawable.ic_prefs)
+                val labels=listOf(s.t("Приложения","Apps"),s.t("Сайты","Web"),s.t("Правила","Routing"),s.t("Настройки","Settings"))
+                labels.forEachIndexed { index,label ->
+                    val selected=index==if(web)1 else 0
+                    val tint=if(selected)p.accent else p.muted
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(15.dp))
+                        .background(if(selected)p.accent.copy(.1f) else Color.Transparent)
+                        .selectable(selected,role=androidx.compose.ui.semantics.Role.Tab) {
+                            if(index<2) web=index==1 else {
+                                initialTab=if(index==2)1 else 0
+                                m.notice("")
+                                dialog="settings"
+                            }
+                        }.padding(vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                        Glyph(icons[index],null,21,tint)
+                        Text(label,Modifier.padding(top=4.dp),fontWeight=FontWeight.SemiBold,color=tint,
+                            fontSize=12.sp,lineHeight=15.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-    }
-    }
+        }
     }
     if(dialog=="edit") {
         Editor(s,m,close) {
@@ -239,53 +244,62 @@ private fun Home(s: Screen,m: RelayModel) {
 }
 
 @Composable
-private fun Connection(s: Screen,m: RelayModel,edit: ()->Unit,moving: Boolean) {
+private fun Connection(s: Screen,m: RelayModel,edit: ()->Unit,moving: Boolean,routing: ()->Unit) {
     val p=Colors.current
     val live=s.running && s.details.isNotBlank() && !s.paused
     val shape=RoundedCornerShape(21.dp)
     val color=if(live)p.accent else p.muted
-    Box(Modifier.fillMaxWidth().heightIn(min=178.dp).clip(shape)
-        .background(Brush.horizontalGradient(listOf(p.panel,p.panelEnd))).border(1.dp,p.muted.copy(.16f),shape)) {
-        Art(live,s.busy,moving,s.light,Modifier.matchParentSize())
-        Column(Modifier.fillMaxWidth(.59f).padding(start=14.dp,top=16.dp,bottom=16.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.size(17.dp).background(color.copy(.14f),CircleShape),contentAlignment=Alignment.Center) {
-                    if(s.busy) CircularProgressIndicator(Modifier.size(13.dp),strokeWidth=2.dp,color=p.accent)
-                    else Box(Modifier.size(8.dp).background(color,CircleShape))
+    Column(Modifier.fillMaxWidth().clip(shape)
+        .background(Brush.horizontalGradient(listOf(p.panel,p.panelEnd)))) {
+        Box(Modifier.fillMaxWidth()) {
+            Art(live,s.busy,moving,s.light,Modifier.matchParentSize().alpha(if(live) .96f else .72f))
+            Column(Modifier.fillMaxWidth(.66f).padding(start=18.dp,top=17.dp,bottom=12.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(17.dp).background(color.copy(.14f),CircleShape),contentAlignment=Alignment.Center) {
+                        if(s.busy) CircularProgressIndicator(Modifier.size(13.dp),strokeWidth=2.dp,color=p.accent)
+                        else Box(Modifier.size(8.dp).background(color,CircleShape))
+                    }
+                    val status=when {
+                        s.busy -> s.progress.ifBlank { s.t("Проверяем…","Checking…") }
+                        s.paused || !s.hasProxy -> s.t("Нет подключения","Disconnected")
+                        !live -> s.t("Не проверен","Unverified")
+                        s.active -> s.t("Прокси Android","Android proxy")
+                        else -> s.t("Локальный прокси","Local proxy")
+                    }
+                    Text(status,Modifier.padding(start=6.dp).fillMaxWidth(),fontSize=13.sp,fontWeight=FontWeight.Bold,
+                        maxLines=1,overflow=TextOverflow.Ellipsis,color=color)
                 }
-                val status=when {
-                    s.busy -> s.progress.ifBlank { s.t("Проверяем…","Checking…") }
-                    s.paused || !s.hasProxy -> s.t("Нет подключения","Disconnected")
-                    !live -> s.t("Не проверен","Unverified")
-                    s.active -> s.t("Прокси Android","Android proxy")
-                    else -> s.t("Локальный прокси","Local proxy")
+                Row(Modifier.fillMaxWidth().padding(top=4.dp).heightIn(min=41.dp)
+                    .clip(RoundedCornerShape(9.dp)).clickable(enabled=s.ready&&!s.busy,onClick=edit),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Text(s.name.ifBlank { s.address.ifBlank { s.t("Прокси не настроен","No proxy yet") } },
+                        Modifier.weight(1f,fill=false),fontSize=if(s.hasProxy)25.sp else 21.sp,
+                        letterSpacing=(-.45).sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(s.hasProxy) {
+                        Spacer(Modifier.width(7.dp))
+                        Glyph(R.drawable.ic_edit,s.t("Изменить","Edit"),16,p.ink.copy(.76f))
+                    }
                 }
-                Text(status,Modifier.padding(start=6.dp).fillMaxWidth(),fontSize=13.sp,fontWeight=FontWeight.Bold,
-                    maxLines=1,overflow=TextOverflow.Ellipsis,color=color)
+                val details=if(s.name.isNotEmpty() || s.address.substringBefore(':')==s.details.substringBefore(" · ")) s.details.substringAfter(" · ") else s.details
+                Text(if(s.hasProxy) s.scheme.uppercase()+" · "+details.ifBlank { s.t("Сохранён","Saved") }
+                     else s.t("HTTP, HTTPS или SOCKS5","HTTP, HTTPS or SOCKS5"),Modifier.fillMaxWidth(),
+                     fontSize=12.sp,lineHeight=16.sp,maxLines=2,color=p.ink.copy(.8f),overflow=TextOverflow.Ellipsis)
             }
-            Row(Modifier.fillMaxWidth().padding(top=4.dp).heightIn(min=41.dp)
-                .clip(RoundedCornerShape(9.dp)).clickable(enabled=s.ready&&!s.busy,onClick=edit),
-                verticalAlignment=Alignment.CenterVertically) {
-                Text(s.name.ifBlank { s.address.ifBlank { s.t("Прокси не настроен","No proxy yet") } },
-                    Modifier.weight(1f,fill=false),fontSize=if(s.name.isNotEmpty())21.sp else if(s.hasProxy || s.ru)17.sp else 20.sp,
-                    letterSpacing=(-.45).sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                if(s.hasProxy) {
-                    Spacer(Modifier.width(7.dp))
-                    Glyph(R.drawable.ic_edit,s.t("Изменить","Edit"),16,p.ink.copy(.76f))
-                }
+        }
+        Row(Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            if(!s.hasProxy) Action(s.t("Добавить прокси","Add proxy"),edit,Modifier.fillMaxWidth(),primary=true,symbol=R.drawable.ic_plus,enabled=s.ready&&!s.busy)
+            else {
+                Action(if(s.paused)s.t("Подключиться","Connect") else s.t("Отключиться","Disconnect"),
+                    m::toggle,Modifier.weight(1f),primary=s.paused,enabled=!s.busy,compact=true)
+                if(!s.paused) Action(s.t("Проверить","Check"),m::check,Modifier.size(40.dp),symbol=R.drawable.ic_refresh,compact=true,enabled=!s.busy)
             }
-            val details=if(s.name.isNotEmpty() || s.address.substringBefore(':')==s.details.substringBefore(" · ")) s.details.substringAfter(" · ") else s.details
-            Text(if(s.hasProxy) s.scheme.uppercase()+" · "+details.ifBlank { s.t("Сохранён","Saved") }
-                 else s.t("HTTP, HTTPS или SOCKS5","HTTP, HTTPS or SOCKS5"),Modifier.fillMaxWidth(),
-                 fontSize=12.sp,lineHeight=16.sp,maxLines=2,color=p.ink.copy(.8f),overflow=TextOverflow.Ellipsis)
-            Row(Modifier.fillMaxWidth().padding(top=19.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                if(!s.hasProxy) Action(s.t("Добавить прокси","Add proxy"),edit,Modifier.fillMaxWidth(),primary=true,symbol=R.drawable.ic_plus,enabled=s.ready&&!s.busy)
-                else {
-                    Action(if(s.paused)s.t("Подключиться","Connect") else s.t("Отключиться","Disconnect"),
-                        m::toggle,Modifier.weight(1f),primary=s.paused,enabled=!s.busy,compact=true)
-                    if(!s.paused) Action(s.t("Проверить","Check"),m::check,Modifier.size(40.dp),symbol=R.drawable.ic_refresh,compact=true,enabled=!s.busy)
-                }
-            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal=16.dp),color=p.border)
+        Row(Modifier.fillMaxWidth().clickable(onClick=routing).padding(horizontal=17.dp)
+            .heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+            Glyph(R.drawable.ic_route,null,17,p.accent)
+            Text(s.modeTitle(),Modifier.weight(1f).padding(horizontal=10.dp),fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+            Text("›",color=p.muted,fontSize=21.sp)
         }
     }
 }

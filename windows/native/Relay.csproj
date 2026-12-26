@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Relay</AssemblyName>
     <RootNamespace>Relay</RootNamespace>
-    <Version>1.1.1</Version>
+    <Version>1.2.0</Version>
     <Product>Relay</Product>
     <Company>Relay</Company>
     <ApplicationIcon>relay.ico</ApplicationIcon>
@@ -16,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="relay.ico" />
+    <Resource Include="..\..\typography\font\*.ttf" Link="Fonts\%(Filename)%(Extension)" />
     <Resource Include="assets\*.png" />
   </ItemGroup>
 </Project>

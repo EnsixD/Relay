@@ -47,6 +47,49 @@ public partial class MainWindow : Window
 
     private bool _ru;
     private bool _light;
+    private static readonly (string Ru, string En, string Night, string Day)[] Palettes =
+    [
+        ("Синий", "Blue", "#9DBFFF", "#245BC1"), ("Мята", "Mint", "#63DFBE", "#00755E"),
+        ("Лаванда", "Lavender", "#C1A8FF", "#7341BD"), ("Роза", "Rose", "#FFA7C4", "#B32E68"),
+        ("Янтарь", "Amber", "#FFC477", "#974D07"), ("Бирюза", "Teal", "#72DBF7", "#006D87")
+    ];
+    private int AccentIndex => Math.Clamp(_engine.Ui.Accent, 0, Palettes.Length - 1);
+    private SolidColorBrush AccentColor(int i) => Hex(_light ? Palettes[i].Day : Palettes[i].Night);
+    private SolidColorBrush Tint(byte opacity)
+    {
+        var c = AccentColor(AccentIndex).Color;
+        return new SolidColorBrush(Color.FromArgb(opacity,c.R,c.G,c.B));
+    }
+    private void PaintSwatches()
+    {
+        var choice=Palettes[AccentIndex];
+        AccentName.Text=T(choice.Ru,choice.En);
+        AccentName.Foreground=AccentColor(AccentIndex);
+        AccentLabel.Text=T("Цвет акцента","Accent color");
+        DarkSample.Fill=Hex(choice.Night);
+        LightSample.Fill=Hex(choice.Day);
+        for (int i=0; i<Palettes.Length; i++)
+        {
+            if (Swatches.Children.Count <= i)
+            {
+                var radio = new System.Windows.Controls.RadioButton {
+                    Tag=i, GroupName="AccentSelection", Style=(Style)FindResource("AccentOption")
+                };
+                radio.Click += (_,_) => {
+                    _engine.SaveUi(_ru,_light,(int)radio.Tag);
+                    ApplyTheme();
+                };
+                Swatches.Children.Add(radio);
+            }
+            var item=(System.Windows.Controls.RadioButton)Swatches.Children[i];
+            string label=T(Palettes[i].Ru,Palettes[i].En);
+            item.Background=AccentColor(i);
+            item.Foreground=Hex(_light ? "#FFFFFF" : "#101826");
+            item.IsChecked=i==AccentIndex;
+            item.ToolTip=label;
+            System.Windows.Automation.AutomationProperties.SetName(item,label);
+        }
+    }
     private bool _webTab;
     private int _settingsTab;
     private bool _compactLink = true;
@@ -90,7 +133,7 @@ public partial class MainWindow : Window
         WhereDiscordImg.Source = LoadLogo("assets/logo_discord.png");
         ApplyTheme();
         ApplyLanguage();
-        HeroCard.SizeChanged += (_, _) => DrawHeroArt();
+        HeroArtCanvas.SizeChanged += (_, _) => DrawHeroArt();
         PreviewDarkArt.SizeChanged += (_, _) => DrawMiniThemeArt(PreviewDarkArt, light: false);
         PreviewLightArt.SizeChanged += (_, _) => DrawMiniThemeArt(PreviewLightArt, light: true);
         TabGrid.SizeChanged += (_, _) => PositionTabIndicator(animate: false);
@@ -363,18 +406,20 @@ public partial class MainWindow : Window
         var border = Hex(_light ? "#D8DFEB" : "#272E39");
         var ink = Hex(_light ? "#141A25" : "#F2F4F8");
         var muted = Hex(_light ? "#536179" : "#9AA4B6");
-        var accent = Hex(_light ? "#245BC1" : "#98BBFF");
+        var accent = AccentColor(AccentIndex);
         var accentInk = Hex(_light ? "#FFFFFF" : "#0E1B34");
         var action = Hex(_light ? "#E9EEF6" : "#232936");
         var secondary = Hex(_light ? "#E4E9F2" : "#2A303C");
         var tabTrack = Hex(_light ? "#E9EEF6" : "#11141A");
         var tabActive = Hex(_light ? "#FFFFFF" : "#2A3241");
-        var panelStart = ParseColor(_light ? "#E6ECF8" : "#191D25");
-        var panelEnd = ParseColor(_light ? "#CFDEF6" : "#192335");
+        var panelStart = surface.Color;
+        byte Shade(byte a, byte b) => (byte)((9 * a + b) / 10);
+        var panelEnd = Color.FromRgb(Shade(panelStart.R,accent.Color.R),Shade(panelStart.G,accent.Color.G),Shade(panelStart.B,accent.Color.B));
 
         // Update dynamic resources for ScrollBar, ToggleSwitch, AndroidRadio
         var res = System.Windows.Application.Current.Resources;
         res["AccentBrush"] = accent;
+        res["SelectionTint"] = Tint(27);
         res["OnAccentBrush"] = accentInk;
         res["SwitchTrackOffBrush"] = Hex(_light ? "#CDD6E6" : "#2C3443");
         res["SwitchThumbOffBrush"] = Hex(_light ? "#FFFFFF" : "#9AA4B6");
@@ -403,20 +448,24 @@ public partial class MainWindow : Window
         ProxyTitle.Foreground = ink;
         ProxySubtitle.Foreground = new SolidColorBrush(Color.FromArgb(204, ink.Color.R, ink.Color.G, ink.Color.B));
         IcoEdit.Stroke = ink;
-        RouteText.Foreground = ink;
         RouteChevron.Foreground = muted;
 
-        TabTrack.Background = tabTrack;
+        TabTrack.Background = bg;
+        RouteDivider.Background = border;
+        RouteText.Foreground = muted;
+        ColourDot.Fill = accent;
+        RouteHeading.Foreground = AppearanceLink.Foreground = ink;
         TabTrack.BorderBrush = border;
-        TabIndicator.Background = tabActive;
-        ListCard.Background = surface;
+        TabIndicator.Background = accent;
+        ListCard.Background = bg;
         SectionLabel.Foreground = muted;
         TxtWebUrl.Background = surface; TxtWebUrl.BorderBrush = border; TxtWebUrl.Foreground = ink;
         WebUrlPlaceholder.Foreground = muted;
 
         // Settings page
         SettingsTabTrack.Background = surface;
-        SettingsTabIndicator.Background = action;
+        SettingsTabTrack.BorderBrush = border;
+        SettingsTabIndicator.Background = Tint(32);
         ShareCard.Background = new LinearGradientBrush(panelEnd, panelStart, new Point(0, 0), new Point(1, 1));
         ShareName.Foreground = ink;
         ShareAddr.Foreground = muted;
@@ -425,7 +474,7 @@ public partial class MainWindow : Window
         FormatTrack.Background = bg;
         ShareHint.Foreground = muted;
         BtnExportFile.Background = secondary; BtnExportFile.Foreground = ink;
-        WhereHeading.Foreground = muted;
+        WhereHeading.Foreground = ink;
         WhereCard.Background = surface;
         WhereIconBg1.Background = action;
         WhereIconBg2.Background = action;
@@ -440,8 +489,8 @@ public partial class MainWindow : Window
         WhereDiv2.Fill = border;
         LocalPortLabel.Foreground = muted;
 
-        RoutesHeading.Foreground = muted;
-        ExceptionsHeading.Foreground = muted;
+        RoutesHeading.Foreground = ink;
+        ExceptionsHeading.Foreground = ink;
         ModeCard.Background = surface;
         RbAllTitle.Foreground = ink; RbAllSub.Foreground = muted;
         RbSelTitle.Foreground = ink; ModeSelSub.Foreground = muted; ModeDiv.Fill = border;
@@ -453,8 +502,9 @@ public partial class MainWindow : Window
         TxtForce.Background = bg; TxtForce.BorderBrush = border; TxtForce.Foreground = ink;
         TxtDirect.Background = bg; TxtDirect.BorderBrush = border; TxtDirect.Foreground = ink;
 
-        ThemeLabel.Foreground = muted;
-        LangLabel.Foreground = muted;
+        AccentCard.Background = surface; AccentLabel.Foreground = ink;
+        ThemeLabel.Foreground = ink;
+        LangLabel.Foreground = ink;
         PreviewDark.Background = surface; PreviewDark.BorderBrush = !_light ? accent : border;
         PreviewLight.Background = surface; PreviewLight.BorderBrush = _light ? accent : border;
         PreviewDarkLbl.Foreground = ink; PreviewLightLbl.Foreground = ink;
@@ -495,13 +545,13 @@ public partial class MainWindow : Window
 
     private void UpdateTabAppearance()
     {
-        var accent = Hex(_light ? "#245BC1" : "#98BBFF");
+        var accent = AccentColor(AccentIndex);
         var ink = Hex(_light ? "#141A25" : "#F2F4F8");
         var muted = Hex(_light ? "#536179" : "#9AA4B6");
 
-        TxtTabApps.Foreground = _webTab ? muted : ink;
+        TxtTabApps.Foreground = _webTab ? muted : accent;
         IcoTabApps.Stroke = _webTab ? muted : accent;
-        TxtTabWeb.Foreground = _webTab ? ink : muted;
+        TxtTabWeb.Foreground = _webTab ? accent : muted;
         IcoTabWeb.Stroke = _webTab ? accent : muted;
         WebUrlBar.Visibility = _webTab ? Visibility.Visible : Visibility.Collapsed;
         SectionLabel.Text = _webTab ? T("Системный браузер", "System browser") : T("Приложения Windows", "Windows apps");
@@ -522,12 +572,13 @@ public partial class MainWindow : Window
 
     private void UpdateSettingsView()
     {
-        var accent = Hex(_light ? "#245BC1" : "#98BBFF");
+        var accent = AccentColor(AccentIndex);
         var accentInk = Hex(_light ? "#FFFFFF" : "#0E1B34");
         var muted = Hex(_light ? "#536179" : "#9AA4B6");
         var ink = Hex(_light ? "#141A25" : "#F2F4F8");
         var action = Hex(_light ? "#E9EEF6" : "#232936");
 
+        PaintSwatches();
         STabProxyTxt.Foreground = _settingsTab == 0 ? accent : muted;
         STabRoutesTxt.Foreground = _settingsTab == 1 ? accent : muted;
         STabStyleTxt.Foreground = _settingsTab == 2 ? accent : muted;
@@ -567,14 +618,14 @@ public partial class MainWindow : Window
 
     private void PositionSettingsTabIndicator(bool animate)
     {
-        double w = SettingsTabGrid.ActualWidth;
+        double w = SettingsTabGrid.ActualHeight;
         if (w <= 0) return;
         double targetX = _settingsTab * (w / 3.0);
         if (animate)
-            SettingsTabSlide.BeginAnimation(TranslateTransform.XProperty,
+            SettingsTabSlide.BeginAnimation(TranslateTransform.YProperty,
                 new DoubleAnimation(targetX, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         else
-            SettingsTabSlide.X = targetX;
+            SettingsTabSlide.Y = targetX;
     }
 
     private void ApplyLanguage()
@@ -587,12 +638,12 @@ public partial class MainWindow : Window
         TxtTabApps.Text = T("Приложения", "Applications");
         TxtTabWeb.Text = T("Сайты", "Web");
         STabProxyTxt.Text = T("Прокси", "Proxy");
-        STabRoutesTxt.Text = T("Правила", "Routing");
-        STabStyleTxt.Text = T("Вид", "Style");
+        RouteHeading.Text = STabRoutesTxt.Text = T("Правила", "Routing");
+        AppearanceLink.Text = STabStyleTxt.Text = T("Оформление", "Appearance");
         FormatLabel.Text = T("Формат ссылки", "Link format");
         BtnCopyLink.Content = T("Копировать", "Copy link");
         BtnExportFile.Content = T("Сохранить", "Save file");
-        WhereHeading.Text = T("Где использовать", "Where to use Relay");
+        WhereHeading.Text = T("Подключения", "Connections");
         WhereSysTitle.Text = T("Прокси Windows", "Windows proxy");
         WhereSysSub.Text = T("Браузер и совместимые приложения", "Browser and supported apps");
         WhereTgTitle.Text = "Telegram";
@@ -601,7 +652,7 @@ public partial class MainWindow : Window
         WhereDiscordSub.Text = T("Обход RTC для голосовых каналов (UDP)", "Bypass voice channel blocking (UDP)");
         WhereAutoTitle.Text = T("Запускать при включении ПК", "Start with Windows");
         WhereAutoSub.Text = T("В фоне в системном трее", "Silently in the system tray");
-        RoutesHeading.Text = T("Какие сайты идут через прокси", "Sites that use the proxy");
+        RoutesHeading.Text = T("Маршрутизация", "Routing mode");
         ExceptionsHeading.Text = T("Исключения и свои домены", "Exclusions & custom domains");
         RbAllTitle.Text = T("Все сайты, кроме исключений", "All sites except exclusions");
         RbAllSub.Text = T("Игры и лаунчеры идут напрямую", "Games and launchers connect directly");
@@ -613,7 +664,7 @@ public partial class MainWindow : Window
         DirectLabel.Text = T("Всегда напрямую", "Always direct");
         DomainsHint.Text = T("Домены через запятую. Прямые правила важнее.", "Separate with commas. Direct rules take priority.");
         BtnApplySettings.Content = T("Применить изменения", "Apply changes");
-        ThemeLabel.Text = T("Оформление", "Theme");
+        ThemeLabel.Text = T("Тема", "Theme");
         PreviewDarkLbl.Text = T("Тёмная", "Dark");
         PreviewLightLbl.Text = T("Светлая", "Light");
         LangLabel.Text = T("Язык", "Language");
@@ -647,7 +698,7 @@ public partial class MainWindow : Window
 
     private void UpdateProtocolButtons()
     {
-        var activeBg = Hex(_light ? "#245BC1" : "#98BBFF");
+        var activeBg = AccentColor(AccentIndex);
         var activeFg = Hex(_light ? "#FFFFFF" : "#0E1B34");
         var idleBg = Hex(_light ? "#E4E9F2" : "#2A303C");
         var idleFg = Hex(_light ? "#141A25" : "#F2F4F8");
@@ -664,7 +715,7 @@ public partial class MainWindow : Window
         var p = _engine.Proxy;
         bool running = _engine.IsRunning && !_engine.Paused;
         bool live = running && !string.IsNullOrEmpty(_engine.LastIp);
-        var accent = Hex(_light ? "#245BC1" : "#98BBFF");
+        var accent = AccentColor(AccentIndex);
         var accentInk = Hex(_light ? "#FFFFFF" : "#0E1B34");
         var muted = Hex(_light ? "#536179" : "#9AA4B6");
         var secondaryBg = Hex(_light ? "#E4E9F2" : "#2A303C");
@@ -682,6 +733,8 @@ public partial class MainWindow : Window
         ProxyTitle.Text = p is null
             ? T("Прокси не настроен", "No proxy yet")
             : !string.IsNullOrEmpty(_engine.ProxyName) ? _engine.ProxyName : $"{p.Server}:{p.ServerPort}";
+        ProxyTitle.FontSize = ProxyTitle.Text.Length > 14 ? 20 : 26;
+        ProxyTitle.ToolTip = ProxyTitle.Text;
         EditGlyphBox.Visibility = p is null ? Visibility.Collapsed : Visibility.Visible;
 
         ProxySubtitle.Text = p is null
@@ -736,8 +789,8 @@ public partial class MainWindow : Window
 
     private void DrawHeroArt()
     {
-        double w = HeroCard.ActualWidth;
-        double h = HeroCard.ActualHeight;
+        double w = HeroArtCanvas.ActualWidth;
+        double h = HeroArtCanvas.ActualHeight;
         if (w < 10 || h < 10) return;
 
         bool connected = _engine.IsRunning && !_engine.Paused && !string.IsNullOrEmpty(_engine.LastIp);
@@ -782,9 +835,9 @@ public partial class MainWindow : Window
         if (animated) _pulses.Clear();
 
         double a = animated ? _artSpread : (connected ? 1.0 : 0.0);
-        double x = w * 0.785;
+        double x = w * 0.5;
         double y = h * 0.505;
-        double unit = Math.Min(w / 322.0, h / 155.0);
+        double unit = Math.Min(w / (animated ? 224.0 : 175.0), h / 155.0);
 
         var root = new Canvas();
         var tg = new TransformGroup();
@@ -992,8 +1045,8 @@ public partial class MainWindow : Window
         var ink = Hex(_light ? "#141A25" : "#F2F4F8");
         var muted = Hex(_light ? "#536179" : "#9AA4B6");
         var secondaryBg = Hex(_light ? "#E4E9F2" : "#2A303C");
-        var accentTintBg = Hex(_light ? "#DBE7FD" : "#253A60");
-        var accentFg = Hex(_light ? "#245BC1" : "#98BBFF");
+        var accentTintBg = Tint(30);
+        var accentFg = AccentColor(AccentIndex);
 
         if (!_webTab)
         {
@@ -1005,7 +1058,7 @@ public partial class MainWindow : Window
                 var detected = _detectedApps?[i] ?? new DetectedApp(null, null);
                 if (i > 0) ServiceList.Children.Add(new Border { Height = 1, Margin = new Thickness(54, 0, 14, 0), Background = border, Opacity = 0.7 });
 
-                var row = new Grid { Margin = new Thickness(12, 11, 12, 11), MinHeight = 44 };
+                var row = new Grid { Margin = new Thickness(6, 9, 8, 9), MinHeight = 44 };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1013,7 +1066,7 @@ public partial class MainWindow : Window
                 row.Children.Add(BuildIconElement(app.LogoResource, app.Mono, app.WhitePlate));
 
                 var info = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock { Text = app.Title, Foreground = ink, FontWeight = FontWeights.Bold, FontSize = 15 });
+                info.Children.Add(new TextBlock { Text = app.Title, Foreground = ink, FontWeight = FontWeights.SemiBold, FontSize = 16 });
                 if (!detected.IsInstalled)
                     info.Children.Add(new TextBlock { Text = T("Не установлено", "Not installed"), Foreground = muted, FontSize = 12, Margin = new Thickness(0, 1, 0, 0) });
                 Grid.SetColumn(info, 1); row.Children.Add(info);
@@ -1023,8 +1076,8 @@ public partial class MainWindow : Window
                 {
                     Content = isInstall ? T("Установить", "Install") : T("Открыть", "Open"),
                     Style = (Style)FindResource("PillButton"),
-                    Height = 38, MinWidth = _ru ? 108 : 94, Padding = new Thickness(12, 0, 12, 0),
-                    Background = isInstall ? accentTintBg : secondaryBg,
+                    Height = 34, MinWidth = _ru ? 104 : 92, Padding = new Thickness(12, 0, 12, 0),
+                    Background = isInstall ? accentTintBg : Hex(_light ? "#FFFFFF" : "#1C2028"),
                     Foreground = isInstall ? accentFg : ink,
                     FontSize = 14
                 };
@@ -1043,7 +1096,7 @@ public partial class MainWindow : Window
             var site = sites[i];
             if (i > 0) ServiceList.Children.Add(new Border { Height = 1, Margin = new Thickness(54, 0, 14, 0), Background = border, Opacity = 0.7 });
 
-            var row = new Grid { Margin = new Thickness(12, 11, 12, 11), MinHeight = 44 };
+            var row = new Grid { Margin = new Thickness(6, 9, 8, 9), MinHeight = 44 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1051,7 +1104,7 @@ public partial class MainWindow : Window
             row.Children.Add(BuildIconElement(site.LogoResource, site.Mono));
 
             var info = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = site.Title, Foreground = ink, FontWeight = FontWeights.Bold, FontSize = 15 });
+            info.Children.Add(new TextBlock { Text = site.Title, Foreground = ink, FontWeight = FontWeights.SemiBold, FontSize = 16 });
             info.Children.Add(new TextBlock { Text = site.Url, Foreground = muted, FontSize = 12, Margin = new Thickness(0, 1, 0, 0) });
             Grid.SetColumn(info, 1); row.Children.Add(info);
 
@@ -1059,7 +1112,7 @@ public partial class MainWindow : Window
             {
                 Content = T("Открыть", "Open"),
                 Style = (Style)FindResource("PillButton"),
-                Height = 38, MinWidth = _ru ? 108 : 94, Padding = new Thickness(12, 0, 12, 0),
+                Height = 34, MinWidth = _ru ? 104 : 92, Padding = new Thickness(12, 0, 12, 0),
                 Background = secondaryBg, Foreground = ink, FontSize = 14
             };
             btn.Click += (_, _) => _engine.OpenUrl(site.Url);
@@ -1119,14 +1172,15 @@ public partial class MainWindow : Window
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Hide();
     protected override void OnClosing(CancelEventArgs e) { if (!_exiting) { e.Cancel = true; Hide(); return; } base.OnClosing(e); }
 
-    private void BtnPrefs_Click(object sender, RoutedEventArgs e) { _settingsTab = 0; NavigateTo("settings"); }
-    private void OpenRoutingPage_Click(object sender, RoutedEventArgs e) { _settingsTab = 1; NavigateTo("settings"); }
+    private void BtnPrefs_Click(object sender, RoutedEventArgs e) { _settingsTab = 0; OptionsScroll.ScrollToTop(); NavigateTo("settings"); }
+    private void OpenRoutingPage_Click(object sender, RoutedEventArgs e) { _settingsTab = 1; OptionsScroll.ScrollToTop(); NavigateTo("settings"); }
+    private void OpenLook_Click(object sender, RoutedEventArgs e) { _settingsTab = 2; OptionsScroll.ScrollToTop(); NavigateTo("settings"); }
     private void BtnHelp_Click(object sender, RoutedEventArgs e) => NavigateTo("help");
     private void BtnBack_Click(object sender, RoutedEventArgs e) => NavigateTo("home");
 
-    private void STabProxy_Click(object sender, RoutedEventArgs e) { _settingsTab = 0; UpdateSettingsView(); }
-    private void STabRoutes_Click(object sender, RoutedEventArgs e) { _settingsTab = 1; UpdateSettingsView(); }
-    private void STabStyle_Click(object sender, RoutedEventArgs e) { _settingsTab = 2; UpdateSettingsView(); }
+    private void STabProxy_Click(object sender, RoutedEventArgs e) { _settingsTab = 0; OptionsScroll.ScrollToTop(); UpdateSettingsView(); }
+    private void STabRoutes_Click(object sender, RoutedEventArgs e) { _settingsTab = 1; OptionsScroll.ScrollToTop(); UpdateSettingsView(); }
+    private void STabStyle_Click(object sender, RoutedEventArgs e) { _settingsTab = 2; OptionsScroll.ScrollToTop(); UpdateSettingsView(); }
     private void FmtRelay_Click(object sender, RoutedEventArgs e) { _compactLink = true; UpdateSettingsView(); }
     private void FmtUrl_Click(object sender, RoutedEventArgs e) { _compactLink = false; UpdateSettingsView(); }
 
@@ -1215,8 +1269,8 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private void TabApps_Click(object sender, RoutedEventArgs e) { _webTab = false; UpdateTabAppearance(); RenderServices(); }
-    private void TabWeb_Click(object sender, RoutedEventArgs e) { _webTab = true; UpdateTabAppearance(); RenderServices(); }
+    private void TabApps_Click(object sender, RoutedEventArgs e) { _webTab = false; UpdateTabAppearance(); CatalogScroll.ScrollToTop(); RenderServices(); }
+    private void TabWeb_Click(object sender, RoutedEventArgs e) { _webTab = true; UpdateTabAppearance(); CatalogScroll.ScrollToTop(); RenderServices(); }
     private void BtnOpenUrl_Click(object sender, RoutedEventArgs e) => _engine.OpenUrl(TxtWebUrl.Text);
     private void TxtWebUrl_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Enter) _engine.OpenUrl(TxtWebUrl.Text); }
 

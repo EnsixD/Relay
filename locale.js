@@ -284,7 +284,13 @@ const english={
   "Для старых версий. В ссылке есть пароль.": "For older versions. Contains your password.",
   "Прокси": "Proxy",
   "Вид": "Appearance",
-  "Оформление": "Theme",
+  "Оформление": "Appearance",
+  "Подключения": "Connections",
+  "Цвет акцента": "Accent color",
+  "Маршрутизация": "Routing mode",
+  "Правила ниже имеют приоритет": "Rules below take priority",
+  "ИИ, видео и социальные сети": "AI, video and social media",
+  "Импорт списков и исключений": "Import lists and exclusions",
   "Применить изменения": "Apply changes",
   "Какие сайты идут через прокси": "Which sites use the proxy",
   "Исключения и свои домены": "Exclusions and custom domains",
@@ -334,7 +340,39 @@ document.addEventListener('DOMContentLoaded',()=>{
      if(original&&english[original])labels.push(()=>node.setAttribute(attr,t(original)))
    }
  })
+ const accents = [
+   ['blue', 'Синий', 'Blue', '#9dbfff', '#245bc1'],
+   ['mint', 'Мята', 'Mint', '#63dfbe', '#00755e'],
+   ['lavender', 'Лаванда', 'Lavender', '#c1a8ff', '#7341bd'],
+   ['rose', 'Роза', 'Rose', '#ffa7c4', '#b32e68'],
+   ['amber', 'Янтарь', 'Amber', '#ffc477', '#974d07'],
+   ['teal', 'Бирюза', 'Teal', '#72dbf7', '#006d87']
+ ]
+ const swatches = document.querySelector('#swatches')
+ const paintAccent = () => {
+   const current = accents.find(a => a[0] === localStorage.getItem('accent')) || accents[0]
+   const lang = html.lang === 'ru' ? 1 : 2
+   html.style.setProperty('--accent-night', current[3])
+   html.style.setProperty('--accent-day', current[4])
+   document.querySelector('#accentName').textContent = current[lang]
+   accents.forEach((value,i) => {
+     const chip = swatches.children[i]
+     chip.setAttribute('aria-pressed', String(current === value))
+     chip.setAttribute('aria-label', value[lang])
+     chip.title = value[lang]
+   })
+ }
+ for (const [id,,,night,day] of accents) {
+   const button = document.createElement('button')
+   button.type = 'button'
+   button.dataset.accent = id
+   button.style.setProperty('--night',night)
+   button.style.setProperty('--day',day)
+   button.onclick = () => { localStorage.setItem('accent',id); paintAccent() }
+   swatches.append(button)
+ }
  const apply=()=>{
+   paintAccent()
    labels.forEach(fn=>fn())
    document.querySelectorAll('[data-language]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.language===html.lang))
    document.querySelectorAll('[data-look]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.look===html.dataset.theme))

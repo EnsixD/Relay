@@ -97,6 +97,7 @@ function openPage(target, settingsTab) {
 
 function setSettingsTab(name) {
   stab = name
+  $('#settings .page-scroll').scrollTop = 0
   document.querySelectorAll('.stabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.stab === name))
   document.querySelectorAll('.spane').forEach(p => { p.hidden = p.dataset.spane !== name })
   $('#settingsFooter').hidden = name !== 'routes'
@@ -188,6 +189,7 @@ items.append(panes.apps, panes.web)
 $('#cliItems').append(panes.cli)
 
 function showTab() {
+  $('.services-scroll').scrollTop = 0
   const web = tab === 'web'
   $('#webUrlBar').hidden = !web
   $('#cliSection').hidden = web || panes.cli.childElementCount === 0
@@ -399,6 +401,7 @@ $('.stabs').onclick = e => {
 $('#edit').onclick = $('#editTitleBtn').onclick = () => edit()
 $('#connection').onclick = () => run({action: data.paused ? 'connect' : 'disconnect'})
 $('#check').onclick = () => check(false)
+$('#lookLink').onclick = () => { if (!busy && data.prefs) openPage('settings', 'style'); else toast(t('Дождитесь завершения проверки')) }
 $('#prefs').onclick = () => { if (!busy && data.prefs) openPage('settings', 'proxy'); else toast(t('Дождитесь завершения проверки')) }
 $('#route').onclick = () => { if (!busy && data.prefs) openPage('settings', 'routes'); else toast(t('Дождитесь завершения проверки')) }
 $('#help').onclick = () => openPage('guide')
@@ -511,7 +514,15 @@ async function task(host, req) {
 
 vps.oncancel = e => { if (busy) e.preventDefault() }
 vps.onclose = () => { notice(''); $('#sshPassword').value = '' }
+const routingChoices = document.querySelectorAll('input[name="routingChoice"]')
+routingChoices.forEach(input => {
+  input.addEventListener('change', () => {
+    mode.value = input.value
+    mode.onchange()
+  })
+})
 mode.onchange = () => {
+  routingChoices.forEach(input => { input.checked = input.value === mode.value })
   $('#importBox').hidden = mode.value !== 'profile'
   $('#modeHint').textContent = {
     profile: t('Импорт списков Direct, Proxy и Block из HAPP.'),

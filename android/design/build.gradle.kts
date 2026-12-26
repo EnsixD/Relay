@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "ru.relay.design"
     compileSdk = 36
+    sourceSets["main"].res.srcDir("../../typography")
     defaultConfig {
         minSdk = 28
     }

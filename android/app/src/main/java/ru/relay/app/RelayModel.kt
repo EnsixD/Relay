@@ -44,7 +44,7 @@ data class Screen(
     val active: Boolean = false, val vpnSupported: Boolean = false, val vpnPrepared: Boolean = false,
     val vpnActive: Boolean = false, val busy: Boolean = false, val details: String = "",
     val error: String = "", val progress: String = "", val rules: Rules = Rules(),
-    val installed: Map<String,String> = emptyMap()
+    val accent: Int = 0, val installed: Map<String,String> = emptyMap()
 ) {
     fun t(ruText: String,enText: String) = if (ru) ruText else enText
     val hasProxy get() = address.isNotBlank()
@@ -58,7 +58,8 @@ data class Screen(
 class RelayModel(private val app: Application) : AndroidViewModel(app) {
     private val engine = Engine.instance
     private val ui = app.getSharedPreferences("appearance",Context.MODE_PRIVATE)
-    private val state = MutableStateFlow(Screen(ui.getBoolean("ru",Locale.getDefault().language=="ru"),ui.getBoolean("light",false)))
+    private val state = MutableStateFlow(Screen(ui.getBoolean("ru",Locale.getDefault().language=="ru"),ui.getBoolean("light",false),
+        accent=ui.getInt("accent",0).coerceIn(ru.relay.design.relayAccents.indices)))
     val screen = state.asStateFlow()
     private val current get() = state.value
     private val progress = Routes.Progress { name, done, size ->
@@ -78,9 +79,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun appearance(ru: Boolean = current.ru,light: Boolean = current.light) {
-        ui.edit().putBoolean("ru",ru).putBoolean("light",light).apply()
-        state.update { it.copy(ru=ru,light=light) }
+    fun appearance(ru: Boolean = current.ru,light: Boolean = current.light,accent: Int = current.accent) {
+        ui.edit().putBoolean("ru",ru).putBoolean("light",light).putInt("accent",accent).apply()
+        state.update { it.copy(ru=ru,light=light,accent=accent) }
     }
     private fun refreshInstalled() {
         val installed = services.mapNotNull { item ->

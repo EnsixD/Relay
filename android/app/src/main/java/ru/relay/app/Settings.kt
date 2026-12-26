@@ -19,6 +19,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import ru.relay.design.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 @Composable
 private fun Group(body: @Composable ColumnScope.()->Unit) {
@@ -28,7 +32,7 @@ private fun Group(body: @Composable ColumnScope.()->Unit) {
 
 @Composable
 private fun Heading(label: String) {
-    Text(label,Modifier.padding(start=5.dp,top=4.dp),fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=Colors.current.muted)
+    Text(label,Modifier.padding(start=5.dp,top=4.dp),fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=Colors.current.ink)
 }
 
 @Composable
@@ -49,11 +53,11 @@ private fun Feature(icon: Int,title: String,summary: String,on: Boolean,change:(
 }
 
 @Composable
-fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) {
+fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {},initialTab: Int = 0) {
     val p=Colors.current
     var r by remember { mutableStateOf(s.rules) }
     var raw by remember { mutableStateOf("") }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
     var compact by rememberSaveable { mutableStateOf(true) }
     var expand by remember { mutableStateOf(r.direct.isNotBlank() || r.force.isNotBlank()) }
     val file=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -61,25 +65,16 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
     }
     Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding().padding(horizontal=14.dp)) {
         Row(Modifier.fillMaxWidth().height(62.dp),verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=close,enabled=!s.busy,modifier=Modifier.size(40.dp).background(p.surface,CircleShape).rotate(225f)) {
+            val back={ if(tab==2)tab=0 else close() }
+            androidx.activity.compose.BackHandler(tab==2) { if(!s.busy)tab=0 }
+            IconButton(onClick=back,enabled=!s.busy,modifier=Modifier.size(40.dp).background(p.surface,CircleShape).rotate(225f)) {
                 Glyph(R.drawable.ic_arrow,s.t("Назад","Back"),21,p.ink)
             }
-            Text(s.t("Настройки","Settings"),Modifier.padding(start=14.dp),fontSize=24.sp,
-                fontWeight=FontWeight.Bold,letterSpacing=(-.65).sp)
-        }
-        val labels=listOf(s.t("Прокси","Proxy"),s.t("Правила","Routing"),s.t("Вид","Style"))
-        Box(Modifier.fillMaxWidth().height(49.dp).background(p.surface,RoundedCornerShape(16.dp)).padding(4.dp)) {
-            val pos=animateFloatAsState(tab.toFloat(),tween(260),label="page tab")
-            Box(Modifier.fillMaxHeight().fillMaxWidth(1f/3).graphicsLayer {translationX=pos.value*size.width}
-                .background(p.action,RoundedCornerShape(13.dp)))
-            Row {
-                labels.forEachIndexed { index,label ->
-                    Box(Modifier.fillMaxHeight().weight(1f).clip(RoundedCornerShape(13.dp)).clickable {tab=index},
-                        contentAlignment=Alignment.Center) {
-                        Text(label,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=if(tab==index)p.accent else p.muted)
-                    }
-                }
-            }
+            Text(when(tab) {
+                1 -> s.t("Правила","Routing")
+                2 -> s.t("Оформление","Appearance")
+                else -> s.t("Настройки","Settings")
+            },Modifier.padding(start=14.dp),fontSize=29.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.9).sp)
         }
         AnimatedContent(tab,Modifier.weight(1f).fillMaxWidth(),transitionSpec={
             val d=if(targetState>initialState)1 else -1
@@ -90,6 +85,17 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
                 verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 when(section) {
                     0 -> {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surface)
+                            .clickable {tab=2}.padding(horizontal=17.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(s.t("Оформление","Appearance"),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                                Note(s.t("Тема, цвет и язык","Theme, accent and language"))
+                            }
+                            relayAccents.take(3).forEach {
+                                Box(Modifier.size(22.dp).background(it.color(s.light),CircleShape).border(2.dp,p.surface,CircleShape))
+                            }
+                            Text("›",Modifier.padding(start=10.dp),color=p.muted,fontSize=24.sp)
+                        }
                         if(s.hasProxy) {
                             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
                                 .background(Brush.linearGradient(listOf(p.panelEnd,p.panel)))) {
@@ -118,12 +124,12 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
                                 }
                             }
                         }
-                        Heading(s.t("Где использовать","Where to use Relay"))
+                        Heading(s.t("Подключения","Connections"))
                         Group {
                             Feature(R.drawable.ic_globe,s.t("Прокси Android","Android proxy"),
                                 s.t("Браузер и совместимые приложения","Browser and supported apps"),r.system) {r=r.copy(system=it)}
                             if(r.system && !s.permitted && s.vpnSupported) {
-                                Note(s.t("Работает без ПК и ADB через локальный прокси-профиль Android (без туннелирования). Чтобы убрать значок VPN в статус-баре, можно один раз выдать право через ADB.",
+                                Note(s.t("Локальный профиль Android работает без туннеля. Значок VPN можно скрыть, выдав разрешение через ADB.",
                                     "Works without PC or ADB via Android's local proxy profile (no tunneling). Grant ADB permission once if you prefer hiding the VPN icon."))
                                 if(!s.vpnPrepared && s.running) {
                                     Action(s.t("Разрешить прокси Android","Allow Android proxy"),requestVpn,Modifier.fillMaxWidth(),primary=true,compact=true)
@@ -139,10 +145,13 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
                         if(s.port>0) SelectionContainer { Note(s.t("Локальный адрес","Local address")+"  ·  127.0.0.1:${s.port}") }
                     }
                     1 -> {
-                        Heading(s.t("Какие сайты идут через прокси","Sites that use the proxy"))
+                        Heading(s.t("Маршрутизация","Routing mode"))
                         Group {
                             for(i in 0..2) {
-                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {r=r.copy(mode=i)}.padding(vertical=4.dp),
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp))
+                            .background(if(r.mode==i)p.accent.copy(.105f) else Color.Transparent)
+                            .selectable(selected=r.mode==i,role=Role.RadioButton) {r=r.copy(mode=i)}
+                            .padding(horizontal=12.dp,vertical=12.dp),
                                     verticalAlignment=Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(s.modeTitle(i),fontWeight=FontWeight.SemiBold,fontSize=15.sp)
@@ -152,9 +161,9 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
                                             else -> s.t("Импорт списков и исключений","Import lists and exclusions")
                                         })
                                     }
-                                    RadioButton(r.mode==i,{r=r.copy(mode=i)})
+                                    RadioButton(r.mode==i,null)
                                 }
-                                if(i<2) HorizontalDivider(color=p.border)
+
                             }
                             if(r.mode==2) {
                                 Toggle(s.t("ИИ и соцсети в приоритете","Prioritize AI and social sites"),r.priority) {r=r.copy(priority=it)}
@@ -181,14 +190,14 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
                         }
                     }
                     else -> {
-                        Heading(s.t("Оформление","Theme"))
+                        Heading(s.t("Тема","Theme"))
                         Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             for(day in listOf(false,true)) {
                                 val selected=day==s.light
                                 Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(p.surface)
                                     .border(1.dp,if(selected)p.accent else p.border,RoundedCornerShape(18.dp))
                                     .clickable {m.appearance(light=day)}.padding(12.dp)) {
-                                    RelayTheme(day) {
+                                    RelayTheme(day,s.accent) {
                                         val c=Colors.current
                                         Column(Modifier.fillMaxWidth().background(c.bg,RoundedCornerShape(12.dp)).padding(10.dp),
                                             verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -208,9 +217,32 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {}) 
                                 }
                             }
                         }
-                        Heading(s.t("Язык","Language"))
+                        Group {
+                    val current=relayAccents[s.accent]
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text(s.t("Цвет акцента","Accent color"),Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
+                        Text(s.t(current.ru,current.en),color=p.accent,fontSize=14.sp)
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        relayAccents.forEachIndexed { index,choice ->
+                            val chosen=index==s.accent
+                            val tint=choice.color(s.light)
+                            val label=s.t(choice.ru,choice.en)
+                            Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+                                .semantics {contentDescription=label}
+                                .selectable(selected=chosen,role=Role.RadioButton) {m.appearance(accent=index)},
+                                contentAlignment=Alignment.Center) {
+                                Box(Modifier.size(40.dp).border(2.dp,if(chosen)tint else Color.Transparent,CircleShape)
+                                    .padding(5.dp).background(tint,CircleShape),contentAlignment=Alignment.Center) {
+                                    if(chosen) Glyph(R.drawable.ic_check,null,17,MaterialTheme.colorScheme.onPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+                Heading(s.t("Язык","Language"))
                         Group { Segments(listOf("English","Русский"),if(s.ru)1 else 0) {m.appearance(ru=it==1)} }
-                        Note("Relay 1.1.0")
+                        Text("Relay 1.2.0",Modifier.align(Alignment.CenterHorizontally),color=p.muted,fontSize=12.sp)
                     }
                 }
             }

@@ -4,6 +4,7 @@
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <!-- Dynamic theme brushes updated live by MainWindow.ApplyTheme() -->
+        <SolidColorBrush x:Key="SelectionTint" Color="#209DBFFF"/>
         <SolidColorBrush x:Key="AccentBrush" Color="#98BBFF"/>
         <SolidColorBrush x:Key="OnAccentBrush" Color="#0E1B34"/>
         <SolidColorBrush x:Key="SwitchTrackOffBrush" Color="#2C3443"/>
@@ -150,6 +151,7 @@
         </Style>
 
         <Style x:Key="TabBtn" TargetType="Button">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -158,7 +160,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border Background="Transparent" CornerRadius="13">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
@@ -172,7 +174,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Row" Background="Transparent" CornerRadius="12" Padding="4,8">
+                        <Border x:Name="Row" Background="Transparent" CornerRadius="12" Padding="11,11">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -190,7 +192,8 @@
                                 <Setter TargetName="Row" Property="Background" Value="#0E98BBFF"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="OuterRing" Property="Stroke" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource SelectionTint}"/>
+                            <Setter TargetName="OuterRing" Property="Stroke" Value="{DynamicResource AccentBrush}"/>
                                 <Setter TargetName="InnerDot" Property="Opacity" Value="1"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -298,6 +301,31 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="AccentOption" TargetType="RadioButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Height="46" Background="Transparent">
+                            <Ellipse x:Name="Ring" Width="40" Height="40" StrokeThickness="2"/>
+                            <Ellipse Width="30" Height="30" Fill="{TemplateBinding Background}"/>
+                            <Path x:Name="Tick" Data="M0,6 L5,11 L14,1" Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="2.4" StrokeLineJoin="Round" HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" Visibility="Hidden"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Ring" Property="Stroke" Value="{Binding Background,RelativeSource={RelativeSource TemplatedParent}}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Ring" Property="Stroke" Value="{Binding Background,RelativeSource={RelativeSource TemplatedParent}}"/>
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
