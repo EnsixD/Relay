@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 
@@ -7,6 +9,30 @@ public partial class App : System.Windows.Application
 {
     private static Mutex? _singleInstance;
     private bool _isMainInstance;
+    private EventWaitHandle? _showWindow;
+    private RegisteredWaitHandle? _showWait;
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    private void ActivateExisting()
+    {
+        using var self = Process.GetCurrentProcess();
+        foreach (var other in Process.GetProcessesByName(self.ProcessName))
+        {
+            using (other)
+            {
+                try
+                {
+                    if (other.Id != self.Id && other.SessionId == self.SessionId &&
+                        string.Equals(other.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                        AllowSetForegroundWindow(other.Id);
+                }
+                catch { } // An elevated voice helper can be inaccessible.
+            }
+        }
+        _showWindow!.Set();
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -20,10 +46,14 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        bool startInTray = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+        // Create the signal before the mutex, so a second launch during startup is not lost.
+        _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\RelayDesktopShowWindow");
         bool createdNew;
         _singleInstance = new Mutex(true, @"Local\RelayDesktopSingleInstance", out createdNew);
         if (!createdNew)
         {
+            if (!startInTray) ActivateExisting();
             Shutdown();
             return;
         }
@@ -32,20 +62,23 @@ public partial class App : System.Windows.Application
         SessionEnding += (_, _) => { try { ProxyEngine.Instance.ReleaseOnExit(); } catch { } };
         DispatcherUnhandledException += (_, _) => { try { ProxyEngine.Instance.ReleaseOnExit(); } catch { } };
         base.OnStartup(e);
-        bool startInTray = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
         var window = new MainWindow(startInTray);
         MainWindow = window;
+        _showWait = ThreadPool.RegisterWaitForSingleObject(_showWindow,
+            (_, _) => Dispatcher.BeginInvoke(window.RestoreWindow), null, Timeout.Infinite, false);
         if (!startInTray) window.Show();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _showWait?.Unregister(null);
+        _showWindow?.Dispose();
         if (_isMainInstance)
         {
             try { ProxyEngine.Instance.ReleaseOnExit(); } catch { }
             _singleInstance?.ReleaseMutex();
-            _singleInstance?.Dispose();
         }
+        _singleInstance?.Dispose();
         base.OnExit(e);
     }
 }

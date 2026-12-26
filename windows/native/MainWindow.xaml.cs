@@ -60,7 +60,10 @@ public partial class MainWindow : Window
 
     private TrayMenuWindow? _trayMenu;
     private readonly bool _startedInTray;
-    private CancellationTokenSource? _bootCts;
+    private CancellationTokenSource? _checkCts;
+    private string? _busyText;
+    private bool _refreshingApps;
+    private DetectedApp[]? _detectedApps;
 
     public MainWindow(bool startInTray = false)
     {
@@ -78,9 +81,9 @@ public partial class MainWindow : Window
         _tray.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Right)
-                Dispatcher.Invoke(ShowTrayMenu);
+                Dispatcher.BeginInvoke(ShowTrayMenu);
             else if (e.Button == MouseButtons.Left)
-                Dispatcher.Invoke(RestoreWindow);
+                Dispatcher.BeginInvoke(RestoreWindow);
         };
 
         WhereTelegramImg.Source = LoadLogo("assets/logo_telegram.png");
@@ -97,13 +100,13 @@ public partial class MainWindow : Window
         TxtDirect.TextChanged += (_, _) => DirectPlaceholder.Visibility = string.IsNullOrEmpty(TxtDirect.Text) ? Visibility.Visible : Visibility.Collapsed;
 
         // Auto-refresh installed PC apps whenever user returns to the window
-        Activated += (_, _) => { if (!_webTab && _page == "home") RenderServices(); SyncArtLoop(); };
+        Activated += (_, _) => { _ = RefreshAppsAsync(); SyncArtLoop(); };
         Deactivated += (_, _) => SyncArtLoop();
         IsVisibleChanged += (_, _) => SyncArtLoop();
         _engine.ConnectionDropped += () => Dispatcher.BeginInvoke(UpdateHero);
 
         if (_startedInTray && _engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
-            _ = RunBootConnectAsync();
+            _ = RunConnectAsync(boot: true);
 
         Loaded += (_, _) =>
         {
@@ -138,12 +141,7 @@ public partial class MainWindow : Window
             connected: connected,
             statusLine: statusLine,
             onOpen: RestoreWindow,
-            onToggleProxy: () =>
-            {
-                CancelBootConnect();
-                if (_engine.Paused || !_engine.IsRunning) _ = RunConnectAsync();
-                else { _engine.Disconnect(); UpdateHero(); }
-            },
+            onToggleProxy: () => _ = ToggleConnectionAsync(),
             onQuit: () =>
             {
                 _exiting = true;
@@ -154,11 +152,19 @@ public partial class MainWindow : Window
         _trayMenu.Show();
     }
 
-    private void RestoreWindow()
+    internal void RestoreWindow()
     {
-        Show();
-        WindowState = WindowState.Normal;
-        Activate();
+        if (_exiting) return;
+        if (_trayMenu is { IsVisible: true }) _trayMenu.Close();
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        if (!Activate())
+        {
+            Topmost = true;
+            Topmost = false;
+            Activate();
+        }
+        Focus();
     }
 
     private string T(string ru, string en) => _ru ? ru : en;
@@ -598,14 +604,14 @@ public partial class MainWindow : Window
         RoutesHeading.Text = T("Какие сайты идут через прокси", "Sites that use the proxy");
         ExceptionsHeading.Text = T("Исключения и свои домены", "Exclusions & custom domains");
         RbAllTitle.Text = T("Все сайты, кроме исключений", "All sites except exclusions");
-        RbAllSub.Text = T("Правила ниже имеют приоритет", "Rules below take priority");
+        RbAllSub.Text = T("Игры и лаунчеры идут напрямую", "Games and launchers connect directly");
         RbSelTitle.Text = T("Только выбранные сервисы", "Selected services only");
         ModeSelSub.Text = T("ИИ, видео, соцсети и загрузчики", "AI, video, social media & downloaders");
         BypassTitle.Text = T("Российские сайты напрямую", "Bypass Russian sites");
         BypassSub.Text = T("Зоны .ru, .рф, .su и популярные сервисы", ".ru, .рф, .su and popular services");
-        ForceLabel.Text = T("Всегда через прокси", "Always proxy");
+        ForceLabel.Text = T("Через прокси, кроме исключений", "Proxy unless excluded");
         DirectLabel.Text = T("Всегда напрямую", "Always direct");
-        DomainsHint.Text = T("Домены через запятую. Поддомены включены.", "Comma-separated domains. Subdomains included.");
+        DomainsHint.Text = T("Домены через запятую. Прямые правила важнее.", "Separate with commas. Direct rules take priority.");
         BtnApplySettings.Content = T("Применить изменения", "Apply changes");
         ThemeLabel.Text = T("Оформление", "Theme");
         PreviewDarkLbl.Text = T("Тёмная", "Dark");
@@ -668,7 +674,7 @@ public partial class MainWindow : Window
         StatusDot.Fill = stateColor;
         StatusHalo.Fill = stateColor;
         StatusLabel.Foreground = stateColor;
-        StatusLabel.Text = _busy ? T("Проверяем…", "Checking…")
+        StatusLabel.Text = _busy ? (_busyText ?? T("Проверяем…", "Checking…"))
             : p is null || _engine.Paused ? T("Нет подключения", "Disconnected")
             : live ? (_engine.Routes.SystemProxy ? T("Прокси Windows", "Windows proxy") : T("Локальный прокси", "Local proxy"))
             : T("Не проверен", "Unverified");
@@ -709,8 +715,13 @@ public partial class MainWindow : Window
             IcoRefresh.Stroke = ink;
             BtnCheck.Visibility = _engine.Paused ? Visibility.Collapsed : Visibility.Visible;
         }
-        BtnConnect.IsEnabled = !_busy;
-        BtnCheck.IsEnabled = !_busy;
+        bool checking = _checkCts is { IsCancellationRequested: false };
+        if (checking) ConnectText.Text = T("Отключиться", "Disconnect");
+        BtnConnect.IsEnabled = !_busy || checking;
+        BtnCheck.IsEnabled = BtnForget.IsEnabled = BtnApplySettings.IsEnabled = !_busy;
+        ChkSystemProxy.IsEnabled = ChkTelegramProxy.IsEnabled = ChkDiscordVoice.IsEnabled = !_busy;
+        SecRoutes.IsEnabled = !_busy;
+        BtnApplySettings.Content = _busyText ?? T("Применить изменения", "Apply changes");
         DrawHeroArt();
         SyncArtLoop();
     }
@@ -959,6 +970,21 @@ public partial class MainWindow : Window
         };
     }
 
+    private async Task RefreshAppsAsync()
+    {
+        if (_refreshingApps) return;
+        _refreshingApps = true;
+        try
+        {
+            var apps = await Task.Run(() => ProxyEngine.DesktopApps.Select(ProxyEngine.DetectDesktopApp).ToArray());
+            if (_detectedApps is not null && _detectedApps.SequenceEqual(apps)) return;
+            _detectedApps = apps;
+            if (!_webTab) RenderServices();
+        }
+        catch (Exception ex) { Debug.WriteLine(ex.Message); }
+        finally { _refreshingApps = false; }
+    }
+
     private void RenderServices()
     {
         ServiceList.Children.Clear();
@@ -976,7 +1002,7 @@ public partial class MainWindow : Window
             for (int i = 0; i < apps.Length; i++)
             {
                 var app = apps[i];
-                var detected = ProxyEngine.DetectDesktopApp(app);
+                var detected = _detectedApps?[i] ?? new DetectedApp(null, null);
                 if (i > 0) ServiceList.Children.Add(new Border { Height = 1, Margin = new Thickness(54, 0, 14, 0), Background = border, Opacity = 0.7 });
 
                 var row = new Grid { Margin = new Thickness(12, 11, 12, 11), MinHeight = 44 };
@@ -1002,6 +1028,7 @@ public partial class MainWindow : Window
                     Foreground = isInstall ? accentFg : ink,
                     FontSize = 14
                 };
+                btn.IsEnabled = _detectedApps is not null;
                 btn.Click += (_, _) => _engine.OpenDesktopApp(app, detected);
                 Grid.SetColumn(btn, 2); row.Children.Add(btn);
                 ServiceList.Children.Add(row);
@@ -1109,20 +1136,10 @@ public partial class MainWindow : Window
         ProxyEngine.SetAutoStart(ChkAutoStart.IsChecked == true);
     }
 
-    private void WhereToggle_Changed(object sender, RoutedEventArgs e)
+    private async void WhereToggle_Changed(object sender, RoutedEventArgs e)
     {
-        if (_syncingToggles) return;
-        _engine.ApplyRoutes(new RoutingPrefs
-        {
-            SystemProxy = ChkSystemProxy.IsChecked == true,
-            TelegramProxy = ChkTelegramProxy.IsChecked == true,
-            DiscordVoice = ChkDiscordVoice.IsChecked == true,
-            Bypass = _engine.Routes.Bypass,
-            Selective = _engine.Routes.Selective,
-            Force = _engine.Routes.Force,
-            Direct = _engine.Routes.Direct,
-        });
-        UpdateHero();
+        if (_syncingToggles || _busy) return;
+        await ApplySettingsAsync(false);
     }
 
     private void BtnCopyLink_Click(object sender, RoutedEventArgs e)
@@ -1158,20 +1175,44 @@ public partial class MainWindow : Window
     private void LangRu_Click(object sender, RoutedEventArgs e) { _ru = true; _engine.SaveUi(_ru, _light); ApplyLanguage(); }
     private void LangEn_Click(object sender, RoutedEventArgs e) { _ru = false; _engine.SaveUi(_ru, _light); ApplyLanguage(); }
 
-    private void BtnApplySettings_Click(object sender, RoutedEventArgs e)
+    private async void BtnApplySettings_Click(object sender, RoutedEventArgs e) => await ApplySettingsAsync(true);
+
+    private async Task ApplySettingsAsync(bool includeDomains)
     {
-        _engine.ApplyRoutes(new RoutingPrefs
+        if (_busy) return;
+        var current = _engine.Routes;
+        var next = new RoutingPrefs
         {
             SystemProxy = ChkSystemProxy.IsChecked == true,
             TelegramProxy = ChkTelegramProxy.IsChecked == true,
             DiscordVoice = ChkDiscordVoice.IsChecked == true,
-            Bypass = ChkBypass.IsChecked == true,
-            Selective = RbSelective.IsChecked == true,
-            Force = TxtForce.Text.Trim(),
-            Direct = TxtDirect.Text.Trim(),
-        });
-        UpdateHero();
-        NavigateTo("home");
+            Bypass = includeDomains ? ChkBypass.IsChecked == true : current.Bypass,
+            Selective = includeDomains ? RbSelective.IsChecked == true : current.Selective,
+            Force = includeDomains ? TxtForce.Text.Trim() : current.Force,
+            Direct = includeDomains ? TxtDirect.Text.Trim() : current.Direct,
+        };
+        bool ok = await RunChangeAsync(() => _engine.ApplyRoutes(next), T("Применяем…", "Applying…"));
+        if (!ok)
+        {
+            _syncingToggles = true;
+            ChkSystemProxy.IsChecked = current.SystemProxy;
+            ChkTelegramProxy.IsChecked = current.TelegramProxy;
+            ChkDiscordVoice.IsChecked = current.DiscordVoice;
+            _syncingToggles = false;
+            System.Windows.MessageBox.Show(this, _error, "Relay", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        else if (includeDomains && _page == "settings" && _settingsTab == 1) NavigateTo("home");
+    }
+
+    private async Task<bool> RunChangeAsync(Action change, string status)
+    {
+        if (_busy) return false;
+        _busy = true; _busyText = status; _error = ""; UpdateHero();
+        try { await Task.Run(change); return true; }
+        catch (FormatException) { _error = T("Проверьте домены в правилах.", "Check the domains in your rules."); }
+        catch (Exception) { _error = T("Не удалось применить изменения.", "Could not apply changes."); }
+        finally { _busy = false; _busyText = null; UpdateHero(); }
+        return false;
     }
 
     private void TabApps_Click(object sender, RoutedEventArgs e) { _webTab = false; UpdateTabAppearance(); RenderServices(); }
@@ -1180,50 +1221,46 @@ public partial class MainWindow : Window
     private void TxtWebUrl_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Enter) _engine.OpenUrl(TxtWebUrl.Text); }
 
     private void ProxyTitle_Click(object sender, MouseButtonEventArgs e) { if (!_busy) OpenEditor(); }
-    private void BtnConnect_Click(object sender, RoutedEventArgs e)
-    {
-        if (_engine.Proxy is null) { OpenEditor(); return; }
-        CancelBootConnect();
-        if (_engine.Paused || !_engine.IsRunning) { _ = RunConnectAsync(); return; }
-        _engine.Disconnect(); _error = ""; UpdateHero();
-    }
-    private void BtnCheck_Click(object sender, RoutedEventArgs e) { CancelBootConnect(); _ = RunConnectAsync(); }
+    private async void BtnConnect_Click(object sender, RoutedEventArgs e) => await ToggleConnectionAsync();
+    private async void BtnCheck_Click(object sender, RoutedEventArgs e) => await RunConnectAsync();
 
-    private void CancelBootConnect()
+    private async Task ToggleConnectionAsync()
     {
-        try { _bootCts?.Cancel(); } catch { }
-        _bootCts = null;
+        if (_checkCts is not null)
+        {
+            _busyText = T("Отключаем…", "Disconnecting…");
+            _checkCts.Cancel();
+            UpdateHero();
+            return;
+        }
+        if (_busy) return;
+        if (_engine.Proxy is null) { RestoreWindow(); OpenEditor(); return; }
+        if (_engine.Paused || !_engine.IsRunning) await RunConnectAsync();
+        else await RunChangeAsync(_engine.Disconnect, T("Отключаем…", "Disconnecting…"));
     }
 
-    private async Task RunBootConnectAsync()
+    private async Task RunConnectAsync(bool boot = false)
     {
         if (_busy || _engine.Proxy is null) return;
-        CancelBootConnect();
-        var cts = new CancellationTokenSource();
-        _bootCts = cts;
+        using var cts = new CancellationTokenSource();
+        _checkCts = cts;
         _busy = true; _error = ""; UpdateHero();
         try
         {
-            await _engine.ConnectOnBootAsync(cts.Token);
+            await Task.Run(() => boot ? _engine.ConnectOnBootAsync(cts.Token)
+                                     : _engine.ConnectOrCheckAsync(externalCt: cts.Token));
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { _error = FriendlyError(ex); }
+        catch (Exception ex) { if (!cts.IsCancellationRequested) _error = FriendlyError(ex); }
         finally
         {
-            if (ReferenceEquals(_bootCts, cts)) _bootCts = null;
-            cts.Dispose();
-            _busy = false;
-            UpdateHero();
+            if (cts.IsCancellationRequested)
+            {
+                try { await Task.Run(_engine.Disconnect); }
+                catch { _error = T("Ошибка отключения.", "Disconnect failed."); }
+            }
+            _checkCts = null;
+            _busy = false; _busyText = null; UpdateHero();
         }
-    }
-
-    private async Task RunConnectAsync()
-    {
-        if (_busy) return;
-        _busy = true; _error = ""; UpdateHero();
-        try { await _engine.ConnectOrCheckAsync(); }
-        catch (Exception ex) { _error = FriendlyError(ex); }
-        finally { _busy = false; UpdateHero(); }
     }
 
     private string FriendlyError(Exception ex) => ex switch
@@ -1278,10 +1315,12 @@ public partial class MainWindow : Window
             DetectScheme(content);
         }
     }
-    private void BtnForget_Click(object sender, RoutedEventArgs e) { CancelBootConnect(); _engine.Forget(); EditorOverlay.Visibility = Visibility.Collapsed; _error = ""; UpdateHero(); }
+    private async void BtnForget_Click(object sender, RoutedEventArgs e)
+    {
+        if (await RunChangeAsync(_engine.Forget, T("Удаляем…", "Removing…"))) EditorOverlay.Visibility = Visibility.Collapsed;
+    }
     private async void BtnSave_Click(object sender, RoutedEventArgs e)
     {
-        CancelBootConnect();
         if (_busy) return;
         if (string.IsNullOrWhiteSpace(_inputValue))
         {
