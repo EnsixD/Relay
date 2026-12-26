@@ -1,7 +1,7 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-Setup-1.1.0.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.1/Relay-Setup-1.1.1.exe"><b>Windows</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/relay-ai-1.1.0-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
@@ -29,7 +29,13 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.1.0.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.1.1.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+
+Windows 1.1.1 uses a local PAC script for compatible clients. It leaves the manual system proxy disabled and no longer sets global HTTP_PROXY or HTTPS_PROXY variables. Restart launchers that inherited old proxy settings. Upgrading once selects **All sites except exclusions** with Russian bypass enabled. You can switch back to **Selected services only** in Settings → Routing. Custom lists are retained.
+
+Local destinations, known gaming domains and recognized game or launcher processes go direct. Russian zones and listed services also go direct when the bypass is enabled. Direct rules take precedence over forced proxy entries. These rules cover new requests from PAC-aware apps and the local HTTP/SOCKS listener. Apps with their own networking, unrecognized games and existing connections can behave differently.
+
+Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the Windows-specific client detection file is included. Check the packaged core with `dotnet run --project windows/tests -c Release -- windows/publish/relay-net.exe`.
 
 ### Arch Linux · x86-64
 
