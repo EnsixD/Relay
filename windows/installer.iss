@@ -1,5 +1,5 @@
 #define MyAppName "Relay"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Relay"
 #define MyAppExeName "Relay.exe"
 
@@ -31,6 +31,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+Source: "..\typography\raw\inter_tight_license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "publish\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,*.flag,*.tmp,*.key,*.p12,*.pem,*.dat,*.ipset"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\docs\Go-LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\docs\Go-dependencies.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

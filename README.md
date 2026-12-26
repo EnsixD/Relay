@@ -1,9 +1,9 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.1/Relay-Setup-1.1.1.exe"><b>Windows</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/Relay-1.1.0-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.1.0/relay-ai-1.1.0-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.0/Relay-Setup-1.2.0.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.0/Relay-1.2.0-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.0/relay-ai-1.2.0-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
@@ -17,7 +17,7 @@ Use one HTTP, HTTPS or SOCKS5 proxy for the services you choose. Windows, Linux 
   <img src="docs/light.png" width="46%" alt="Apps tab on Arch Linux in light mode">
 </p>
 
-Both screenshots show the **Apps** tab on Arch Linux. English and dark mode are the defaults. Open **Settings** to switch to Russian or the light theme. Your choices take effect immediately and stay on this device.
+The desktop layout keeps the connection to the left of the app catalogue. On Android, use the bottom bar to switch between Apps, Web, Rules and Settings. Open **Settings → Appearance** to change the theme, accent and language. Blue, mint, lavender, rose, amber and teal each have a light and a dark variant. These choices take effect immediately and stay on this device.
 
 ## Connections
 
@@ -29,9 +29,9 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.1.1.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.2.0.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
 
-Windows 1.1.1 uses a local PAC script for compatible clients. It leaves the manual system proxy disabled and no longer sets global HTTP_PROXY or HTTPS_PROXY variables. Restart launchers that inherited old proxy settings. Upgrading once selects **All sites except exclusions** with Russian bypass enabled. You can switch back to **Selected services only** in Settings → Routing. Custom lists are retained.
+Since 1.1.1, Relay for Windows uses a local PAC script for compatible clients. It leaves the manual system proxy disabled and no longer sets global HTTP_PROXY or HTTPS_PROXY variables. Restart launchers that inherited old proxy settings. Upgrading once selects **All sites except exclusions** with Russian bypass enabled. You can switch back to **Selected services only** in Settings → Routing. Custom lists are retained.
 
 Local destinations, known gaming domains and recognized game or launcher processes go direct. Russian zones and listed services also go direct when the bypass is enabled. Direct rules take precedence over forced proxy entries. These rules cover new requests from PAC-aware apps and the local HTTP/SOCKS listener. Apps with their own networking, unrecognized games and existing connections can behave differently.
 
@@ -39,10 +39,10 @@ Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the
 
 ### Arch Linux · x86-64
 
-Download `relay-ai-1.1.0-1-x86_64.pkg.tar.zst` from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
+Download `relay-ai-1.2.0-1-x86_64.pkg.tar.zst` from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-sudo pacman -U relay-ai-1.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U relay-ai-1.2.0-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from the application menu or run `relay-ai`. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
@@ -52,11 +52,11 @@ Open **Relay** from the application menu or run `relay-ai`. The desktop app uses
 Relay 1.1 uses native Kotlin and Compose. Install the signed APK and grant the system proxy permission from an authorized computer. Earlier builds require the original signing key to update in place. Save your proxy link before switching signing keys.
 
 ```sh
-adb install -r Relay-1.1.0-android.apk
+adb install -r Relay-1.2.0-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
-This optional permission allows changes to secure settings. Relay uses it for the Android HTTP proxy. Some manufacturers block the grant command. You can also install with `adb install -r -g Relay-1.1.0-android.apk` to grant all requested runtime and development permissions. Without ADB, use the displayed loopback HTTP address in Wi-Fi settings or use Telegram’s SOCKS5 integration.
+This optional permission allows changes to secure settings. Relay uses it for the Android HTTP proxy. Some manufacturers block the grant command. You can also install with `adb install -r -g Relay-1.2.0-android.apk` to grant all requested runtime and development permissions. Without ADB, use the displayed loopback HTTP address in Wi-Fi settings or use Telegram’s SOCKS5 integration.
 
 Open **Add proxy**, paste the link or import a text file and choose **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 

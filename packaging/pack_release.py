@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent if HERE.name == "packaging" else HERE.parent / "Relay"
 DIST = REPO.parent / "dist"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 RELEASE = f"Relay-{VERSION}"
 LINUX_EXEC_NAMES = {"Relay", "relay-net", "relay-net-arm64", "discord-voice-zapret.sh", "build.sh"}
 
@@ -60,7 +60,7 @@ def add_to_tar(tf: tarfile.TarFile, rel_path: str, prefix: str):
     data = src.read_bytes()
     name = src.name
     # Normalize text/script files to Unix LF line endings
-    if name not in {'relay-net', 'relay-net-arm64'} and src.suffix.lower() not in {'.png', '.ico', '.webp'}:
+    if name not in {'relay-net', 'relay-net-arm64'} and src.suffix.lower() not in {'.png', '.ico', '.webp', '.ttf'}:
         data = data.replace(b"\r\n", b"\n")
     info = tarfile.TarInfo(name=f"{prefix}/{rel_path}")
     info.size = len(data)
@@ -101,7 +101,7 @@ def build(stage):
 
     # Include only tracked documentation and icons. Never walk the working tree for binaries.
     resources = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "docs", "icons"], cwd=REPO
+        ["git", "ls-files", "-z", "--", "docs", "icons", "typography"], cwd=REPO
     ).decode().strip("\0").split("\0")
     files = LINUX_FILES + resources
     if len(files) != len(set(files)):
