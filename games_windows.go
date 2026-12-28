@@ -19,14 +19,18 @@ var tcpTable = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpT
 var owners struct {
 	sync.Mutex
 	buf      []byte
-	bySocket map[uint32]uint32
+	bySocket map[uint64]uint32
 	stamp    time.Time
 }
 
-func clientPID(source, listener int) uint32 {
+func clientPID(source *net.TCPAddr, listener int) uint32 {
+	ip := source.IP.To4()
+	if ip == nil || ip[0] != 127 {
+		return 0
+	}
 	owners.Lock()
 	defer owners.Unlock()
-	key := uint32(source)<<16 | uint32(listener)
+	key := uint64(binary.BigEndian.Uint32(ip))<<32 | uint64(source.Port)<<16 | uint64(listener)
 	if time.Since(owners.stamp) < 40*time.Millisecond && owners.bySocket[key] != 0 {
 		return owners.bySocket[key]
 	}
@@ -47,14 +51,15 @@ func clientPID(source, listener int) uint32 {
 		size = uint32(len(owners.buf))
 	}
 	if owners.bySocket == nil {
-		owners.bySocket = make(map[uint32]uint32)
+		owners.bySocket = make(map[uint64]uint32)
 	}
 	clear(owners.bySocket)
 	rows := owners.buf[4:]
 	for n := binary.LittleEndian.Uint32(owners.buf); n > 0 && len(rows) >= 24; n-- {
 		if binary.LittleEndian.Uint32(rows) == 5 && rows[4] == 127 && binary.BigEndian.Uint32(rows[12:]) == 0x7f000001 {
 			pair := uint32(binary.BigEndian.Uint16(rows[8:]))<<16 | uint32(binary.BigEndian.Uint16(rows[16:]))
-			owners.bySocket[pair] = binary.LittleEndian.Uint32(rows[20:])
+			key := uint64(binary.BigEndian.Uint32(rows[4:]))<<32 | uint64(pair)
+			owners.bySocket[key] = binary.LittleEndian.Uint32(rows[20:])
 		}
 		rows = rows[24:]
 	}
@@ -68,7 +73,7 @@ func windowsGameClient(c net.Conn) bool {
 	if !ok || !ok2 || !remote.IP.IsLoopback() {
 		return false
 	}
-	pid := clientPID(remote.Port, local.Port)
+	pid := clientPID(remote, local.Port)
 	if pid == 0 {
 		return false
 	}
@@ -79,5 +84,5 @@ func windowsGameClient(c net.Conn) bool {
 	defer windows.CloseHandle(h)
 	buf := make([]uint16, 1024)
 	size := uint32(len(buf))
-	return windows.QueryFullProcessImageName(h, 0, &buf[0], &size) == nil && gameImage(windows.UTF16ToString(buf[:size]))
+	return windows.QueryFullProcessImageName(h, 0, &buf[0], &size) == nil && gameExecutable(windows.UTF16ToString(buf[:size]))
 }

@@ -3,10 +3,14 @@
 package main
 
 import (
+	"bufio"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +27,7 @@ func init() {
 
 // Query one client socket by its original four-tuple, including the pre-NAT
 // destination. A source port alone can be shared by unrelated applications.
-func clientInode(src, dst netip.AddrPort) uint32 {
+func diagInode(src, dst netip.AddrPort) uint32 {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
 	if err != nil {
 		return 0
@@ -60,18 +64,86 @@ func clientInode(src, dst netip.AddrPort) uint32 {
 	return binary.NativeEndian.Uint32(msg[68:])
 }
 
+// Some sandboxes deny SOCK_DIAG. /proc/net/tcp uses native-endian
+// 32-bit words even for IPv6; never decide by the source port alone.
+func procAddress(addr netip.AddrPort) string {
+	var s strings.Builder
+	for b := addr.Addr().AsSlice(); len(b) >= 4; b = b[4:] {
+		fmt.Fprintf(&s, "%08X", binary.NativeEndian.Uint32(b))
+	}
+	fmt.Fprintf(&s, ":%04X", addr.Port())
+	return s.String()
+}
+
+func procInode(table io.Reader, src, dst netip.AddrPort, uid int) uint32 {
+	from, to, user := procAddress(src), procAddress(dst), strconv.Itoa(uid)
+	scanner := bufio.NewScanner(table)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) >= 10 && fields[1] == from && fields[2] == to && fields[3] == "01" && fields[7] == user {
+			inode, err := strconv.ParseUint(fields[9], 10, 32)
+			if err == nil {
+				return uint32(inode)
+			}
+		}
+	}
+	return 0
+}
+
+func clientInode(src, dst netip.AddrPort) uint32 {
+	src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
+	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
+	if !src.IsValid() || !dst.IsValid() || src.Addr().BitLen() != dst.Addr().BitLen() {
+		return 0
+	}
+	if inode := diagInode(src, dst); inode != 0 {
+		return inode
+	}
+	name := "/proc/self/net/tcp"
+	if src.Addr().Is6() {
+		name += "6"
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	return procInode(f, src, dst, os.Getuid())
+}
+
+func linuxGameProcess(base, exe string) bool {
+	switch filepath.Base(exe) {
+	case "wine", "wine64", "wine-preloader", "wine64-preloader", "wine-staging", "wine64-staging":
+		// comm is truncated at 15 bytes. Wine normally puts the complete DOS
+		// path in argv[0]. Do not inspect unrelated command line arguments.
+		if f, err := os.Open(base + "/cmdline"); err == nil {
+			arg, _ := bufio.NewReader(io.LimitReader(f, 4096)).ReadString(0)
+			f.Close()
+			if gameImage(strings.Trim(strings.TrimSuffix(arg, "\x00"), "\"")) {
+				return true
+			}
+		}
+		comm, _ := os.ReadFile(base + "/comm")
+		return gameImage(strings.TrimSpace(string(comm)))
+	}
+	return gameExecutable(strings.TrimSuffix(exe, " (deleted)"))
+}
+
 var games struct {
 	sync.Mutex
 	checked time.Time
+	lastPID string
 	dirs    []string
 }
 
 func gameDirs() []string {
 	games.Lock()
 	defer games.Unlock()
-	if time.Since(games.checked) < time.Second {
+	last, _ := os.ReadFile("/proc/sys/kernel/ns_last_pid")
+	if len(last) > 0 && games.lastPID == string(last) && time.Since(games.checked) < time.Second {
 		return games.dirs
 	}
+	games.lastPID = string(last)
 	games.dirs = nil
 	procs, _ := os.ReadDir("/proc")
 	for _, entry := range procs {
@@ -83,13 +155,7 @@ func gameDirs() []string {
 		if err != nil {
 			continue
 		}
-		if strings.Contains(exe, "/wine") {
-			// Wine's executable path points to the loader, not the game.
-			if comm, err := os.ReadFile(base + "/comm"); err == nil {
-				exe = strings.TrimSpace(string(comm))
-			}
-		}
-		if gameImage(exe) {
+		if linuxGameProcess(base, exe) {
 			games.dirs = append(games.dirs, base+"/fd")
 		}
 	}
@@ -111,7 +177,9 @@ func linuxGame(src, dst netip.AddrPort) bool {
 		fds, _ := os.ReadDir(dir)
 		for _, fd := range fds {
 			if target, _ := os.Readlink(dir + "/" + fd.Name()); target == socket {
-				return true
+				base := filepath.Dir(dir)
+				exe, err := os.Readlink(base + "/exe")
+				return err == nil && linuxGameProcess(base, exe)
 			}
 		}
 	}

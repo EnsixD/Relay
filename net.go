@@ -437,8 +437,13 @@ func route(host string) string {
 	return routingOptions().route(host)
 }
 
+var domainDots = strings.NewReplacer("。", ".", "．", ".", "｡", ".")
+
 func (cfg *options) route(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	host = strings.TrimSuffix(domainDots.Replace(strings.ToLower(host)), ".")
+	if len(host) > 2 && host[0] == '[' && host[len(host)-1] == ']' && strings.Contains(host, ":") {
+		host = host[1:len(host)-1]
+	}
 	if !cfg.GameBypass && (host == "api.ipify.org" || host == "checkip.amazonaws.com") {
 		return "proxy"
 	}

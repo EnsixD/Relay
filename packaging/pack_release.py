@@ -26,6 +26,7 @@ LINUX_FILES = [
     "net.go",
     "games.go",
     "games_linux.go",
+    "games_linux_test.go",
     "games_socket_test.go",
     "transparent_linux.go",
     "transparent_linux_test.go",

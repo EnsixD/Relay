@@ -54,7 +54,7 @@ internal static class WindowsRouting
         var pac = $$"""
             var routes = {{JsonSerializer.Serialize(pacRules)}};
             function FindProxyForURL(url, host) {
-                host = host.toLowerCase().replace(/^\[|\]$|\.$/g, "");
+                host = host.toLowerCase().replace(/[\u3002\uff0e\uff61]/g, ".").replace(/^\[|\]$|\.$/g, "");
                 if (/{{Local}}/.test(host)) return "DIRECT";
                 for (var i = 0; i < routes.length; i++) {
                     var name = host;

@@ -22,8 +22,12 @@ func TestClientPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
-	got := clientPID(peer.RemoteAddr().(*net.TCPAddr).Port, peer.LocalAddr().(*net.TCPAddr).Port)
+	remote := peer.RemoteAddr().(*net.TCPAddr)
+	got := clientPID(remote, peer.LocalAddr().(*net.TCPAddr).Port)
 	if int(got) != os.Getpid() {
 		t.Fatalf("socket owner %d, want %d", got, os.Getpid())
+	}
+	if clientPID(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 2), Port: remote.Port}, peer.LocalAddr().(*net.TCPAddr).Port) != 0 {
+		t.Fatal("matched another loopback address")
 	}
 }

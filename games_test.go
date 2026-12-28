@@ -13,6 +13,10 @@ func TestGameImage(t *testing.T) {
 		"C:\\Program Files\\Epic Games\\Launcher\\helper.exe":  true,
 		"D:\\GamesBackup\\chrome.exe":                          false, "C:\\Tools\\steamtools.exe": false,
 		"C:\\Programs\\Discord\\Discord.exe": false,
+		"D:\\Games\\chrome.exe":              false, "C:\\Games\\tools\\Discord.exe": false,
+		"C:\\Custom\\WargamingGameCenter.exe": true, "C:\\Tools\\EAlauncher.exe": true,
+		"/opt/war thunder/linux64/aces": true, "/opt/gamecenter/readme": false,
+		"/usr/bin/java": false, "/usr/local/bin/launcher.exe": false,
 	} {
 		if gameImage(path) != want {
 			t.Errorf("wrong detection: %s", path)
