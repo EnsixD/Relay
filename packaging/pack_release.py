@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent if HERE.name == "packaging" else HERE.parent / "Relay"
 DIST = REPO.parent / "dist"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 RELEASE = f"Relay-{VERSION}"
 LINUX_EXEC_NAMES = {"Relay", "relay-net", "relay-net-arm64", "discord-voice-zapret.sh", "build.sh"}
 

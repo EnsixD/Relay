@@ -477,7 +477,7 @@
                                         </Grid>
                                     </Border>
                                 </Border>
-                                <TextBlock x:Name="VersionFooter" HorizontalAlignment="Center" Text="Relay 1.2.1" FontSize="13" Opacity="0.7" Margin="5,0,0,0"/>
+                                <TextBlock x:Name="VersionFooter" HorizontalAlignment="Center" Text="Relay 1.2.2" FontSize="13" Opacity="0.7" Margin="5,0,0,0"/>
                             </StackPanel>
                         </StackPanel>
                     </ScrollViewer>

@@ -233,7 +233,7 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {},i
                 }
                 Heading(s.t("Язык","Language"))
                         Group { Segments(listOf("English","Русский"),if(s.ru)1 else 0) {m.appearance(ru=it==1)} }
-                        Text("Relay 1.2.1",Modifier.align(Alignment.CenterHorizontally),color=p.muted,fontSize=12.sp)
+                        Text("Relay 1.2.2",Modifier.align(Alignment.CenterHorizontally),color=p.muted,fontSize=12.sp)
                     }
                 }
             }
