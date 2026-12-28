@@ -78,7 +78,7 @@ final class LocalProxy implements Closeable {
         checkSockets.clear();
     }
     synchronized void configure(JSONObject p,Routes r){
-        boolean changed=proxy!=p||routes!=r;
+        boolean changed=proxy!=p;
         proxy=p;routes=r;
         if(changed){
             tierLocked=false;

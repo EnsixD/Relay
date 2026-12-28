@@ -115,7 +115,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             engine.refreshExclusions(app)
             if(!current.busy) {
                 var latest=snapshot()
-                if(latest.running && !latest.paused && latest.rules.system && !latest.active && SystemProxy.canApply(app)) {
+                if(latest.running && !latest.paused && latest.rules.system && !latest.active && SystemProxy.canApply(app, latest.rules.excluded.isNotEmpty())) {
                     engine.syncSystem(app)
                     val end = SystemClock.elapsedRealtime()+700
                     while(!latest.active && SystemClock.elapsedRealtime()<end) { delay(70); latest=snapshot() }
@@ -161,7 +161,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             } else null
             val result = runCatching { withContext(Dispatchers.IO) {
                 val data = try { job() } finally { snapshot() }
-                if(current.rules.system && SystemProxy.canApply(app) && current.running && !current.active) {
+                if(current.rules.system && SystemProxy.canApply(app, current.rules.excluded.isNotEmpty()) && current.running && !current.active) {
                     val end = SystemClock.elapsedRealtime()+1000
                     while(!current.active && SystemClock.elapsedRealtime()<end) { delay(70);snapshot() }
                 }
@@ -245,7 +245,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 install -> Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id="+item!!.pkg))
                 telegram -> Intent(Intent.ACTION_VIEW,Uri.parse(engine.telegramUrl())).setPackage(pkg)
                 web -> {
-                    if(!s.active && !SystemProxy.active(app,s.port)){
+                    if(!s.rules.system || !engine.systemActive(app)){
                         notice(s.t("Включите прокси Android в настройках Relay.","Enable Android proxy in Relay settings."));return
                     }
                     val url=address.ifBlank { item!!.url }.trim()

@@ -15,7 +15,7 @@ import java.io.IOException;
  */
 public class ProxyVpnService extends VpnService {
     private static final String ACTION_APPLY = "ru.relay.app.VPN_APPLY";
-    private static final String ACTION_STOP = "ru.relay.app.VPN_STOP";
+    private static int revision;
     private static final String EXTRA_PORT = "port";
     private static final Object LOCK = new Object();
 
@@ -50,22 +50,35 @@ public class ProxyVpnService extends VpnService {
         return port > 0 && tun != null && activePort == port;
     }
 
+    static boolean matches(int port, org.json.JSONArray apps) {
+        synchronized (LOCK) {
+            if (!isActive(port) || activeApps.size() != (apps == null ? 0 : apps.length())) return false;
+            for (int i = 0; i < activeApps.size(); i++)
+                if (!activeApps.get(i).equals(apps.optString(i))) return false;
+            return true;
+        }
+    }
+
     public static boolean start(Context c, int port, java.util.ArrayList<String> apps) {
         if (!prepared(c) || port <= 0) return false;
-        if (isActive(port) && activeApps.equals(apps)) return true;
-        Intent intent = new Intent(c, ProxyVpnService.class)
-            .setAction(ACTION_APPLY)
-            .putStringArrayListExtra("apps", apps).putExtra(EXTRA_PORT, port);
-        try {
-            c.startService(intent);
-            return true;
-        } catch (IllegalStateException bgRestricted) {
-            return false;
+        synchronized (LOCK) {
+            // Cancel older queued starts, including an A -> B -> A change.
+            int request = ++revision;
+            if (isActive(port) && activeApps.equals(apps)) return true;
+            Intent intent = new Intent(c, ProxyVpnService.class)
+                .setAction(ACTION_APPLY).putExtra("revision", request)
+                .putStringArrayListExtra("apps", apps).putExtra(EXTRA_PORT, port);
+            try {
+                return c.startService(intent) != null;
+            } catch (IllegalStateException | SecurityException bgRestricted) {
+                return false;
+            }
         }
     }
 
     public static void stop(Context c) {
         synchronized (LOCK) {
+            revision++;
             closeTunLocked();
             ProxyVpnService svc = instance;
             if (svc != null) {
@@ -88,6 +101,7 @@ public class ProxyVpnService extends VpnService {
 
     private static void closeTunLocked() {
         activePort = 0;
+        activeApps = java.util.Collections.emptyList();
         ParcelFileDescriptor current = tun;
         tun = null;
         if (current != null) {
@@ -104,18 +118,13 @@ public class ProxyVpnService extends VpnService {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            synchronized (LOCK) { closeTunLocked(); }
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
         int port = intent == null ? 0 : intent.getIntExtra(EXTRA_PORT, 0);
-        if (port <= 0 || !supported()) {
-            synchronized (LOCK) { closeTunLocked(); }
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
         synchronized (LOCK) {
+            if (!ACTION_APPLY.equals(action) || port <= 0 || !supported() ||
+                    intent.getIntExtra("revision", -1) != revision) {
+                if (tun == null) stopSelf(startId);
+                return START_NOT_STICKY;
+            }
             java.util.ArrayList<String> apps = intent.getStringArrayListExtra("apps");
             if (apps == null) apps = new java.util.ArrayList<>();
             if (tun != null && activePort == port && apps.equals(activeApps)) {
@@ -167,7 +176,12 @@ public class ProxyVpnService extends VpnService {
 
     @Override
     public void onRevoke() {
-        synchronized (LOCK) { closeTunLocked(); }
+        synchronized (LOCK) {
+            if (instance == this) {
+                revision++;
+                closeTunLocked();
+            }
+        }
         stopSelf();
         super.onRevoke();
     }
@@ -175,8 +189,10 @@ public class ProxyVpnService extends VpnService {
     @Override
     public void onDestroy() {
         synchronized (LOCK) {
-            closeTunLocked();
-            if (instance == this) instance = null;
+            if (instance == this) {
+                closeTunLocked();
+                instance = null;
+            }
         }
         super.onDestroy();
     }

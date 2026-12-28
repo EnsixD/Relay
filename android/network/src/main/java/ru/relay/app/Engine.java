@@ -22,7 +22,7 @@ final class Engine {
     private volatile String lastIp="";
     private volatile long lastMs;
     private String secret;
-    void abortCheck(){
+    synchronized void abortCheck(){
         LocalProxy c=checking;
         checking=null;
         if(c!=null)c.abortCheck();
@@ -150,12 +150,16 @@ final class Engine {
         syncService(c);
     }
     boolean wantsService(){return proxy!=null&&!paused()&&(telegram()||prefs.optBoolean("system"));}
+    boolean systemActive(Context c){
+        return local!=null && !paused() && prefs.optBoolean("system") &&
+                SystemProxy.active(c,port,prefs.optJSONArray("excluded"));
+    }
     synchronized void syncSystem(Context c){
         if(local!=null&&wantsService()&&prefs.optBoolean("system"))
             SystemProxy.apply(c,local.port(),prefs.optJSONArray("excluded"));
         else SystemProxy.release(c);
     }
-    void syncService(Context c){
+    synchronized void syncService(Context c){
         if(wantsService()){
             ProxyService.start(c);
             if(local!=null)syncSystem(c);
@@ -188,47 +192,46 @@ final class Engine {
         return local.port();
     }
     JSONObject check(Context c,JSONObject proposed)throws Exception{
-        if(routes==null)routes=loadRoutes(c,prefs);
-        LocalProxy.CheckResult res;
-        if(proposed!=null){
-            LocalProxy trial=new LocalProxy(proposed,routes,0,secret,c.getApplicationInfo().nativeLibraryDir);
-            boolean adopted=false;
-            try{
-                checking=trial;
-                try{res=trial.check();}
-                finally{checking=null;}
-                int nextPort=port==0?trial.port():port;
-                save(proposed,nextPort);
-                port=nextPort;
-                disk.edit().putBoolean("paused",false).commit();
-                proxy=proposed;
-                if(local!=null){
-                    local.configure(proxy,routes);
-                }else if(nextPort==trial.port()){
-                    local=trial;
-                    adopted=true;
-                }
-                if(!adopted){
-                    ensure(c);
-                    LocalProxy active=local;
-                    if(active!=null)active.takeWarmCore(trial);
-                }
-            }finally{
-                if(!adopted)trial.close();
+        LocalProxy target;
+        synchronized(this){
+            if(checking!=null)throw new IllegalStateException("busy");
+            if(routes==null)routes=loadRoutes(c,prefs);
+            if(proposed==null){
+                ensure(c);
+                syncService(c);
+                target=local;
+            }else{
+                target=new LocalProxy(proposed,routes,0,secret,c.getApplicationInfo().nativeLibraryDir);
             }
-        }else{
-            ensure(c);
-            syncService(c);
-            LocalProxy target=local;
             checking=target;
-            // A failed IP probe must not silently disable the configured system proxy.
-            try{res=target.check();}
-            finally{checking=null;}
         }
-        lastIp=res.ip;
-        lastMs=res.ms;
-        if(proposed!=null)syncService(c);
-        return new JSONObject().put("ip",res.ip).put("ms",res.ms);
+        try{
+            LocalProxy.CheckResult res=target.check();
+            synchronized(this){
+                // A notification disconnect or cancelled import wins over a late probe.
+                if(checking!=target)throw new java.io.InterruptedIOException("cancelled");
+                if(proposed!=null){
+                    int nextPort=port==0?target.port():port;
+                    save(proposed,nextPort);
+                    port=nextPort;
+                    disk.edit().putBoolean("paused",false).apply();
+                    proxy=proposed;
+                    if(local==null&&nextPort==target.port())local=target;
+                    ensure(c);
+                    local.configure(proxy,routes);
+                    local.takeWarmCore(target);
+                    syncService(c);
+                }
+                lastIp=res.ip;
+                lastMs=res.ms;
+                return new JSONObject().put("ip",res.ip).put("ms",res.ms);
+            }
+        }finally{
+            synchronized(this){
+                if(checking==target)checking=null;
+                if(proposed!=null&&local!=target)target.close();
+            }
+        }
     }
     JSONObject reconnect(Context c)throws Exception{
         if(proxy==null)throw new IllegalStateException();
@@ -249,6 +252,7 @@ final class Engine {
         if(c!=null&&local!=null&&wantsService()&&prefs.optBoolean("system"))syncSystem(c);
     }
     synchronized void stop(){
+        abortCheck();
         if(local!=null)local.close();
         local=null;
         lastIp="";
@@ -261,7 +265,7 @@ final class Engine {
         secret=UUID.randomUUID().toString();proxy=null;port=0;
     }
     JSONObject state(Context c,JSONObject result)throws Exception{
-        result.put("permitted",SystemProxy.permitted(c)).put("systemActive",local!=null&&SystemProxy.active(c,port))
+        result.put("permitted",SystemProxy.permitted(c)).put("systemActive",systemActive(c))
               .put("vpnSupported",ProxyVpnService.supported()).put("vpnPrepared",ProxyVpnService.prepared(c))
               .put("vpnActive",local!=null&&ProxyVpnService.isActive(port))
               .put("packageName",c.getPackageName())
