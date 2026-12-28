@@ -29,7 +29,63 @@ foreach (string bad in new[] {"", "file:///C:/test", "custom://host", "https://u
 }
 Console.WriteLine("PASS ownership, Firefox and URL checks");
 
-// No registry writes or external connections. Use WinHTTP's real PAC evaluator
+// Test against a unique throwaway tree. No calls to WinINet setters, real
+// Internet Settings, user environment or Relay's actual DPAPI lease.
+var sandbox = @"Software\RelayLeaseTest-" + Guid.NewGuid().ToString("N");
+var snapshot = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".dat");
+try
+{
+    using var root = Registry.CurrentUser.CreateSubKey(sandbox);
+    using var web = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    using var blobs = web.CreateSubKey("Connections");
+    using var env = root.CreateSubKey("Environment");
+    void ApplyTest(int p)
+    {
+        string url = $"http://127.0.0.1:{p}/proxy.pac?v=test";
+        ProxyLease.Apply(snapshot, p, url, () =>
+        {
+            web.SetValue("ProxyServer", $"127.0.0.1:{p}");
+            web.SetValue("AutoConfigURL", url);
+            web.SetValue("ProxyEnable", 1);
+            web.SetValue("ProxyOverride", "<local>");
+            blobs.SetValue("DefaultConnectionSettings", new byte[] { 4, 2 });
+            foreach (var name in ProxyLease.EnvironmentNames)
+                env.SetValue(name, name == "NO_PROXY" ? "localhost,127.0.0.1,::1,.local" : $"http://127.0.0.1:{p}");
+        }, root);
+    }
+    ApplyTest(44111);
+    ApplyTest(44112);
+    if (!ProxyLease.Release(snapshot, root) || ProxyLease.Release(snapshot, root) ||
+        web.ValueCount + blobs.ValueCount + env.ValueCount != 0) throw new Exception("Clean disconnect");
+    web.SetValue("ProxyEnable", 0);
+    web.SetValue("ProxyServer", "old:81");
+    web.SetValue("AutoConfigURL", "https://previous.example/proxy.pac");
+    blobs.SetValue("DefaultConnectionSettings", new byte[] { 9, 8, 7 });
+    env.SetValue("HTTP_PROXY", "%TEST_HOST%:128", RegistryValueKind.ExpandString);
+    ApplyTest(44111);
+    env.SetValue("HTTPS_PROXY", "http://other:3128");
+    ProxyLease.Release(snapshot, root);
+    if (web.GetValue("ProxyEnable") is not 0 || web.GetValue("ProxyServer") as string != "old:81" ||
+        web.GetValue("AutoConfigURL") as string != "https://previous.example/proxy.pac" ||
+        blobs.GetValue("DefaultConnectionSettings") is not byte[] previous || !previous.SequenceEqual(new byte[] { 9, 8, 7 }) ||
+        ProxyLease.Entry.Read(env, "HTTP_PROXY") != new ProxyLease.Entry(RegistryValueKind.ExpandString, "%TEST_HOST%:128") ||
+        env.GetValue("HTTPS_PROXY") as string != "http://other:3128") throw new Exception("Previous settings lost");
+    ApplyTest(44111);
+    web.SetValue("ProxyServer", "other:3128");
+    ProxyLease.Release(snapshot, root);
+    if (web.GetValue("ProxyServer") as string != "other:3128" || web.GetValue("ProxyEnable") is not 1 ||
+        web.GetValue("AutoConfigURL") as string != "https://previous.example/proxy.pac")
+        throw new Exception("External manual takeover");
+    Console.WriteLine("PASS isolated registry disconnect, port switch, restore, takeover and repeated release");
+}
+finally
+{
+    Registry.CurrentUser.DeleteSubKeyTree(sandbox, false);
+    File.Delete(snapshot);
+    File.Delete(snapshot + ".tmp");
+}
+
+// No external connections. Use WinHTTP's real PAC evaluator
 // and the packaged Go executable, including its managed reconfiguration protocol.
 var exe = Path.GetFullPath(args.Single());
 using var socket = new TcpListener(IPAddress.Loopback, 0);
@@ -71,10 +127,13 @@ try
             "lgc.lesta.ru", "auth.lesta.games", "www.lestagames.com", "korabli.su", "tanksblitz.ru", "vkplay.live", "app.vkplay.com",
             "cdn.epicgames.com", "warface.com", "auth.riotgames.com", "example.net", "foo.example.net", "force.localtest",
             "localhost", "myhost", "test.local", "10.1.1.1", "172.31.0.1", "192.168.9.9", "127.0.0.1", "::1", "fd01::2",
-            "xn--e1afmkfd.com", "пример.com"
+            "xn--e1afmkfd.com", "пример.com", "client.riotcdn.net", "blzddist1-a.akamaihd.net",
+            "api.minecraft-services.net", "epicgames-download1.akamaized.net"
         ];
-        string[] russian = ["news.ya.ru", "vk.com", "ya.ru", "test.su", "xn--e1afmkfd.xn--p1ai", "yastatic.net"];
+        string[] russian = ["news.ya.ru", "vk.com", "ya.ru", "test.su", "xn--e1afmkfd.xn--p1ai", "yastatic.net",
+                            "Yandex.Cloud.", "img.wildberries.com", "x.tatar", "cdn.ozon.global", "static.vk.company"];
         string[] rest = ["tanki.su.example.com", "notsteamcommunity.com", "notlesta.games", "vkplay.com.example",
+                         "yandex.cloud.example", "notriotcdn.net", "other.akamaized.net", "googleapis.com",
                          "random.akamaihd.net", "example.com", "1.1.1.1", "2606:4700:4700::1111"];
         var cases = new Dictionary<string, bool>();
         foreach (var host in direct) cases.Add(host, false);

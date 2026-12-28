@@ -194,6 +194,7 @@ public partial class MainWindow : Window
         if (_busy) return false;
         _busy = true; _busyText = status; _error = ""; UpdateHero();
         try { await Task.Run(change); return true; }
+        catch (ProxyEngine.ProxyReleaseException) { _error = T("Не удалось вернуть настройки прокси Windows. Повторите отключение.", "Could not restore the Windows proxy. Try disconnecting again."); }
         catch (FormatException) { _error = T("Проверьте домены в правилах.", "Check the domains in your rules."); }
         catch (Exception) { _error = T("Не удалось применить изменения.", "Could not apply changes."); }
         finally { _busy = false; _busyText = null; UpdateHero(); }

@@ -53,12 +53,12 @@ internal sealed class ProxyLease
     public int Port { get; set; }
     public string? PacUrl { get; set; }
 
-    private static Dictionary<string, Entry?> Snapshot()
+    private static Dictionary<string, Entry?> Snapshot(RegistryKey root)
     {
         var result = new Dictionary<string, Entry?>();
         foreach (var (path, names) in Groups)
         {
-            using var key = Registry.CurrentUser.OpenSubKey(path);
+            using var key = root.OpenSubKey(path);
             foreach (var name in names) result[name] = Entry.Read(key, name);
         }
         return result;
@@ -94,17 +94,18 @@ internal sealed class ProxyLease
         };
     }
 
-    internal static void Apply(string path, int port, string pacUrl, Action set)
+    internal static void Apply(string path, int port, string pacUrl, Action set, RegistryKey? root = null)
     {
+        root ??= Registry.CurrentUser;
         var lease = Load(path) ?? new();
         // An older version may have crashed while a manual proxy and global
         // environment variables were leased. Restore only values it still owns.
         if (lease.Port > 0 && lease.PacUrl is null)
         {
-            Release(path);
+            Release(path, root);
             lease = new();
         }
-        var current = Snapshot();
+        var current = Snapshot(root);
         foreach (var (name, value) in current)
         {
             if (!lease.Applied.TryGetValue(name, out var saved) || saved != value || !lease.Owns(name, current))
@@ -117,21 +118,24 @@ internal sealed class ProxyLease
         try { set(); }
         finally
         {
-            lease.Applied = Snapshot();
+            lease.Applied = Snapshot(root);
             lease.Save(path);
         }
     }
 
-    internal static bool Release(string path)
+    internal static bool Release(string path, RegistryKey? root = null)
     {
+        root ??= Registry.CurrentUser;
         var lease = Load(path);
         if (lease is null) return false;
-        var current = Snapshot();
-        foreach (var (group, names) in Groups)
+        var current = Snapshot(root);
+        // Restore the two ownership markers last. If a write fails earlier,
+        // another attempt can still recognize the connection and its settings.
+        foreach (var (group, names) in Groups.Reverse())
         {
-            using var key = Registry.CurrentUser.OpenSubKey(group, writable: true);
+            using var key = root.OpenSubKey(group, writable: true);
             if (key is null) continue;
-            foreach (var name in names)
+            foreach (var name in names.OrderBy(n => n is "ProxyServer" or "AutoConfigURL"))
             {
                 if (!lease.Owns(name, current) || !lease.Previous.TryGetValue(name, out var previous)) continue;
                 var value = Entry.Read(key, name);
@@ -139,10 +143,25 @@ internal sealed class ProxyLease
                 {
                     if (value != expected || previous == value) continue;
                 }
-                else if (group == "Environment" && value?.Value != $"http://127.0.0.1:{lease.Port}") continue;
+                else if (group == "Environment" && value?.Value !=
+                    (name == "NO_PROXY" ? "localhost,127.0.0.1,::1,.local" : $"http://127.0.0.1:{lease.Port}")) continue;
                 if (previous is null) key.DeleteValue(name, false);
                 else previous.Restore(key, name);
             }
+        }
+        var after = Snapshot(root);
+        foreach (var name in new[] { "ProxyServer", "AutoConfigURL" }.Concat(EnvironmentNames))
+        {
+            if (!lease.Previous.TryGetValue(name, out var previous) || previous == after[name]) continue;
+            string? owned = name switch
+            {
+                "ProxyServer" => $"127.0.0.1:{lease.Port}",
+                "AutoConfigURL" => lease.PacUrl,
+                "NO_PROXY" => null,
+                _ => $"http://127.0.0.1:{lease.Port}"
+            };
+            if (owned != null && after[name]?.Value == owned)
+                throw new IOException("Windows has not released the Relay proxy.");
         }
         File.Delete(path);
         return true;

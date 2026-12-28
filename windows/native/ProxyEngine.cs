@@ -815,10 +815,10 @@ public sealed class ProxyEngine
         }
         lock (_gate)
         {
+            SetSystemProxy(null);
             _paused = true;
             StopCoreUnsafe();
             StopWinwsUnsafe();
-            SetSystemProxy(null);
         }
         throw lastErr ?? new TimeoutException("Proxy server did not respond on boot.");
     }
@@ -828,8 +828,8 @@ public sealed class ProxyEngine
         lock (_gate)
         {
             CancelCheck();
+            SetSystemProxy(null, requireRelease: true);
             _paused = true;
-            SetSystemProxy(null);
             StopCoreUnsafe();
             StopWinwsUnsafe();
             LastIp = "";
@@ -843,7 +843,7 @@ public sealed class ProxyEngine
         lock (_gate)
         {
             CancelCheck();
-            SetSystemProxy(null);
+            SetSystemProxy(null, requireRelease: true);
             StopCoreUnsafe();
             StopWinwsUnsafe();
             _proxy = null;
@@ -876,7 +876,7 @@ public sealed class ProxyEngine
             {
                 if (live && policyChanged) SendRoutes(_core!, payload);
                 if (live && (previous.SystemProxy != routes.SystemProxy || (policyChanged && routes.SystemProxy)))
-                    SetSystemProxy(routes.SystemProxy ? _port : null);
+                    SetSystemProxy(routes.SystemProxy ? _port : null, requireRelease: true);
                 File.Move(temp, _routesPath, overwrite: true);
                 _routes = routes;
             }
@@ -1324,7 +1324,7 @@ public sealed class ProxyEngine
         }
     }
 
-    private void SetSystemProxy(int? port)
+    private void SetSystemProxy(int? port, bool requireRelease = false)
     {
         string lease = Path.Combine(_root, "native-system-lease.dat");
         try
@@ -1351,18 +1351,31 @@ public sealed class ProxyEngine
                 RemoveLegacyFirefoxOverride();
                 NotifySystemProxy();
             }
-            else if (ProxyLease.Release(lease))
+            else if (File.Exists(lease))
             {
-                NotifySystemProxy();
+                try
+                {
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        try { ProxyLease.Release(lease); break; }
+                        catch (Exception e) when (attempt < 2 && e is IOException or UnauthorizedAccessException)
+                        {
+                            Thread.Sleep(60 * (attempt + 1));
+                        }
+                    }
+                }
+                finally { NotifySystemProxy(); }
             }
             else if (_port > 0)
             {
-                // Older builds did not write a lease. An exact endpoint match is required.
+                // Older builds did not write a lease. A reused port by itself
+                // must never clear a proxy restored by the previous disconnect.
                 using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
                 if (key?.GetValue("ProxyServer") as string != $"127.0.0.1:{_port}" ||
                     key.GetValue("ProxyEnable") is not 1 ||
+                    key.GetValue("ProxyOverride") as string != LocalBypass ||
                     !string.IsNullOrEmpty(key.GetValue("AutoConfigURL") as string)) return;
-                ApplyWinInetPerConnectionProxy(null);
+                if (!ApplyWinInetPerConnectionProxy(null)) throw new IOException("Cannot clear the legacy Windows proxy.");
                 using var env = Registry.CurrentUser.OpenSubKey("Environment", writable: true);
                 foreach (var name in ProxyLease.EnvironmentNames)
                     if (env?.GetValue(name) as string == $"http://127.0.0.1:{_port}")
@@ -1374,8 +1387,11 @@ public sealed class ProxyEngine
         {
             AppendCoreLog("System proxy update failed: " + ex.GetType().Name);
             if (port is > 0) throw new IOException("Windows PAC configuration failed.", ex);
+            if (requireRelease) throw new ProxyReleaseException(ex);
         }
     }
+
+    internal sealed class ProxyReleaseException(Exception inner) : IOException("Could not restore the Windows proxy.", inner);
 
     public void ReleaseOnExit()
     {
