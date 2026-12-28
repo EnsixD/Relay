@@ -1,7 +1,6 @@
 <resources>
 <style name="RelayLaunch" parent="@style/Relay">
- <item name="android:windowSplashScreenBackground">#202629</item>
- <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
- <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+ <item name="android:windowSplashScreenBackground">@color/background</item>
+ <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>
 </style>
 </resources>

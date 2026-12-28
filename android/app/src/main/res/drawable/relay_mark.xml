@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="80" android:viewportHeight="80">
+    <!-- The sphere itself is centered at (40,40). The satellite lies on the -45 degree diagonal. -->
+    <path android:fillColor="#AABCF1" android:pathData="M11.0222,47.7646 A30,30 0 0,1 65.9808,25 C46,20 33,52.5 11.0222,47.7646 Z M14.0192,55 C34,60 47,27.5 68.9778,32.2354 A30,30 0 0,1 14.0192,55 Z M75,11.5 A6.5,6.5 0 1,1 62,11.5 A6.5,6.5 0 1,1 75,11.5 Z"/>
+</vector>

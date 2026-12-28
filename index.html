@@ -11,163 +11,70 @@
 <script src="locale.js"></script>
 </head>
 <body>
-<div id="entrance" aria-hidden="true">
-  <div class="entrance-bg">
-    <span class="entrance-title">Relay</span>
-  </div>
-  <svg class="entrance-logo" viewBox="0 0 64 64" fill="none">
-    <rect width="64" height="64" rx="18" fill="#9dbfff"/>
-    <path class="draw d1" d="M13 44L26 21c3-5 8-6 13-6h10" stroke="#0f1d36" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
-    <path class="draw d2" d="M24 49l13-23h13" stroke="#0f1d36" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
-    <path class="draw d3" d="M38 49l12-21" stroke="#0f1d36" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
-  </svg>
-</div>
-
-<header>
-  <div id="homeHead">
-    <img src="relay.svg" width="30" height="30" alt=""><b>Relay</b>
-  </div>
-  <div id="subHead" hidden>
-    <button id="backBtn" aria-label="Назад" data-icon="back"></button>
-    <b id="subTitle">Настройки</b>
-  </div>
-  <button id="prefs" aria-label="Настройки" title="Настройки" data-icon="prefs"></button>
-  <button id="help" aria-label="Как пользоваться" title="Как пользоваться" data-icon="help"></button>
-  <i></i>
-  <button id="min" aria-label="Свернуть" data-icon="minus"></button>
-  <button id="close" aria-label="Закрыть" data-icon="close"></button>
-</header>
-
-<div id="pages">
-  <!-- PAGE 1: HOME -->
-  <main id="homePage" class="page active">
-    <aside class="connection-pane">
-    <section id="panel">
-      <div class="relay-art" aria-hidden="true">
-        <div class="circuits"><div class="wavefront"></div><div class="wavefront echo"></div></div>
-        <svg class="stack" viewBox="0 0 248 168" fill="none">
-          <defs>
-            <radialGradient id="halo" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#558dff" stop-opacity=".28"/>
-              <stop offset="100%" stop-color="#558dff" stop-opacity="0"/>
-            </radialGradient>
-            <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
-              <stop stop-color="#6d82a2"/><stop offset=".5" stop-color="#344661"/><stop offset="1" stop-color="#25354e"/>
-            </linearGradient>
-            <linearGradient id="edges" x1="0" y1=".5" x2="1" y2=".5">
-              <stop stop-color="#50688b"/><stop offset=".07" stop-color="#2b3c58"/><stop offset=".43" stop-color="#465977"/>
-              <stop offset=".5" stop-color="#7188ac"/><stop offset=".58" stop-color="#2e405e"/><stop offset=".94" stop-color="#1a2539"/><stop offset="1" stop-color="#495d7d"/>
-            </linearGradient>
-            <linearGradient id="lid" x1="0" y1="0" x2="1" y2="1">
-              <stop stop-color="#ebf4ff"/><stop offset=".5" stop-color="#9ec0fc"/><stop offset="1" stop-color="#638ed5"/>
-            </linearGradient>
-            <linearGradient id="neon" x1="0" y1="0" x2="1" y2="1">
-              <stop stop-color="#f1ffff"/><stop offset=".55" stop-color="#5dffff"/><stop offset="1" stop-color="#1ccafd"/>
-            </linearGradient>
-            <path id="face" d="M-51 -4 -9 -25 Q0 -29 9 -25 L51 -4 Q59 0 51 4 L9 25 Q0 29 -9 25 L-51 4 Q-59 0 -51 -4Z"/>
-            <g id="blade">
-              <path d="M-55 0v9q0 2 4 4l42 21q9 4 18 0l42-21q4-2 4-4V0" fill="url(#edges)" stroke="#9ec6ff" stroke-opacity=".62" stroke-width=".85"/>
-              <use href="#face" fill="url(#glass)" stroke="#9ec6ff" stroke-opacity=".82" stroke-width="1.05"/>
-              <path class="led" d="M-43 13 -23 23M14 26l4-2m4-2 4-2m4-2 4-2" stroke="#ddf6ff" stroke-width="1.65" stroke-linecap="round"/>
-            </g>
-          </defs>
-          <g transform="translate(174 86) scale(.92)">
-            <circle class="halo-glow" r="83" fill="url(#halo)"/>
-            <use href="#face" fill="#000" fill-opacity=".22" class="stack-shadow"/>
-            <g class="tier base"><use href="#blade"/></g>
-            <g class="tier middle"><use href="#blade"/></g>
-            <g class="tier top">
-              <use href="#blade"/>
-              <use href="#face" fill="url(#lid)" class="top-cover"/>
-              <use href="#face" stroke="#9ec6ff" stroke-opacity=".85" stroke-width="1.05"/>
-              <use href="#face" transform="scale(.87)" stroke="#ffffff" stroke-opacity=".46" stroke-width=".85"/>
-              <g transform="translate(-6 4) scale(1.48 .77) rotate(45)">
-                <path d="M-16 -2 L-9 -14 Q-7 -18 0 -18 L10 -18 M-7 3 L0 -9 L11 -9 M4 3 L11 -8" stroke="#162948" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <path class="brand-neon" d="M-16 -2 L-9 -14 Q-7 -18 0 -18 L10 -18 M-7 3 L0 -9 L11 -9 M4 3 L11 -8" stroke="url(#neon)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </g>
-            </g>
-          </g>
-        </svg>
+<svg class="defs" aria-hidden="true"><symbol id="planet" viewBox="0 0 80 80"><path d="M11.0222,47.7646 A30,30 0 0,1 65.9808,25 C46,20 33,52.5 11.0222,47.7646 Z M14.0192,55 C34,60 47,27.5 68.9778,32.2354 A30,30 0 0,1 14.0192,55 Z M75,11.5 A6.5,6.5 0 1,1 62,11.5 A6.5,6.5 0 1,1 75,11.5 Z"/></symbol></svg>
+<aside>
+  <div class="brand"><svg class="planet" aria-hidden="true"><use href="#planet"/></svg>Relay</div>
+  <nav aria-label="Категории">
+    <button data-page="home" data-icon="house" aria-current="page">Главная</button>
+    <button data-page="apps" data-icon="layout_grid">Приложения</button>
+    <button data-page="web" data-icon="globe">Сайты</button>
+    <button data-page="settings" data-icon="settings">Настройки</button>
+  </nav>
+  <div id="status" role="status"><i></i><strong>Отключено</strong></div>
+</aside>
+<div id="workspace">
+  <header>
+    <button id="min" class="icon" data-icon="minus" aria-label="Свернуть"></button>
+    <button id="close" class="icon" data-icon="close" aria-label="Закрыть"></button>
+  </header>
+  <main>
+    <section id="homePage" class="page">
+      <div id="panel">
+        <div class="sky"><svg class="planet" aria-hidden="true"><use href="#planet"/></svg><span>✦</span><span>✦</span><span>✦</span><span>✦</span></div>
+        <div class="headline"><h1>Добавьте прокси</h1><button id="editTitleBtn" class="icon" data-icon="pencil" aria-label="Изменить" hidden></button></div>
+        <div id="subtitle"></div>
+        <div class="actions">
+          <button id="paste" class="primary" data-icon="clipboard">Из буфера обмена</button>
+          <button id="edit">Ввести вручную</button>
+          <button id="connection" hidden></button>
+          <button id="check" class="icon" data-icon="refresh_cw" aria-label="Проверить" hidden></button>
+        </div>
+        <small id="uptime" hidden></small>
       </div>
-      <div id="status" role="status"><span></span><strong>Нет подключения</strong></div>
-      <div class="title-row">
-        <h1>Прокси не настроен</h1>
-        <button id="editTitleBtn" class="edit-pen" hidden aria-label="Изменить" data-icon="edit"></button>
-      </div>
-      <p id="subtitle">HTTP, HTTPS или SOCKS5</p>
-      <div class="actions">
-        <button id="connection" hidden>Отключиться</button>
-        <button class="primary" id="edit" data-icon="plus">Добавить прокси</button>
-        <button id="server" title="Свой VPS" aria-label="Свой VPS" data-icon="server">Свой VPS</button>
-        <button id="check" title="Проверить подключение" aria-label="Проверить подключение" data-icon="refresh" hidden>Проверить</button>
-      </div>
+      <section id="quick">
+        <div class="headline"><h2>Быстрый доступ</h2><button class="icon" data-page="favorites" aria-label="Изменить" data-icon="pencil"></button></div>
+        <div id="tiles"></div>
+      </section>
     </section>
-
-    <button id="route" data-icon="route"><strong>Правила</strong></button>
-    <button id="lookLink"><i></i>Оформление</button>
-    </aside>
-    <div class="catalog">
-
-    <nav aria-label="Категории">
-      <button data-tab="apps" data-icon="grid" aria-pressed="true">Приложения</button>
-      <button data-tab="web" data-icon="globe" aria-pressed="false">Сайты</button>
-    </nav>
-
-    <div id="webUrlBar" hidden>
+    <section id="favorites" class="page" hidden>
+      <h1 class="pageTitle"><button class="icon" data-page="home" aria-label="Назад" data-icon="back"></button>Быстрый доступ</h1>
+      <p>Выберите до пяти ярлыков в нужном порядке</p>
+      <div id="choices"></div>
+    </section>
+    <section id="catalog" class="page" hidden>
+      <h1 id="category" class="pageTitle"></h1>
+          <div id="webUrlBar" hidden>
       <input id="webUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://example.org" aria-label="Адрес сайта">
       <button type="button" id="openUrl" aria-label="Открыть сайт" title="Открыть сайт" data-icon="arrowRight"></button>
     </div>
-
-    <div class="caption"><span id="category">Приложения Linux</span></div>
-    <div class="services-scroll">
     <div id="items"></div>
     <div id="cliSection" hidden>
       <div class="caption cli-caption"><span>Терминал</span></div>
       <div id="cliItems"></div>
     </div>
     <footer><span data-icon="info"></span><span id="hint"></span></footer>
-    </div>
-    </div>
-  </main>
-
-  <!-- PAGE 2: SETTINGS -->
-  <section id="settings" class="page" hidden>
-    <div class="stabs" role="tablist">
-      <button data-icon="globe" data-stab="proxy" aria-selected="true">Прокси</button>
-      <button data-icon="route" data-stab="routes" aria-selected="false">Правила</button>
-      <button data-icon="prefs" data-stab="style" aria-selected="false">Оформление</button>
-    </div>
-
-    <div class="page-scroll">
-      <!-- Tab 0: Прокси -->
-      <div class="spane" data-spane="proxy">
-        <div id="shareCard" class="share-card" hidden>
-          <div class="share-head">
-            <img src="relay.svg" width="42" height="42" alt="">
-            <div class="share-meta">
-              <strong id="shareName">RelayProxy</strong>
-              <span id="shareAddr">HTTPS</span>
-            </div>
-            <i id="shareDot"></i>
-          </div>
-          <div class="divider"></div>
-          <div class="share-fmt">
-            <span>Формат ссылки</span>
-            <div class="seg-mini">
-              <button type="button" id="fmtRelay" aria-pressed="true">Relay</button>
-              <button type="button" id="fmtUrl" aria-pressed="false">URL</button>
-            </div>
-          </div>
-          <div class="share-btns">
-            <button type="button" id="copyVps" class="primary">Копировать</button>
-            <button type="button" id="saveLink">Сохранить</button>
-          </div>
-          <button type="button" id="openVpsFromSettings" class="share-vps-btn" data-icon="server">Свой VPS</button>
-          <p id="shareHint" class="note">Для новой Relay. В ссылке есть пароль.</p>
-        </div>
-
-        <h2 class="sec-head">Подключения</h2>
-        <div class="group-card where-card">
+    </section>
+    <section id="settings" class="page" hidden>
+      <h1 class="pageTitle"><button id="backBtn" class="icon" data-page="settings" data-icon="back" aria-label="Назад" hidden></button><span id="subTitle">Настройки</span></h1>
+      <div class="stabs">
+        <button data-stab="connection" data-icon="cable"><span><b>Подключение</b><small>Системный прокси, приложения и автозапуск</small></span></button>
+        <button data-stab="routes" data-icon="route"><span><b>Правила</b><small>Сайты с прямым подключением</small></span></button>
+        <button data-stab="style" data-icon="palette"><span><b>Оформление</b><small>Тема, цвет и язык</small></span></button>
+        <button data-stab="help" data-icon="circle_question_mark"><span><b>Справка</b><small>Подключение и решение проблем</small></span></button>
+        <p>Relay　·　Arch Linux　·　1.2.2</p>
+      </div>
+      <div class="spane" data-spane="connection" hidden>
+                <div class="group-card where-card">
           <label class="tick">
             <span class="tick-icon" data-icon="globe"></span>
             <span class="tick-text"><b>Системный прокси</b><small>Браузер и совместимые приложения</small></span>
@@ -199,10 +106,9 @@
           </label>
         </div>
         <div id="localPort" class="note-mono"></div>
+        <button id="openVpsFromSettings" data-icon="server">Свой VPS</button>
       </div>
-
-      <!-- Tab 1: Правила -->
-      <div class="spane" data-spane="routes" hidden>
+            <div class="spane" data-spane="routes" hidden>
         <h2 class="sec-head">Без прокси</h2>
         <div class="group-card direct-rules">
           <div><b>Российские сайты</b><small>Зоны .ru, .рф, .su и российские сервисы</small></div>
@@ -214,49 +120,16 @@
         <div class="group-card">
           <textarea id="direct" aria-label="Домены" rows="3" placeholder="example.com, site.org"></textarea>
           <p class="note">Укажите домены через запятую. Поддомены включены.</p>
-        </div>
-      </div>
-
-      <!-- Tab 2: Вид -->
+        </div>    <div class="settings-footer" id="settingsFooter" hidden>
+      <button class="primary" id="apply">Применить изменения</button>
+    </div>      </div>
       <div class="spane" data-spane="style" hidden>
-        <h2 class="sec-head">Тема</h2>
+        <h2>Тема</h2>
         <div class="theme-grid">
-          <button type="button" class="theme-card" data-look="dark" aria-pressed="true">
-            <div class="mini-screen mini-dark">
-              <div class="mini-icon"><img src="relay.svg" width="17" height="17" alt=""></div>
-              <div class="mini-hero">
-                <svg class="mini-stack" viewBox="-70 -52 140 108" fill="none">
-                  <g transform="translate(0 18)"><use href="#blade"/></g>
-                  <g transform="translate(0 0)"><use href="#blade"/></g>
-                  <g transform="translate(0 -18)"><use href="#blade"/><use href="#face" fill="url(#lid)"/></g>
-                </svg>
-                <span class="mini-pill"></span>
-              </div>
-              <div class="mini-bar"></div>
-              <div class="mini-bar"></div>
-            </div>
-            <div class="theme-foot"><span>Тёмная</span><span class="theme-check" data-icon="check"></span></div>
-          </button>
-
-          <button type="button" class="theme-card" data-look="light" aria-pressed="false">
-            <div class="mini-screen mini-light">
-              <div class="mini-icon"><img src="relay.svg" width="17" height="17" alt=""></div>
-              <div class="mini-hero">
-                <svg class="mini-stack" viewBox="-70 -52 140 108" fill="none">
-                  <g transform="translate(0 18)"><use href="#blade"/></g>
-                  <g transform="translate(0 0)"><use href="#blade"/></g>
-                  <g transform="translate(0 -18)"><use href="#blade"/><use href="#face" fill="url(#lid)"/></g>
-                </svg>
-                <span class="mini-pill"></span>
-              </div>
-              <div class="mini-bar"></div>
-              <div class="mini-bar"></div>
-            </div>
-            <div class="theme-foot"><span>Светлая</span><span class="theme-check" data-icon="check"></span></div>
-          </button>
+          <button class="theme-card" data-look="dark"><svg class="planet" aria-hidden="true"><use href="#planet"/></svg>Тёмная</button>
+          <button class="theme-card" data-look="light"><svg class="planet" aria-hidden="true"><use href="#planet"/></svg>Светлая</button>
         </div>
-
-        <div class="group-card accent-card">
+                <div class="group-card accent-card">
           <div class="accent-heading"><b>Цвет акцента</b><span id="accentName"></span></div>
           <div id="swatches" role="group" aria-label="Цвет акцента"></div>
         </div>
@@ -267,19 +140,9 @@
             <button type="button" data-language="ru">Русский</button>
           </div>
         </div>
-        <p class="ver-note">Relay 1.2.2</p>
       </div>
-    </div>
-
-    <div class="settings-footer" id="settingsFooter" hidden>
-      <button class="primary" id="apply">Применить изменения</button>
-    </div>
-  </section>
-
-  <!-- PAGE 3: HELP -->
-  <section id="guide" class="page" hidden>
-    <div class="page-scroll">
-      <div class="group-card help-card">
+      <div class="spane" data-spane="help" hidden>
+              <div class="group-card help-card">
         <h2 data-icon="plus">Добавьте прокси</h2>
         <p>Вставьте ссылку Relay (relay://v1/…), HTTP, HTTPS или SOCKS5 и нажмите «Проверить и сохранить». Протокол определится автоматически.</p>
       </div>
@@ -288,37 +151,60 @@
         <p>Для приложений, которые игнорируют системный прокси, включите «Перенаправление TCP». После подтверждения новые TCP-соединения пойдут через Relay. Открытые соединения сохраняют прежний маршрут до переподключения.</p>
       </div>
       <div class="group-card help-card">
-        <h2 data-icon="grid">Приложения и сайты</h2>
+        <h2 data-icon="layout_grid">Приложения и сайты</h2>
         <p>Нажмите «Открыть» для запуска приложения или сайта через локальный прокси. Во вкладке «Сайты» можно ввести любой адрес вручную. Закрытие окна оставляет прокси и значок в трее.</p>
       </div>
       <div class="group-card help-card">
         <h2 data-icon="route">Telegram и Discord Voice</h2>
         <p>Telegram получает ссылку локального SOCKS5 при открытии — отключите его в настройках Telegram после остановки Relay. Для голосовых каналов Discord доступен опциональный обход через zapret (nfqws).</p>
       </div>
-    </div>
-  </section>
-</div>
-
-<!-- MODALS (Editor, Confirm, VPS) -->
-<dialog id="editor" aria-labelledby="editTitle">
-  <button class="dismiss" data-icon="close" aria-label="Закрыть"></button>
-  <h2 id="editTitle">Добавить прокси</h2>
-  <form>
-    <label for="address">Адрес прокси</label>
-    <div class="field"><input autofocus autocomplete="off" type="password" id="address" spellcheck="false" maxlength="2048" placeholder="логин:пароль@сервер:порт" required>
-    <button type="button" id="eye" data-icon="eye" aria-label="Показать адрес" aria-pressed="false"></button></div>
-    <p>Поддерживаются relay://v1/…, URL и сервер:порт:логин:пароль.</p>
-    <fieldset><legend>Протокол</legend>
+      </div>
+    </section>
+    <dialog id="editor" class="page" aria-labelledby="editTitle">
+      <h1 class="pageTitle"><button class="icon" data-page="home" data-icon="back" aria-label="Назад"></button><span id="editTitle"></span></h1>
+      <form>
+            <fieldset><legend>Протокол</legend>
       <label><input type="radio" name="scheme" value="http" checked>HTTP</label>
       <label><input type="radio" name="scheme" value="https">HTTPS</label>
       <label><input type="radio" name="scheme" value="socks5">SOCKS5</label>
     </fieldset>
-    <p>Проверим внешний IP через ipify. После успешной проверки данные сохранятся в личном файле.</p>
-    <div id="error" role="alert" hidden></div>
-    <div class="bottom"><button type="button" id="forget">Удалить</button><button class="primary" id="save">Проверить и сохранить</button></div>
-  </form>
-</dialog>
-
+            <label for="address">Адрес прокси</label>
+    <div class="field"><input autofocus autocomplete="off" type="password" id="address" spellcheck="false" maxlength="2048" placeholder="логин:пароль@сервер:порт" required>
+    <button type="button" id="eye" data-icon="eye" aria-label="Показать адрес" aria-pressed="false"></button></div>
+    <p>Поддерживаются relay://v1/…, URL и сервер:порт:логин:пароль.</p>
+        <div class="bottom">
+          <button class="primary" id="save">Проверить и сохранить</button>
+          <button type="button" class="icon" id="insert" data-icon="clipboard" aria-label="Вставить"></button>
+          <button type="button" id="server" data-icon="server">Свой VPS</button>
+          <button type="button" id="forget">Удалить</button>
+        </div>
+        <div id="error" role="alert" hidden></div>
+      </form>
+              <div id="shareCard" class="share-card" hidden>
+          <div class="share-head">
+            <img src="relay.svg" width="42" height="42" alt="">
+            <div class="share-meta">
+              <strong id="shareName">RelayProxy</strong>
+              <span id="shareAddr">HTTPS</span>
+            </div>
+            <i id="shareDot"></i>
+          </div>
+          <div class="divider"></div>
+          <div class="share-fmt">
+            <span>Формат ссылки</span>
+            <div class="seg-mini">
+              <button type="button" id="fmtRelay" aria-pressed="true">Relay</button>
+              <button type="button" id="fmtUrl" aria-pressed="false">URL</button>
+            </div>
+          </div>
+          <div class="share-btns">
+            <button type="button" id="copyVps" class="primary">Копировать</button>
+            <button type="button" id="saveLink">Сохранить</button>
+          </div>          <p id="shareHint" class="note">Для новой Relay. В ссылке есть пароль.</p>
+        </div>
+    </dialog>
+  </main>
+</div>
 <dialog id="confirm" aria-labelledby="removeTitle">
   <h2 id="removeTitle">Удалить прокси?</h2>
   <p>Relay восстановит системные настройки прокси, удалит локальные данные подключения, включая пароль к VPS-прокси, и остановит локальный сервер. Служба на VPS останется.</p>

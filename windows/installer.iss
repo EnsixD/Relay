@@ -31,6 +31,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+Source: "..\icons\Vadivam-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\typography\raw\inter_tight_license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "publish\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,*.flag,*.tmp,*.key,*.p12,*.pem,*.dat,*.ipset"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\docs\Go-LICENSE"; DestDir: "{app}\licenses"; Flags: ignoreversion

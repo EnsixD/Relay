@@ -1,7 +1,6 @@
 package ru.relay.app
 
 import android.content.pm.ApplicationInfo
-import android.graphics.Bitmap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -22,15 +21,6 @@ import ru.relay.design.*
 
 private data class Entry(val info: ApplicationInfo, val label: String, val iconKey: Int?) {
     val id get() = info.packageName
-}
-
-private fun thumbnail(icon: android.graphics.drawable.Drawable, px: Int): Bitmap {
-    val bitmap=Bitmap.createBitmap(px,px,Bitmap.Config.ARGB_8888)
-    icon.mutate().apply {
-        setBounds(0,0,px,px)
-        draw(android.graphics.Canvas(bitmap))
-    }
-    return bitmap
 }
 
 @Composable
@@ -100,12 +90,12 @@ internal fun AppExclusions(s: Screen, initial: List<String>, dismiss: ()->Unit, 
         contentColor=p.ink,shape=RoundedCornerShape(topStart=26.dp,topEnd=26.dp)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).imePadding().padding(horizontal=18.dp)) {
             Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text(s.t("Исключения приложений","App exclusions"),Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.Bold)
+                Text(s.t("Приложения","Apps"),Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.Bold)
                 if(selected.isNotEmpty()) TextButton(onClick={ selected=emptyList(); scroll.requestScrollToItem(0) }) {
                     Text(s.t("Сбросить","Reset"),color=p.accent)
                 }
             }
-            Note(s.t("Выбранные приложения работают без прокси Android.","Selected apps bypass the Android proxy."))
+            Note(s.t("Выбранные приложения работают напрямую. Игры, лаунчеры и платёжные приложения добавляются автоматически.","Selected apps connect directly. Games, launchers and payment apps are added automatically."))
             OutlinedTextField(query,{ query=it; scroll.requestScrollToItem(0) },
                 Modifier.fillMaxWidth().padding(vertical=12.dp),singleLine=true,shape=RoundedCornerShape(16.dp),
                 placeholder={Text(s.t("Название или пакет","App name or package"))},

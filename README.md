@@ -17,7 +17,7 @@ Use one HTTP, HTTPS or SOCKS5 proxy for compatible apps and sites. Windows, Linu
   <img src="docs/light.png" width="46%" alt="Apps tab on Arch Linux in light mode">
 </p>
 
-The desktop layout keeps the connection to the left of the app catalogue. On Android, use the bottom bar to switch between Apps, Web, Rules and Settings. Open **Settings → Appearance** to change the theme, accent and language. Blue, mint, lavender, rose, amber and teal each have a light and a dark variant. These choices take effect immediately and stay on this device.
+Use the desktop sidebar or the Android bottom bar to switch between Home, Apps, Web and Settings. Home shows your connection and up to five shortcuts. Select the pencil beside Quick access to change them. Open **Settings → Appearance** to change the theme, accent and language. Blue, mint, lavender, rose, amber and teal each have a light and a dark variant. These choices take effect immediately and stay on this device.
 
 ## Connections
 
@@ -45,7 +45,7 @@ Download the Arch package from [Releases](https://github.com/EnsixD/Relay/releas
 sudo pacman -U relay-ai-1.2.1-1-x86_64.pkg.tar.zst
 ```
 
-Open **Relay** from the application menu or run `relay-ai`. Enable **Settings → TCP redirection** in the Arch package to cover new TCP connections from open apps that ignore desktop settings. This requires nftables and polkit. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
+Open **Relay** from the application menu or run `relay-ai`. Enable **Settings → Connection → TCP redirection** in the Arch package to cover new TCP connections from open apps that ignore desktop settings. This requires nftables and polkit. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
 
 ### Android · 9 and newer
 
@@ -58,18 +58,18 @@ adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 
 The optional ADB permission enables the global proxy when no apps are excluded. Android 10+ requires consent for the local profile when app exclusions are in use. The profile uses Android’s VPN slot and displays its icon.
 
-**Routing → App exclusions** lists installed packages in your Android profile, including system components. Relay uses QUERY_ALL_PACKAGES for local discovery. Games and detected contactless payment apps are initially selected. Uncheck any to override. Tap **Done** and **Apply changes**. Explicit proxies configured inside other apps, including Telegram SOCKS5, must be disabled there separately.
+**Settings → Routing → Apps** lists installed packages in your Android profile, including system components. Relay uses QUERY_ALL_PACKAGES for local discovery. Games, launchers and detected payment apps are initially selected. Uncheck any to override. Tap **Done** and **Save changes**. Explicit proxies configured inside other apps, including Telegram SOCKS5, must be disabled there separately.
 
-Open **Add proxy**, paste the link or import a text file and choose **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
+On Home, tap **Paste from clipboard** or **Enter manually**. You can also use **Import file** in the editor. Tap **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 
 Disconnect before uninstalling or force-stopping the app. If the device still points to a stopped Relay instance, check the address with `adb shell settings get global http_proxy`. Only if that address belongs to Relay, clear it with `adb shell settings put global http_proxy :0`. Apps that ignore the Android proxy, including some UDP clients, keep their own networking.
 
-**Settings → Connection** lets you copy or share a link. The Relay format packs a compatible IPv4 HTTPS profile into 105 characters, including the full certificate fingerprint. Paste it into **Add proxy** on another Relay 1.1 Android device. The URL option works with previous versions. Other proxy types use their native URL. Both formats contain credentials and should be treated as passwords.
+Tap the proxy name on Home, then **Share saved profile** to copy or share a link. The Relay format packs a compatible IPv4 HTTPS profile into 105 characters, including the full certificate fingerprint. On another Android device, choose **Paste from clipboard** in Relay. The URL option works with previous versions. Other proxy types use their native URL. Both formats contain credentials and should be treated as passwords.
 
 ## First connection
 
-1. Choose **Add proxy**, paste the address and select the protocol. A URL prefix selects the protocol automatically.
-2. Choose **Check and save**. Relay checks your public IP through the new proxy using ipify, with AWS Check IP as a fallback. If the check fails, the previous connection stays saved.
+1. On Home, choose **Paste from clipboard** or **Enter manually** and select the protocol. A URL prefix selects the protocol automatically.
+2. Choose **Check and save** or **Save and connect** on Windows. Relay checks your public IP through the new proxy using ipify, with AWS Check IP as a fallback. If the check fails, the previous connection stays saved.
 3. Pick a service. **Install** opens the official download page or store listing. Relay checks again after installation and changes the button to **Open** when it finds a compatible client.
 
 | Accepted format | Example |
@@ -84,9 +84,9 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 - **System proxy** applies Relay to GNOME, KDE and Firefox, fills unset systemd user proxy variables and maintains the Fish shell hook. New processes can inherit the proxy. Restart apps that cache the environment after connecting or disconnecting.
 - **TCP redirection** uses a temporary nftables table scoped to the current user. This mode avoids adding static proxy environment variables. A separate systemd slice keeps Relay connections outside the redirect. It leaves local networks, TCP port 53 and UDP (including QUIC) alone. Existing direct streams keep their original path. Disconnect closes Relay streams and removes the redirect.
-- **Apps & Terminal** auto-detects installed desktop clients (including `/opt` and Flatpak) and terminal CLI tools (`Codex CLI`, `Claude Code`, `Antigravity CLI`, `Gemini CLI`) live and launches them directly with the local proxy. **Telegram** receives the local SOCKS5 link when **Telegram** is enabled in **Where to use**.
+- **Apps & Terminal** auto-detects installed desktop clients (including `/opt` and Flatpak) and terminal CLI tools (`Codex CLI`, `Claude Code`, `Antigravity CLI`, `Gemini CLI`) live and launches them directly with the local proxy. **Telegram** receives the local SOCKS5 link when **Telegram** is enabled in **Settings → Connection**.
 - **Web** opens chosen services or any custom URL in Firefox (falling back to `xdg-open`). Closing the window leaves the supervised `relay-net` core and tray icon running.
-- **Discord Voice (zapret)** is an optional UDP bypass in **Where to use** when `nfqws`/`nfqws2` and `nftables` are installed.
+- **Discord Voice (zapret)** is an optional UDP bypass in **Settings → Connection** when `nfqws`/`nfqws2` and `nftables` are installed.
 
 ### Disconnect and reconnect
 
@@ -94,7 +94,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Routing
 
-Relay sends compatible traffic through the proxy by default. Russian domain zones, listed Russian services, game and launcher domains, and your own exclusions go direct. Enter extra domains separated by commas under **Routing**. Subdomains are included. No external routing profile is needed. A shared suffix list and local-address rules cover all three clients. Only full domain labels match. Steam, Epic Games, VK Play and Lesta Games are among the game exclusions. Unknown domains use the proxy. Encrypted or missing server names can limit domain detection for redirected connections.
+Relay sends compatible traffic through the proxy by default. Russian domain zones, listed Russian services, game and launcher domains, and your own exclusions go direct. Add extra domains in **Settings → Rules** on desktop or **Settings → Routing → Websites** on Android. Subdomains are included. No external routing profile is needed. A shared suffix list and local-address rules cover all three clients. Only full domain labels match. Steam, Epic Games, VK Play and Lesta Games are among the game exclusions. Unknown domains use the proxy. Encrypted or missing server names can limit domain detection for redirected connections.
 
 ### Your own VPS · Linux only
 
@@ -108,7 +108,7 @@ The remote service is named `relay-ai-proxy.service`. A user service may need li
 
 ### Move a VPS connection to Android
 
-On Linux, open **Settings → Copy VPS link** after installing a proxy. The link contains your proxy password and the SHA-256 fingerprint of the server certificate. Keep it private. On Android, paste the complete line into **Add proxy → Check and save**. The Go core uses the fingerprint and the shared credential to authenticate the REALITY session. Older links containing the full certificate are still accepted. HTTPS sites still use the Android system trust store.
+On Linux, select the pencil beside the proxy name on Home, then choose **Relay → Copy**. The link contains your proxy password and the SHA-256 fingerprint of the server certificate. Keep it private. On Android, choose **Paste from clipboard**, then **Check and save**. The Go core uses the fingerprint and the shared credential to authenticate the REALITY session. Older links containing the full certificate are still accepted. HTTPS sites still use the Android system trust store.
 
 Relay restricts the selected private SSH key to owner-only access if necessary. Select a regular file you own, without the .pub suffix. Verify the SSH fingerprint independently before deployment.
 

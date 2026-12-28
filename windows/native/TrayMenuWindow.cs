@@ -40,10 +40,10 @@ public sealed class TrayMenuWindow : Window
         UseLayoutRounding = true;
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI Variable Text, Segoe UI");
 
-        var bg = Hex(light ? "#FFFFFF" : "#12161E");
-        var border = Hex(light ? "#D8DFEB" : "#242C38");
-        var fg = Hex(light ? "#141A25" : "#F2F4F8");
-        var hoverBg = Hex(light ? "#EEF3FA" : "#1F2633");
+        var bg = Hex(light ? "#FFFFFF" : "#191B20");
+        var border = Hex(light ? "#D8DFEB" : "#292B32");
+        var fg = Hex(light ? "#141A25" : "#F1F1F5");
+        var hoverBg = Hex(light ? "#EEF3FA" : "#23252C");
 
         var stack = new StackPanel { MinWidth = 196 };
 

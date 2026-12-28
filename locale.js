@@ -7,6 +7,14 @@ const english={
   "Не удалось включить перенаправление TCP. Проверьте разрешение и nftables.":"Could not redirect TCP. Check authorization and nftables.",
   "Не удалось обновить правила.":"Could not update routing rules.",
   "Для приложений, которые игнорируют системный прокси, включите «Перенаправление TCP». После подтверждения новые TCP-соединения пойдут через Relay. Открытые соединения сохраняют прежний маршрут до переподключения.":"Enable TCP redirection for apps that ignore the system proxy. After approval, Relay handles new TCP connections. Existing connections keep their route until they reconnect.",
+  'Добавьте прокси':'Add a proxy',
+  'Главная':'Home', 'Из буфера обмена':'Paste from clipboard', 'Ввести вручную':'Enter manually',
+  'Быстрый доступ':'Quick access', 'Выберите до пяти ярлыков в нужном порядке':'Choose up to five shortcuts in order',
+  'Подключение':'Connection', 'Системный прокси, приложения и автозапуск':'System proxy, apps and startup',
+  'Сайты с прямым подключением':'Sites that connect directly', 'Тема, цвет и язык':'Theme, accent and language',
+  'Подключение и решение проблем':'Getting started and troubleshooting', 'Справка':'Help',
+  'Время работы':'Uptime', 'Подключено':'Connected', 'Вставить':'Paste',
+  'В буфере нет ссылки на прокси':'No proxy link in the clipboard',
   "Открыто в текущем Firefox. Чтобы применить прокси, один раз закройте Firefox полностью и запустите через Relay.":"Opened in the current Firefox. Quit Firefox once and launch it through Relay to apply the proxy.",
   "Сайты открываются в новых вкладках вашего Firefox.":"Sites open in new tabs in your regular Firefox profile.",
   "Установите dconf для управления прокси браузера.":"Install dconf to manage the browser proxy.",
@@ -314,7 +322,7 @@ const english={
   "Назад": "Back"
 }
 const html=document.documentElement
-html.lang=localStorage.getItem('language')==='ru'?'ru':'en'
+html.lang=localStorage.getItem('language') || (navigator.language.startsWith('ru')?'ru':'en')
 html.dataset.theme=localStorage.getItem('theme')==='light'?'light':'dark'
 function t(value){
  if(html.lang==='ru'||typeof value!=='string')return value
@@ -340,7 +348,7 @@ document.addEventListener('DOMContentLoaded',()=>{
    }
  })
  const accents = [
-   ['blue', 'Синий', 'Blue', '#9dbfff', '#245bc1'],
+   ['blue', 'Синий', 'Blue', '#aabcf1', '#245bc1'],
    ['mint', 'Мята', 'Mint', '#63dfbe', '#00755e'],
    ['lavender', 'Лаванда', 'Lavender', '#c1a8ff', '#7341bd'],
    ['rose', 'Роза', 'Rose', '#ffa7c4', '#b32e68'],
@@ -387,7 +395,7 @@ document.addEventListener('DOMContentLoaded',()=>{
        html.lang=btn.dataset.language
        localStorage.setItem('language',html.lang)
        apply()
-       update();render()
+       update();render();refreshTitle()
        return
      }
      if(changing||html.dataset.theme===btn.dataset.look)return

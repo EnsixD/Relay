@@ -10,46 +10,33 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
-using Brushes = System.Windows.Media.Brushes;
-using Color = System.Windows.Media.Color;
-using ColorConverter = System.Windows.Media.ColorConverter;
-using Path = System.IO.Path;
-using Point = System.Windows.Point;
 using WpfImage = System.Windows.Controls.Image;
 using WpfPath = System.Windows.Shapes.Path;
 
 namespace Relay;
 
+using Button = System.Windows.Controls.Button;
+using TextBox = System.Windows.Controls.TextBox;
+using CheckBox = System.Windows.Controls.CheckBox;
+using Panel = System.Windows.Controls.Panel;
+using Orientation = System.Windows.Controls.Orientation;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using VerticalAlignment = System.Windows.VerticalAlignment;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using ColorConverter = System.Windows.Media.ColorConverter;
+using Path = System.IO.Path;
+using Viewbox = System.Windows.Controls.Viewbox;
 public partial class MainWindow : Window
 {
     private readonly ProxyEngine _engine = ProxyEngine.Instance;
     private readonly NotifyIcon _tray;
     private readonly Dictionary<string, BitmapImage> _iconCache = new();
-    private readonly Stopwatch _artClock = Stopwatch.StartNew();
-
-    // Live animated circuit signal dots + smooth 3-layer unfold/fold (zero levitation)
-    private readonly List<(Ellipse Dot, Ellipse Glow, Point[] Pts, double[] SegLen, double TotalLen, int Index)> _pulses = [];
-    private Ellipse? _heroHalo;
-    private TranslateTransform? _heroShadowShift;
-    private readonly Canvas?[] _heroTiers = new Canvas?[3];
-    private readonly TranslateTransform?[] _heroTierShifts = new TranslateTransform?[3];
-    private WpfPath? _heroTopCover;
-    private SolidColorBrush? _heroLedBrush;
-    private WpfPath? _heroNeonPath;
-    private RectangleGeometry? _heroNeonClip;
-    private double _heroBuiltW, _heroBuiltH;
-    private bool _heroBuiltLight, _heroBuilt;
-    private bool _artTargetConnected;
-    private double _artSpread, _artSpreadFrom, _artSpreadStartSec, _artSpreadDur = 0.84;
-    private double _artPower, _artPowerFrom, _artPowerStartSec, _artPowerDelay, _artPowerDur = 0.72;
-    private bool _artAnimating;
-    private bool _syncingToggles;
-
     private bool _ru;
     private bool _light;
     private static readonly (string Ru, string En, string Night, string Day)[] Palettes =
     [
-        ("Синий", "Blue", "#9DBFFF", "#245BC1"), ("Мята", "Mint", "#63DFBE", "#00755E"),
+        ("Синий", "Blue", "#AABCF1", "#245BC1"), ("Мята", "Mint", "#63DFBE", "#00755E"),
         ("Лаванда", "Lavender", "#C1A8FF", "#7341BD"), ("Роза", "Rose", "#FFA7C4", "#B32E68"),
         ("Янтарь", "Amber", "#FFC477", "#974D07"), ("Бирюза", "Teal", "#72DBF7", "#006D87")
     ];
@@ -60,45 +47,9 @@ public partial class MainWindow : Window
         var c = AccentColor(AccentIndex).Color;
         return new SolidColorBrush(Color.FromArgb(opacity,c.R,c.G,c.B));
     }
-    private void PaintSwatches()
-    {
-        var choice=Palettes[AccentIndex];
-        AccentName.Text=T(choice.Ru,choice.En);
-        AccentName.Foreground=AccentColor(AccentIndex);
-        AccentLabel.Text=T("Цвет акцента","Accent color");
-        DarkSample.Fill=Hex(choice.Night);
-        LightSample.Fill=Hex(choice.Day);
-        for (int i=0; i<Palettes.Length; i++)
-        {
-            if (Swatches.Children.Count <= i)
-            {
-                var radio = new System.Windows.Controls.RadioButton {
-                    Tag=i, GroupName="AccentSelection", Style=(Style)FindResource("AccentOption")
-                };
-                radio.Click += (_,_) => {
-                    _engine.SaveUi(_ru,_light,(int)radio.Tag);
-                    ApplyTheme();
-                };
-                Swatches.Children.Add(radio);
-            }
-            var item=(System.Windows.Controls.RadioButton)Swatches.Children[i];
-            string label=T(Palettes[i].Ru,Palettes[i].En);
-            item.Background=AccentColor(i);
-            item.Foreground=Hex(_light ? "#FFFFFF" : "#101826");
-            item.IsChecked=i==AccentIndex;
-            item.ToolTip=label;
-            System.Windows.Automation.AutomationProperties.SetName(item,label);
-        }
-    }
-    private bool _webTab;
-    private int _settingsTab;
-    private bool _compactLink = true;
     private string _page = "home";
     private bool _busy;
-    private bool _syncingInput;
     private bool _exiting;
-    private string _selectedScheme = "https";
-    private string _inputValue = "";
     private string _error = "";
 
     private TrayMenuWindow? _trayMenu;
@@ -129,22 +80,19 @@ public partial class MainWindow : Window
                 Dispatcher.BeginInvoke(RestoreWindow);
         };
 
-        WhereTelegramImg.Source = LoadLogo("assets/logo_telegram.png");
-        WhereDiscordImg.Source = LoadLogo("assets/logo_discord.png");
-        ApplyTheme();
-        ApplyLanguage();
-        HeroArtCanvas.SizeChanged += (_, _) => DrawHeroArt();
-        PreviewDarkArt.SizeChanged += (_, _) => DrawMiniThemeArt(PreviewDarkArt, light: false);
-        PreviewLightArt.SizeChanged += (_, _) => DrawMiniThemeArt(PreviewLightArt, light: true);
-        TabGrid.SizeChanged += (_, _) => PositionTabIndicator(animate: false);
-        SettingsTabGrid.SizeChanged += (_, _) => PositionSettingsTabIndicator(animate: false);
-        TxtWebUrl.TextChanged += (_, _) => WebUrlPlaceholder.Visibility = string.IsNullOrEmpty(TxtWebUrl.Text) ? Visibility.Visible : Visibility.Collapsed;
-        TxtDirect.TextChanged += (_, _) => DirectPlaceholder.Visibility = string.IsNullOrEmpty(TxtDirect.Text) ? Visibility.Visible : Visibility.Collapsed;
-
-        // Auto-refresh installed PC apps whenever user returns to the window
-        Activated += (_, _) => { _ = RefreshAppsAsync(); SyncArtLoop(); };
-        Deactivated += (_, _) => SyncArtLoop();
-        IsVisibleChanged += (_, _) => SyncArtLoop();
+        PaintShell();
+        UpdateHero();
+        Activated += (_,_) => _ = RefreshAppsAsync();
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        timer.Tick += (_,_) => { if (_elapsed != null && IsVisible) _elapsed.Text=Elapsed(); };
+        timer.Start();
+        Closed += (_,_) => timer.Stop();
+        PreviewKeyDown += (_,e) =>
+        {
+            if (e.Key != Key.Escape || _busy) return;
+            Go(_page is "connection" or "rules" or "look" or "help" ? "settings" : "home");
+            e.Handled = true;
+        };
         _engine.ConnectionDropped += () => Dispatcher.BeginInvoke(UpdateHero);
 
         if (_startedInTray && _engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
@@ -153,10 +101,6 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             _ = RefreshAppsAsync();
-            DrawHeroArt();
-            PositionTabIndicator(animate: false);
-            if (!_startedInTray) PlayEntrance();
-            else EntranceOverlay.Visibility = Visibility.Collapsed;
             if (!_startedInTray && _engine.Proxy is not null && !_engine.Paused && !_engine.IsRunning)
                 _ = RunConnectAsync();
         };
@@ -212,763 +156,6 @@ public partial class MainWindow : Window
 
     private string T(string ru, string en) => _ru ? ru : en;
     private static SolidColorBrush Hex(string hex) => new((Color)ColorConverter.ConvertFromString(hex));
-    private static Color ParseColor(string hex) => (Color)ColorConverter.ConvertFromString(hex);
-
-    private static double CubicBezier(double x1, double y1, double x2, double y2, double x)
-    {
-        if (x <= 0) return 0;
-        if (x >= 1) return 1;
-        double t = x;
-        for (int i = 0; i < 6; i++)
-        {
-            double u = 1 - t;
-            double bx = 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t;
-            double dx = 3 * u * u * x1 + 6 * u * t * (x2 - x1) + 3 * t * t * (1 - x2);
-            if (Math.Abs(dx) < 1e-6) break;
-            t = Math.Clamp(t - (bx - x) / dx, 0, 1);
-        }
-        double v = 1 - t;
-        return 3 * v * v * t * y1 + 3 * v * t * t * y2 + t * t * t;
-    }
-
-    private bool IsArtTransitioning()
-    {
-        double target = _artTargetConnected ? 1.0 : 0.0;
-        return Math.Abs(_artSpread - target) > 0.0005 || Math.Abs(_artPower - target) > 0.0005;
-    }
-
-    private void SyncArtLoop()
-    {
-        bool connected = _engine.IsRunning && !_engine.Paused && !string.IsNullOrEmpty(_engine.LastIp);
-        bool want = IsVisible && WindowState != WindowState.Minimized && _page == "home"
-            && (connected || _busy || IsArtTransitioning());
-        if (want && !_artAnimating)
-        {
-            _artAnimating = true;
-            CompositionTarget.Rendering += OnArtFrame;
-        }
-        else if (!want && _artAnimating)
-        {
-            _artAnimating = false;
-            CompositionTarget.Rendering -= OnArtFrame;
-        }
-    }
-
-    private void OnArtFrame(object? sender, EventArgs e)
-    {
-        double sec = _artClock.Elapsed.TotalSeconds;
-        double target = _artTargetConnected ? 1.0 : 0.0;
-
-        double spT = _artSpreadDur > 0 ? Math.Clamp((sec - _artSpreadStartSec) / _artSpreadDur, 0, 1) : 1;
-        double spEase = CubicBezier(0.23, 0.76, 0.25, 1.0, spT);
-        _artSpread = _artSpreadFrom + (target - _artSpreadFrom) * spEase;
-
-        double pwElapsed = sec - _artPowerStartSec - _artPowerDelay;
-        double pwT = pwElapsed <= 0 ? 0 : (_artPowerDur > 0 ? Math.Clamp(pwElapsed / _artPowerDur, 0, 1) : 1);
-        double pwEase = CubicBezier(0.4, 0.0, 0.2, 1.0, pwT);
-        _artPower = _artPowerFrom + (target - _artPowerFrom) * pwEase;
-
-        ApplyHeroArtVisuals();
-
-        double period = _busy ? 1.35 : 5.1;
-        double wave = (sec % period) / period;
-        double flow = _busy ? 1.0 : _artSpread * 0.85;
-        foreach (var p in _pulses)
-        {
-            if (flow <= 0.002)
-            {
-                p.Dot.Opacity = 0;
-                p.Glow.Opacity = 0;
-                continue;
-            }
-            double t = (wave * (_busy ? 1.0 : 2.0) + p.Index * 0.381966) % 1.0;
-            double dist = t * p.TotalLen;
-            var pos = PointAlong(p.Pts, p.SegLen, dist);
-            double alpha = flow * Math.Sin(t * Math.PI);
-            Canvas.SetLeft(p.Dot, pos.X - 1.7);
-            Canvas.SetTop(p.Dot, pos.Y - 1.7);
-            p.Dot.Opacity = alpha;
-            Canvas.SetLeft(p.Glow, pos.X - 4.2);
-            Canvas.SetTop(p.Glow, pos.Y - 4.2);
-            p.Glow.Opacity = alpha * 0.24;
-        }
-
-        if (!_artTargetConnected && !_busy && !IsArtTransitioning())
-            SyncArtLoop();
-    }
-
-    private void ApplyHeroArtVisuals()
-    {
-        if (!_heroBuilt) return;
-        double a = _artSpread;
-        double lit = _artPower;
-
-        if (_heroHalo is not null) _heroHalo.Opacity = a;
-        if (_heroShadowShift is not null) _heroShadowShift.Y = 10.0 + 25.0 * a;
-
-        double subOpacity = a > 0.004 ? Math.Min(1.0, a * 5.0) : 0.0;
-        if (_heroTierShifts[0] is not null) _heroTierShifts[0]!.Y = 25.0 * a - 3.0;
-        if (_heroTiers[0] is not null) _heroTiers[0]!.Opacity = subOpacity;
-        if (_heroTierShifts[1] is not null) _heroTierShifts[1]!.Y = -3.0;
-        if (_heroTiers[1] is not null) _heroTiers[1]!.Opacity = subOpacity;
-        if (_heroTierShifts[2] is not null) _heroTierShifts[2]!.Y = -25.0 * a - 3.0;
-
-        if (_heroTopCover is not null) _heroTopCover.Opacity = 0.33 + 0.67 * a;
-        if (_heroLedBrush is not null)
-        {
-            _heroLedBrush.Color = Color.FromRgb(
-                (byte)(0x70 + (0xDD - 0x70) * a),
-                (byte)(0x86 + (0xF6 - 0x86) * a),
-                (byte)(0xA3 + (0xFF - 0xA3) * a));
-        }
-        if (_heroNeonClip is not null) _heroNeonClip.Rect = new Rect(-24, -28, Math.Max(0, 46.0 * lit), 40);
-        if (_heroNeonPath is not null) _heroNeonPath.Opacity = Math.Min(1.0, lit * 4.0);
-    }
-
-    private static Point PointAlong(Point[] pts, double[] segLen, double dist)
-    {
-        double acc = 0;
-        for (int i = 0; i < segLen.Length; i++)
-        {
-            if (acc + segLen[i] >= dist || i == segLen.Length - 1)
-            {
-                double f = segLen[i] > 0 ? Math.Clamp((dist - acc) / segLen[i], 0, 1) : 0;
-                return new Point(pts[i].X + (pts[i + 1].X - pts[i].X) * f, pts[i].Y + (pts[i + 1].Y - pts[i].Y) * f);
-            }
-            acc += segLen[i];
-        }
-        return pts[^1];
-    }
-
-    private void NavigateTo(string destination)
-    {
-        if (_page == destination) return;
-        bool forward = destination != "home";
-        _page = destination;
-
-        UIElement incoming = destination switch { "settings" => SettingsPage, "help" => HelpPage, _ => HomePage };
-        var incomingShift = destination switch { "settings" => SettingsShift, "help" => HelpShift, _ => HomeShift };
-        UIElement outgoing = destination == "home"
-            ? (SettingsPage.Visibility == Visibility.Visible ? (UIElement)SettingsPage : HelpPage)
-            : HomePage;
-        var outgoingShift = destination == "home"
-            ? (SettingsPage.Visibility == Visibility.Visible ? SettingsShift : HelpShift)
-            : HomeShift;
-
-        HomeHeaderLeft.Visibility = destination == "home" ? Visibility.Visible : Visibility.Collapsed;
-        SubHeaderLeft.Visibility = destination == "home" ? Visibility.Collapsed : Visibility.Visible;
-        BtnPrefs.Visibility = destination == "home" ? Visibility.Visible : Visibility.Collapsed;
-        BtnHelp.Visibility = destination == "home" ? Visibility.Visible : Visibility.Collapsed;
-        SubPageTitle.Text = destination == "settings" ? T("Настройки", "Settings") : T("Как пользоваться", "How to use Relay");
-
-        if (destination == "settings")
-        {
-            _syncingToggles = true;
-            ChkSystemProxy.IsChecked = _engine.Routes.SystemProxy;
-            ChkTelegramProxy.IsChecked = _engine.Routes.TelegramProxy;
-            ChkDiscordVoice.IsChecked = _engine.Routes.DiscordVoice;
-            ChkAutoStart.IsChecked = ProxyEngine.IsAutoStartEnabled();
-            TxtDirect.Text = _engine.Routes.Direct;
-            _syncingToggles = false;
-            UpdateSettingsView();
-        }
-
-        double width = Math.Max(400, ActualWidth);
-        incoming.Visibility = Visibility.Visible;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(280);
-
-        incomingShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(forward ? width * 0.28 : -width * 0.18, 0, dur) { EasingFunction = ease });
-        incoming.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, dur) { EasingFunction = ease });
-
-        var outAnim = new DoubleAnimation(forward ? -width * 0.14 : width * 0.22, dur) { EasingFunction = ease };
-        var outFade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease };
-        outFade.Completed += (_, _) =>
-        {
-            if (_page != (outgoing == HomePage ? "home" : outgoing == SettingsPage ? "settings" : "help"))
-                outgoing.Visibility = Visibility.Collapsed;
-            outgoingShift.BeginAnimation(TranslateTransform.XProperty, null);
-            outgoingShift.X = 0;
-        };
-        outgoingShift.BeginAnimation(TranslateTransform.XProperty, outAnim);
-        outgoing.BeginAnimation(OpacityProperty, outFade);
-        SyncArtLoop();
-    }
-
-    private void ApplyTheme()
-    {
-        var bg = Hex(_light ? "#F2F4F9" : "#0D0F13");
-        var surface = Hex(_light ? "#FFFFFF" : "#171A20");
-        var border = Hex(_light ? "#D8DFEB" : "#272E39");
-        var ink = Hex(_light ? "#141A25" : "#F2F4F8");
-        var muted = Hex(_light ? "#536179" : "#9AA4B6");
-        var accent = AccentColor(AccentIndex);
-        var accentInk = Hex(_light ? "#FFFFFF" : "#0E1B34");
-        var action = Hex(_light ? "#E9EEF6" : "#232936");
-        var secondary = Hex(_light ? "#E4E9F2" : "#2A303C");
-        var tabTrack = Hex(_light ? "#E9EEF6" : "#11141A");
-        var tabActive = Hex(_light ? "#FFFFFF" : "#2A3241");
-        var panelStart = surface.Color;
-        byte Shade(byte a, byte b) => (byte)((9 * a + b) / 10);
-        var panelEnd = Color.FromRgb(Shade(panelStart.R,accent.Color.R),Shade(panelStart.G,accent.Color.G),Shade(panelStart.B,accent.Color.B));
-
-        // Update dynamic resources for ScrollBar, ToggleSwitch, AndroidRadio
-        var res = System.Windows.Application.Current.Resources;
-        res["AccentBrush"] = accent;
-        res["SelectionTint"] = Tint(27);
-        res["OnAccentBrush"] = accentInk;
-        res["SwitchTrackOffBrush"] = Hex(_light ? "#CDD6E6" : "#2C3443");
-        res["SwitchThumbOffBrush"] = Hex(_light ? "#FFFFFF" : "#9AA4B6");
-        res["RadioRingOffBrush"] = Hex(_light ? "#8593AA" : "#637089");
-        res["ScrollThumbBrush"] = new SolidColorBrush(_light ? Color.FromArgb(62, 0x24, 0x5B, 0xC1) : Color.FromArgb(62, 0x98, 0xBB, 0xFF));
-        res["ScrollThumbHoverBrush"] = new SolidColorBrush(_light ? Color.FromArgb(128, 0x24, 0x5B, 0xC1) : Color.FromArgb(128, 0x98, 0xBB, 0xFF));
-
-        RootBorder.Background = bg;
-        RootBorder.BorderBrush = border;
-        HeaderTitle.Foreground = ink;
-        SubPageTitle.Foreground = ink;
-        HeaderDivider.Fill = border;
-        BtnBack.Background = surface;
-        BtnBack.Foreground = ink;
-
-        foreach (var path in new[] { IcoPrefs, IcoHelp, IcoMin, IcoClose, IcoEye, IcoEdClose, IcoOpenUrl })
-            path.Stroke = muted;
-        foreach (var path in new[] { IcoRoute, IcoWhere1, IcoWhere3, IcoH1, IcoH2, IcoH3, IcoH4, IcoH5 })
-            path.Stroke = accent;
-
-        EntranceBackdrop.Background = bg;
-        EntranceWordmark.Foreground = ink;
-
-        HeroCard.Background = new LinearGradientBrush(panelStart, panelEnd, new Point(0, 0), new Point(1, 0));
-        HeroCard.BorderBrush = new SolidColorBrush(Color.FromArgb(41, muted.Color.R, muted.Color.G, muted.Color.B));
-        ProxyTitle.Foreground = ink;
-        ProxySubtitle.Foreground = new SolidColorBrush(Color.FromArgb(204, ink.Color.R, ink.Color.G, ink.Color.B));
-        IcoEdit.Stroke = ink;
-
-        TabTrack.Background = bg;
-        RouteDivider.Background = border;
-        RouteHeading.Foreground = AppearanceLink.Foreground = ink;
-        TabTrack.BorderBrush = border;
-        TabIndicator.Background = accent;
-        ListCard.Background = bg;
-        SectionLabel.Foreground = muted;
-        TxtWebUrl.Background = surface; TxtWebUrl.BorderBrush = border; TxtWebUrl.Foreground = ink;
-        WebUrlPlaceholder.Foreground = muted;
-
-        // Settings page
-        SettingsTabTrack.Background = surface;
-        SettingsTabTrack.BorderBrush = border;
-        SettingsTabIndicator.Background = Tint(32);
-        ShareCard.Background = new LinearGradientBrush(panelEnd, panelStart, new Point(0, 0), new Point(1, 1));
-        ShareName.Foreground = ink;
-        ShareAddr.Foreground = muted;
-        ShareDivider.Fill = muted;
-        FormatLabel.Foreground = ink;
-        FormatTrack.Background = bg;
-        ShareHint.Foreground = muted;
-        BtnExportFile.Background = secondary; BtnExportFile.Foreground = ink;
-        WhereHeading.Foreground = ink;
-        WhereCard.Background = surface;
-        WhereIconBg1.Background = action;
-        WhereIconBg2.Background = action;
-        WhereIconBgDiscord.Background = action;
-        WhereIconBg3.Background = action;
-        WhereSysTitle.Foreground = ink; WhereSysSub.Foreground = muted;
-        WhereTgTitle.Foreground = ink; WhereTgSub.Foreground = muted;
-        WhereDiscordTitle.Foreground = ink; WhereDiscordSub.Foreground = muted;
-        WhereAutoTitle.Foreground = ink; WhereAutoSub.Foreground = muted;
-        WhereDiv.Fill = border;
-        WhereDivDiscord.Fill = border;
-        WhereDiv2.Fill = border;
-        LocalPortLabel.Foreground = muted;
-
-        RoutesHeading.Foreground = ink;
-        ExceptionsHeading.Foreground = ink;
-        ModeCard.Background = surface;
-        GamesTitle.Foreground = ink; GamesSub.Foreground = RestHint.Foreground = muted; ModeDiv.Fill = border;
-        DomainsCard.Background = surface;
-        BypassTitle.Foreground = ink; BypassSub.Foreground = muted;
-        DomainsHint.Foreground = DirectPlaceholder.Foreground = muted;
-        TxtDirect.Background = bg; TxtDirect.BorderBrush = border; TxtDirect.Foreground = ink;
-
-        AccentCard.Background = surface; AccentLabel.Foreground = ink;
-        ThemeLabel.Foreground = ink;
-        LangLabel.Foreground = ink;
-        PreviewDark.Background = !_light ? Tint(24) : surface;
-        PreviewLight.Background = _light ? Tint(24) : surface;
-        PreviewDark.BorderBrush = !_light ? accent : surface;
-        PreviewLight.BorderBrush = _light ? accent : surface;
-        PreviewDarkLbl.Foreground = ink; PreviewLightLbl.Foreground = ink;
-        CheckDark.Visibility = !_light ? Visibility.Visible : Visibility.Collapsed;
-        CheckLight.Visibility = _light ? Visibility.Visible : Visibility.Collapsed;
-        LangCard.Background = surface; LangTrack.Background = bg;
-        VersionFooter.Foreground = muted;
-
-        BtnApplySettings.Background = accent; BtnApplySettings.Foreground = accentInk;
-
-        // Help cards
-        foreach (var card in new[] { HelpCard1, HelpCard2, HelpCard3, HelpCard4, HelpCard5 }) card.Background = surface;
-        foreach (var t in new[] { H1Title, H2Title, H3Title, H4Title, H5Title }) t.Foreground = ink;
-        foreach (var t in new[] { H1Body, H2Body, H3Body, H4Body, H5Body }) t.Foreground = muted;
-
-        // Editor modal
-        EditorCard.Background = surface;
-        EditorCard.BorderBrush = border;
-        EditorTitle.Foreground = ink;
-        ProtocolLabel.Foreground = ink;
-        AddressLabel.Foreground = ink;
-        EditorHint.Foreground = muted;
-        AddressHidden.Background = bg; AddressHidden.BorderBrush = border; AddressHidden.Foreground = ink;
-        AddressVisible.Background = bg; AddressVisible.BorderBrush = border; AddressVisible.Foreground = ink;
-        BtnImportFile.Background = secondary; BtnImportFile.Foreground = ink;
-        BtnForget.Background = Brushes.Transparent;
-        BtnSave.Background = accent; BtnSave.Foreground = accentInk;
-
-        UpdateTabAppearance();
-        UpdateSettingsView();
-        UpdateProtocolButtons();
-        RenderServices();
-        UpdateHero();
-        DrawHeroArt();
-        DrawMiniThemeArt(PreviewDarkArt, light: false);
-        DrawMiniThemeArt(PreviewLightArt, light: true);
-    }
-
-    private void UpdateTabAppearance()
-    {
-        var accent = AccentColor(AccentIndex);
-        var ink = Hex(_light ? "#141A25" : "#F2F4F8");
-        var muted = Hex(_light ? "#536179" : "#9AA4B6");
-
-        TxtTabApps.Foreground = _webTab ? muted : accent;
-        IcoTabApps.Stroke = _webTab ? muted : accent;
-        TxtTabWeb.Foreground = _webTab ? accent : muted;
-        IcoTabWeb.Stroke = _webTab ? accent : muted;
-        WebUrlBar.Visibility = _webTab ? Visibility.Visible : Visibility.Collapsed;
-        SectionLabel.Text = _webTab ? T("Системный браузер", "System browser") : T("Приложения Windows", "Windows apps");
-        PositionTabIndicator(animate: true);
-    }
-
-    private void PositionTabIndicator(bool animate)
-    {
-        double w = TabGrid.ActualWidth;
-        if (w <= 0) return;
-        double targetX = _webTab ? w / 2.0 : 0;
-        if (animate)
-            TabSlide.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(targetX, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        else
-            TabSlide.X = targetX;
-    }
-
-    private void UpdateSettingsView()
-    {
-        var accent = AccentColor(AccentIndex);
-        var accentInk = Hex(_light ? "#FFFFFF" : "#0E1B34");
-        var muted = Hex(_light ? "#536179" : "#9AA4B6");
-        var ink = Hex(_light ? "#141A25" : "#F2F4F8");
-        var action = Hex(_light ? "#E9EEF6" : "#232936");
-
-        PaintSwatches();
-        STabProxyTxt.Foreground = _settingsTab == 0 ? accent : muted;
-        STabRoutesTxt.Foreground = _settingsTab == 1 ? accent : muted;
-        STabStyleTxt.Foreground = _settingsTab == 2 ? accent : muted;
-        SecProxy.Visibility = _settingsTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        SecRoutes.Visibility = _settingsTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        SecStyle.Visibility = _settingsTab == 2 ? Visibility.Visible : Visibility.Collapsed;
-        BtnApplySettings.Visibility = _settingsTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        PositionSettingsTabIndicator(animate: true);
-
-        bool hasProxy = _engine.Proxy is not null;
-        ShareCard.Visibility = hasProxy ? Visibility.Visible : Visibility.Collapsed;
-        if (hasProxy)
-        {
-            var p = _engine.Proxy!;
-            ShareName.Text = !string.IsNullOrEmpty(_engine.ProxyName) ? _engine.ProxyName : $"{p.Server}:{p.ServerPort}";
-            ShareAddr.Text = $"{p.Scheme.ToUpperInvariant()} · {p.Server}:{p.ServerPort}";
-            ShareDot.Fill = _engine.IsRunning && !_engine.Paused ? accent : muted;
-        }
-        FmtRelay.Background = _compactLink ? action : Brushes.Transparent;
-        FmtRelay.Foreground = _compactLink ? ink : muted;
-        FmtUrl.Background = !_compactLink ? action : Brushes.Transparent;
-        FmtUrl.Foreground = !_compactLink ? ink : muted;
-        BtnCopyLink.Background = accent; BtnCopyLink.Foreground = accentInk;
-        ShareHint.Text = _compactLink
-            ? T("Для новой Relay. В ссылке есть пароль.", "For the new Relay. Includes a password.")
-            : T("Для старых версий. В ссылке есть пароль.", "For older versions. Includes a password.");
-
-        LangEn.Background = !_ru ? action : Brushes.Transparent; LangEn.Foreground = !_ru ? ink : muted;
-        LangRu.Background = _ru ? action : Brushes.Transparent; LangRu.Foreground = _ru ? ink : muted;
-        LocalPortLabel.Text = _engine.Port > 0 ? $"{T("Локальный адрес", "Local address")}  ·  127.0.0.1:{_engine.Port}" : "";
-        if (_settingsTab == 2)
-        {
-            DrawMiniThemeArt(PreviewDarkArt, light: false);
-            DrawMiniThemeArt(PreviewLightArt, light: true);
-        }
-    }
-
-    private void PositionSettingsTabIndicator(bool animate)
-    {
-        double w = SettingsTabGrid.ActualHeight;
-        if (w <= 0) return;
-        double targetX = _settingsTab * (w / 3.0);
-        if (animate)
-            SettingsTabSlide.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(targetX, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        else
-            SettingsTabSlide.Y = targetX;
-    }
-
-    private void ApplyLanguage()
-    {
-        HeaderTitle.Text = "Relay";
-        BtnPrefs.ToolTip = T("Настройки", "Settings");
-        BtnHelp.ToolTip = T("Справка", "Help");
-        BtnMin.ToolTip = T("Свернуть", "Minimize");
-        BtnClose.ToolTip = T("Скрыть в трей", "Hide to tray");
-        TxtTabApps.Text = T("Приложения", "Applications");
-        TxtTabWeb.Text = T("Сайты", "Web");
-        STabProxyTxt.Text = T("Прокси", "Proxy");
-        RouteHeading.Text = STabRoutesTxt.Text = T("Правила", "Routing");
-        AppearanceLink.Text = STabStyleTxt.Text = T("Оформление", "Appearance");
-        FormatLabel.Text = T("Формат ссылки", "Link format");
-        BtnCopyLink.Content = T("Копировать", "Copy link");
-        BtnExportFile.Content = T("Сохранить", "Save file");
-        WhereHeading.Text = T("Подключения", "Connections");
-        WhereSysTitle.Text = T("Прокси Windows", "Windows proxy");
-        WhereSysSub.Text = T("Браузер и совместимые приложения", "Browser and supported apps");
-        WhereTgTitle.Text = "Telegram";
-        WhereTgSub.Text = T("Передавать SOCKS5 при открытии", "Offer SOCKS5 on launch");
-        WhereDiscordTitle.Text = "Discord Voice (winws)";
-        WhereDiscordSub.Text = T("Обход RTC для голосовых каналов (UDP)", "Bypass voice channel blocking (UDP)");
-        WhereAutoTitle.Text = T("Запускать при включении ПК", "Start with Windows");
-        WhereAutoSub.Text = T("В фоне в системном трее", "Silently in the system tray");
-        RoutesHeading.Text = T("Без прокси", "Direct connections");
-        ExceptionsHeading.Text = T("Свои исключения", "Custom exclusions");
-        BypassTitle.Text = T("Российские сайты", "Russian sites");
-        BypassSub.Text = T("Зоны .ru, .рф, .su и российские сервисы", ".ru, .рф, .su and Russian services");
-        GamesTitle.Text = T("Игры и лаунчеры", "Games and launchers");
-        GamesSub.Text = T("Steam, Epic Games, Lesta Games, VK Play и другие", "Steam, Epic Games, Lesta Games, VK Play and more");
-        RestHint.Text = T("Остальные сайты открываются через прокси.", "Other sites use the proxy.");
-        DomainsHint.Text = T("Домены через запятую. Поддомены включены.", "Separate domains with commas. Includes subdomains.");
-        BtnApplySettings.Content = T("Сохранить", "Save");
-        ThemeLabel.Text = T("Тема", "Theme");
-        PreviewDarkLbl.Text = T("Тёмная", "Dark");
-        PreviewLightLbl.Text = T("Светлая", "Light");
-        LangLabel.Text = T("Язык", "Language");
-        ProtocolLabel.Text = T("Протокол", "Protocol");
-        AddressLabel.Text = T("Адрес прокси", "Proxy address");
-        EditorHint.Text = T("Поддерживаются relay://v1/…, URL и сервер:порт:логин:пароль.", "Supports relay://v1/…, URL and host:port:user:pass.");
-        BtnImportFile.Content = T("Из файла", "Import file");
-        BtnForget.Content = T("Удалить", "Forget");
-        BtnSave.Content = T("Проверить и сохранить", "Check and save");
-        H1Title.Text = T("Добавьте прокси", "Add a proxy");
-        H1Body.Text = T("Вставьте ссылку Relay, HTTP, HTTPS или SOCKS5. Можно выбрать текстовый файл. Нажмите «Проверить и сохранить».\n\nПосле проверки карточка покажет задержку. Карандаш меняет адрес, круговая стрелка проверяет связь.",
-            "Paste a Relay, HTTP, HTTPS or SOCKS5 link, or import a text file. Click Check and save.\n\nThe card shows latency. Use the pencil to change the address and the circular arrow to check connectivity.");
-        H2Title.Text = T("Приложения и сайты", "Apps and sites");
-        H2Body.Text = T("Во вкладке «Приложения» Relay автоматически находит установленные на ПК программы (ChatGPT, Claude, Antigravity, Telegram, Discord, Firefox, Cursor). Во вкладке «Сайты» ссылки открываются в браузере по умолчанию.",
-            "Under Apps, Relay auto-detects installed desktop apps (ChatGPT, Claude, Antigravity, Telegram, Discord, Firefox, Cursor). Under Web, links open in your default browser.");
-        H3Title.Text = "Telegram";
-        H3Body.Text = T("В разделе «Приложения» нажмите «Открыть» рядом с Telegram и подтвердите подключение в Telegram. После отключения Relay выключите SOCKS5 в настройках Telegram.",
-            "Click Open next to Telegram and confirm in Telegram. Disable SOCKS5 in Telegram settings after disconnecting Relay.");
-        H4Title.Text = T("Отправьте ссылку", "Share a link");
-        H4Body.Text = T("В Настройках выберите Relay для короткой ссылки или URL для старой версии. Отправляйте ссылку только тем, кому доверяете доступ к серверу.",
-            "In Settings, choose Relay for a short link or URL for older versions. Share only with people you trust to access your server.");
-        H5Title.Text = T("Если пропал интернет", "Troubleshooting");
-        H5Body.Text = T("Отключите прокси и подключитесь снова. Закрытие окна сворачивает Relay в трей; при выходе из трея системный прокси Windows автоматически сбрасывается.",
-            "Disconnect and reconnect. Closing hides Relay to the tray; quitting from the tray clears the Windows system proxy automatically.");
-        if (_page != "home") SubPageTitle.Text = _page == "settings" ? T("Настройки", "Settings") : T("Как пользоваться", "How to use Relay");
-        UpdateTabAppearance();
-        UpdateSettingsView();
-        UpdateHero();
-        RenderServices();
-    }
-
-    private void UpdateProtocolButtons()
-    {
-        var activeBg = AccentColor(AccentIndex);
-        var activeFg = Hex(_light ? "#FFFFFF" : "#0E1B34");
-        var idleBg = Hex(_light ? "#E4E9F2" : "#2A303C");
-        var idleFg = Hex(_light ? "#141A25" : "#F2F4F8");
-        foreach (var b in new[] { ProtoHttp, ProtoHttps, ProtoSocks5 })
-        {
-            bool on = (string)b.Tag == _selectedScheme;
-            b.Background = on ? activeBg : idleBg;
-            b.Foreground = on ? activeFg : idleFg;
-        }
-    }
-
-    private void UpdateHero()
-    {
-        var p = _engine.Proxy;
-        bool running = _engine.IsRunning && !_engine.Paused;
-        bool live = running && !string.IsNullOrEmpty(_engine.LastIp);
-        var accent = AccentColor(AccentIndex);
-        var accentInk = Hex(_light ? "#FFFFFF" : "#0E1B34");
-        var muted = Hex(_light ? "#536179" : "#9AA4B6");
-        var secondaryBg = Hex(_light ? "#E4E9F2" : "#2A303C");
-        var ink = Hex(_light ? "#141A25" : "#F2F4F8");
-
-        var stateColor = live || _busy ? accent : muted;
-        StatusDot.Fill = stateColor;
-        StatusHalo.Fill = stateColor;
-        StatusLabel.Foreground = stateColor;
-        StatusLabel.Text = _busy ? (_busyText ?? T("Проверяем…", "Checking…"))
-            : p is null || _engine.Paused ? T("Нет подключения", "Disconnected")
-            : live ? (_engine.Routes.SystemProxy ? T("Прокси Windows", "Windows proxy") : T("Локальный прокси", "Local proxy"))
-            : T("Не проверен", "Unverified");
-
-        ProxyTitle.Text = p is null
-            ? T("Прокси не настроен", "No proxy yet")
-            : !string.IsNullOrEmpty(_engine.ProxyName) ? _engine.ProxyName : $"{p.Server}:{p.ServerPort}";
-        ProxyTitle.FontSize = ProxyTitle.Text.Length > 14 ? 20 : 26;
-        ProxyTitle.ToolTip = ProxyTitle.Text;
-        EditGlyphBox.Visibility = p is null ? Visibility.Collapsed : Visibility.Visible;
-
-        ProxySubtitle.Text = p is null
-            ? T("HTTP, HTTPS или SOCKS5", "HTTP, HTTPS or SOCKS5")
-            : live ? $"{p.Scheme.ToUpperInvariant()} · {_engine.LastMs} {T("мс", "ms")}"
-            : $"{p.Scheme.ToUpperInvariant()} · {(_engine.Paused ? T("Отключено", "Paused") : T("Сохранён", "Saved"))}";
-
-
-        ErrorBanner.Text = _error;
-        ErrorBanner.Visibility = string.IsNullOrWhiteSpace(_error) ? Visibility.Collapsed : Visibility.Visible;
-
-        if (p is null)
-        {
-            ConnectPlusBox.Visibility = Visibility.Visible;
-            ConnectText.Text = T("Добавить прокси", "Add proxy");
-            ConnectText.Foreground = accentInk;
-            IcoPlus.Stroke = accentInk;
-            BtnConnect.Background = accent;
-            BtnCheck.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            ConnectPlusBox.Visibility = Visibility.Collapsed;
-            ConnectText.Text = _engine.Paused ? T("Подключиться", "Connect") : T("Отключиться", "Disconnect");
-            ConnectText.Foreground = _engine.Paused ? accentInk : ink;
-            BtnConnect.Background = _engine.Paused ? accent : secondaryBg;
-            BtnCheck.Background = secondaryBg;
-            IcoRefresh.Stroke = ink;
-            BtnCheck.Visibility = _engine.Paused ? Visibility.Collapsed : Visibility.Visible;
-        }
-        bool checking = _checkCts is { IsCancellationRequested: false };
-        if (checking) ConnectText.Text = T("Отключиться", "Disconnect");
-        BtnConnect.IsEnabled = !_busy || checking;
-        BtnCheck.IsEnabled = BtnForget.IsEnabled = BtnApplySettings.IsEnabled = !_busy;
-        ChkSystemProxy.IsEnabled = ChkTelegramProxy.IsEnabled = ChkDiscordVoice.IsEnabled = !_busy;
-        SecRoutes.IsEnabled = !_busy;
-        BtnApplySettings.Content = _busyText ?? T("Сохранить", "Save");
-        DrawHeroArt();
-        SyncArtLoop();
-    }
-
-    private void DrawMiniThemeArt(Canvas target, bool light)
-    {
-        double w = target.ActualWidth;
-        double h = target.ActualHeight;
-        if (w < 10 || h < 10) return;
-        RenderIsometricStack(target, w, h, connected: true, light: light, animated: false);
-    }
-
-    private void DrawHeroArt()
-    {
-        double w = HeroArtCanvas.ActualWidth;
-        double h = HeroArtCanvas.ActualHeight;
-        if (w < 10 || h < 10) return;
-
-        bool connected = _engine.IsRunning && !_engine.Paused && !string.IsNullOrEmpty(_engine.LastIp);
-        bool firstBuild = !_heroBuilt;
-        if (!_heroBuilt || Math.Abs(w - _heroBuiltW) > 0.5 || Math.Abs(h - _heroBuiltH) > 0.5 || _light != _heroBuiltLight)
-        {
-            if (firstBuild)
-            {
-                _artTargetConnected = connected;
-                _artSpread = _artSpreadFrom = connected ? 1.0 : 0.0;
-                _artPower = _artPowerFrom = connected ? 1.0 : 0.0;
-                _artSpreadStartSec = _artPowerStartSec = _artClock.Elapsed.TotalSeconds;
-            }
-            RenderIsometricStack(HeroArtCanvas, w, h, connected: connected, light: _light, animated: true);
-            _heroBuilt = true;
-            _heroBuiltW = w;
-            _heroBuiltH = h;
-            _heroBuiltLight = _light;
-        }
-
-        if (!firstBuild && connected != _artTargetConnected)
-        {
-            double now = _artClock.Elapsed.TotalSeconds;
-            _artTargetConnected = connected;
-            _artSpreadFrom = _artSpread;
-            _artSpreadStartSec = now;
-            _artSpreadDur = connected ? 0.84 : 0.64;
-
-            _artPowerFrom = _artPower;
-            _artPowerStartSec = now;
-            _artPowerDelay = connected ? 0.44 : 0.0;
-            _artPowerDur = connected ? 0.72 : 0.26;
-        }
-
-        ApplyHeroArtVisuals();
-    }
-
-    // Vector-identical port of Android RelayArt.kt with smooth 3-layer unfold & pulsing circuit traces (zero levitation)
-    private void RenderIsometricStack(Canvas target, double w, double h, bool connected, bool light, bool animated)
-    {
-        target.Children.Clear();
-        if (animated) _pulses.Clear();
-
-        double a = animated ? _artSpread : (connected ? 1.0 : 0.0);
-        double x = w * 0.5;
-        double y = h * 0.505;
-        double unit = Math.Min(w / (animated ? 224.0 : 175.0), h / 155.0);
-
-        var root = new Canvas();
-        var tg = new TransformGroup();
-        tg.Children.Add(new ScaleTransform(unit, unit));
-        tg.Children.Add(new TranslateTransform(x, y));
-        root.RenderTransform = tg;
-
-        if (animated || connected)
-        {
-            var halo = new Ellipse
-            {
-                Width = 166, Height = 166, Opacity = a,
-                Fill = new RadialGradientBrush(Color.FromArgb(62, 0x55, 0x8D, 0xFF), Colors.Transparent)
-            };
-            Canvas.SetLeft(halo, -83); Canvas.SetTop(halo, -83);
-            root.Children.Add(halo);
-            if (animated) _heroHalo = halo;
-        }
-
-        var traceColor = ParseColor(light ? "#5275AE" : "#87A2CA");
-        var signalColor = ParseColor(light ? "#386BD0" : "#97C6FF");
-        var traceBrush = new SolidColorBrush(Color.FromArgb(66, traceColor.R, traceColor.G, traceColor.B));
-        var nodeBrush = new SolidColorBrush(Color.FromArgb(132, traceColor.R, traceColor.G, traceColor.B));
-        var signalBrush = new SolidColorBrush(signalColor);
-
-        int[][] tracePts =
-        [
-            [-105,-96,-77,-68,-45,-68,-12,-35,-12,0], [-39,-103,-39,-82,-5,-48,-5,-10],
-            [14,-102,14,-63,3,-52,3,-4], [78,-96,41,-59,41,-43,17,-19,17,0],
-            [94,-52,70,-52,47,-29,47,-17,30,0], [94,-12,70,-12,58,0,34,0],
-            [98,39,75,39,52,16,21,16], [88,80,62,54,62,38,38,14,24,14],
-            [32,112,32,63,12,43,12,8], [-5,111,-5,77,2,70,2,15],
-            [-84,113,-48,77,-48,64,-16,32,-16,0], [-102,88,-79,65,-68,65,-33,30,-33,8],
-        ];
-        for (int idx = 0; idx < tracePts.Length; idx++)
-        {
-            var raw = tracePts[idx];
-            var pts = new Point[raw.Length / 2];
-            for (int i = 0; i < pts.Length; i++) pts[i] = new Point(raw[i * 2], raw[i * 2 + 1]);
-            var fig = new PathFigure { StartPoint = pts[0] };
-            var segLen = new double[pts.Length - 1];
-            double total = 0;
-            for (int i = 1; i < pts.Length; i++)
-            {
-                fig.Segments.Add(new LineSegment(pts[i], true));
-                double dx = pts[i].X - pts[i - 1].X, dy = pts[i].Y - pts[i - 1].Y;
-                segLen[i - 1] = Math.Sqrt(dx * dx + dy * dy);
-                total += segLen[i - 1];
-            }
-            root.Children.Add(new WpfPath { Data = new PathGeometry([fig]), Stroke = traceBrush, StrokeThickness = 0.85, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round });
-            var nodePos = PointAlong(pts, segLen, total * 0.37);
-            var node = new Ellipse { Width = 3.1, Height = 3.1, Fill = nodeBrush };
-            Canvas.SetLeft(node, nodePos.X - 1.55); Canvas.SetTop(node, nodePos.Y - 1.55);
-            root.Children.Add(node);
-
-            if (animated)
-            {
-                var glow = new Ellipse { Width = 8.4, Height = 8.4, Fill = signalBrush, Opacity = 0 };
-                var dot = new Ellipse { Width = 3.4, Height = 3.4, Fill = signalBrush, Opacity = 0 };
-                root.Children.Add(glow);
-                root.Children.Add(dot);
-                _pulses.Add((dot, glow, pts, segLen, total, idx));
-            }
-        }
-
-        var faceGeo = Geometry.Parse("M-51,-4 L-9,-25 Q0,-29 9,-25 L51,-4 Q59,0 51,4 L9,25 Q0,29 -9,25 L-51,4 Q-59,0 -51,-4 Z");
-        var wallGeo = Geometry.Parse("M-55,0 L-55,9 Q-55,11 -51,13 L-9,34 Q0,38 9,34 L51,13 Q55,11 55,9 L55,0 Z");
-        var edgeBrush = new SolidColorBrush(Color.FromArgb(158, 0x9E, 0xC6, 0xFF));
-        var topEdgeBrush = new SolidColorBrush(Color.FromArgb(210, 0x9E, 0xC6, 0xFF));
-        var shellBrush = new LinearGradientBrush(new GradientStopCollection
-        {
-            new(ParseColor("#50688B"), 0.0), new(ParseColor("#2B3C58"), 0.07), new(ParseColor("#465977"), 0.43),
-            new(ParseColor("#7188AC"), 0.50), new(ParseColor("#2E405E"), 0.58), new(ParseColor("#1A2539"), 0.94), new(ParseColor("#495D7D"), 1.0),
-        }, new Point(0, 0.5), new Point(1, 0.5));
-        var glassBrush = new LinearGradientBrush(new GradientStopCollection
-        {
-            new(ParseColor("#6D82A2"), 0.0), new(ParseColor("#344661"), 0.5), new(ParseColor("#25354E"), 1.0),
-        }, new Point(0, 0), new Point(1, 1));
-        var coverBrush = new LinearGradientBrush(new GradientStopCollection
-        {
-            new(ParseColor("#EBF4FF"), 0.0), new(ParseColor("#9EC0FC"), 0.5), new(ParseColor("#638ED5"), 1.0),
-        }, new Point(0, 0), new Point(1, 1));
-        var ledBrush = new SolidColorBrush(Color.FromRgb(
-            (byte)(0x70 + (0xDD - 0x70) * a),
-            (byte)(0x86 + (0xF6 - 0x86) * a),
-            (byte)(0xA3 + (0xFF - 0xA3) * a)));
-        if (animated) _heroLedBrush = ledBrush;
-
-        var stackGroup = new Canvas();
-        var shadowShift = new TranslateTransform(0, 10 + 25 * a);
-        stackGroup.Children.Add(new WpfPath { Data = faceGeo, Fill = new SolidColorBrush(Color.FromArgb(54, 0, 0, 0)), RenderTransform = shadowShift });
-        if (animated) _heroShadowShift = shadowShift;
-
-        int tierIdx = 0;
-        for (int level = 1; level >= -1; level--, tierIdx++)
-        {
-            if (!animated && !connected && level != -1) continue;
-            var tierShift = new TranslateTransform(0, (level * 25 * a) - 3);
-            var tier = new Canvas { RenderTransform = tierShift };
-            if (animated)
-            {
-                _heroTiers[tierIdx] = tier;
-                _heroTierShifts[tierIdx] = tierShift;
-                if (level != -1) tier.Opacity = a > 0.004 ? Math.Min(1.0, a * 5.0) : 0.0;
-            }
-
-            tier.Children.Add(new WpfPath { Data = wallGeo, Fill = shellBrush, Stroke = edgeBrush, StrokeThickness = 0.8 });
-            tier.Children.Add(new WpfPath { Data = faceGeo, Fill = glassBrush });
-            if (level == -1)
-            {
-                var topCover = new WpfPath { Data = faceGeo, Fill = coverBrush, Opacity = 0.33 + 0.67 * a };
-                tier.Children.Add(topCover);
-                if (animated) _heroTopCover = topCover;
-            }
-            tier.Children.Add(new WpfPath { Data = faceGeo, Stroke = topEdgeBrush, StrokeThickness = 1.05 });
-            tier.Children.Add(new Line { X1 = -43, Y1 = 13, X2 = -23, Y2 = 23, Stroke = ledBrush, StrokeThickness = 1.65, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-            for (int i = 0; i <= 2; i++)
-                tier.Children.Add(new Line { X1 = 14 + i * 8, Y1 = 26 - i * 4, X2 = 18 + i * 8, Y2 = 24 - i * 4, Stroke = ledBrush, StrokeThickness = 1.7, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-            if (level == -1)
-            {
-                tier.Children.Add(new WpfPath { Data = faceGeo, Stroke = new SolidColorBrush(Color.FromArgb(118, 255, 255, 255)), StrokeThickness = 0.85, RenderTransform = new ScaleTransform(0.87, 0.87) });
-                var badgeGeo = Geometry.Parse("M-16,-2 L-9,-14 Q-7,-18 0,-18 L10,-18 M-7,3 L0,-9 L11,-9 M4,3 L11,-8");
-                var btg = new TransformGroup();
-                btg.Children.Add(new RotateTransform(45)); btg.Children.Add(new ScaleTransform(1.48, 0.77)); btg.Children.Add(new TranslateTransform(-6, 4));
-                tier.Children.Add(new WpfPath { Data = badgeGeo, Stroke = Hex("#162948"), StrokeThickness = 7.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, RenderTransform = btg });
-                if (animated || connected)
-                {
-                    var neon = new LinearGradientBrush(new GradientStopCollection { new(ParseColor("#F1FFFF"), 0.0), new(ParseColor("#5DFFFF"), 0.55), new(ParseColor("#1CCAFD"), 1.0) }, new Point(0, 0), new Point(1, 1));
-                    var neonPath = new WpfPath { Data = badgeGeo, Stroke = neon, StrokeThickness = 4.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, RenderTransform = btg };
-                    if (animated)
-                    {
-                        var neonClip = new RectangleGeometry(new Rect(-24, -28, Math.Max(0, 46.0 * _artPower), 40));
-                        neonPath.Clip = neonClip;
-                        neonPath.Opacity = Math.Min(1.0, _artPower * 4.0);
-                        _heroNeonClip = neonClip;
-                        _heroNeonPath = neonPath;
-                    }
-                    tier.Children.Add(neonPath);
-                }
-            }
-            stackGroup.Children.Add(tier);
-        }
-        root.Children.Add(stackGroup);
-        target.Children.Add(root);
-    }
-
     private BitmapImage? LoadLogo(string relativePath, bool mono = false)
     {
         var key = mono ? $"{relativePath}_{(_light ? "light" : "dark")}.png" : relativePath;
@@ -986,28 +173,6 @@ public partial class MainWindow : Window
         }
         catch { return null; }
     }
-
-    private FrameworkElement BuildIconElement(string logoResource, bool mono, bool whitePlate = false)
-    {
-        var img = new WpfImage
-        {
-            Source = LoadLogo(logoResource, mono),
-            Width = whitePlate ? 22 : 28,
-            Height = whitePlate ? 22 : 28,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-            SnapsToDevicePixels = true
-        };
-        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.Fant);
-        if (!whitePlate) return img;
-        return new Border
-        {
-            Width = 28, Height = 28, CornerRadius = new CornerRadius(8),
-            Background = Brushes.White, VerticalAlignment = VerticalAlignment.Center,
-            Child = img
-        };
-    }
-
     private async Task RefreshAppsAsync()
     {
         if (_refreshingApps) return;
@@ -1017,229 +182,13 @@ public partial class MainWindow : Window
             var apps = await Task.Run(() => ProxyEngine.DesktopApps.Select(ProxyEngine.DetectDesktopApp).ToArray());
             if (_detectedApps is not null && _detectedApps.SequenceEqual(apps)) return;
             _detectedApps = apps;
-            if (!_webTab) RenderServices();
+            if (_page=="apps") Catalog(); else if (_page=="home") Home();
         }
         catch (Exception ex) { Debug.WriteLine(ex.Message); }
         finally { _refreshingApps = false; }
     }
-
-    private void RenderServices()
-    {
-        ServiceList.Children.Clear();
-        var border = Hex(_light ? "#D8DFEB" : "#272E39");
-        var ink = Hex(_light ? "#141A25" : "#F2F4F8");
-        var muted = Hex(_light ? "#536179" : "#9AA4B6");
-        var secondaryBg = Hex(_light ? "#E4E9F2" : "#2A303C");
-        var accentTintBg = Tint(30);
-        var accentFg = AccentColor(AccentIndex);
-
-        if (!_webTab)
-        {
-            // Desktop Windows Apps tab — auto-detects installed PC apps (.exe + Store MSIX!)
-            var apps = ProxyEngine.DesktopApps;
-            for (int i = 0; i < apps.Length; i++)
-            {
-                var app = apps[i];
-                var detected = _detectedApps?[i] ?? new DetectedApp(null, null);
-                if (i > 0) ServiceList.Children.Add(new Border { Height = 1, Margin = new Thickness(54, 0, 14, 0), Background = border, Opacity = 0.7 });
-
-                var row = new Grid { Margin = new Thickness(6, 9, 8, 9), MinHeight = 44 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                row.Children.Add(BuildIconElement(app.LogoResource, app.Mono, app.WhitePlate));
-
-                var info = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock { Text = app.Title, Foreground = ink, FontWeight = FontWeights.SemiBold, FontSize = 16 });
-                if (!detected.IsInstalled)
-                    info.Children.Add(new TextBlock { Text = T("Не установлено", "Not installed"), Foreground = muted, FontSize = 12, Margin = new Thickness(0, 1, 0, 0) });
-                Grid.SetColumn(info, 1); row.Children.Add(info);
-
-                bool isInstall = !detected.IsInstalled;
-                var btn = new System.Windows.Controls.Button
-                {
-                    Content = isInstall ? T("Установить", "Install") : T("Открыть", "Open"),
-                    Style = (Style)FindResource("PillButton"),
-                    Height = 34, MinWidth = _ru ? 104 : 92, Padding = new Thickness(12, 0, 12, 0),
-                    Background = isInstall ? accentTintBg : Hex(_light ? "#FFFFFF" : "#1C2028"),
-                    Foreground = isInstall ? accentFg : ink,
-                    FontSize = 14
-                };
-                btn.IsEnabled = _detectedApps is not null;
-                btn.Click += (_, _) => Launch(() => _engine.OpenDesktopApp(app, detected));
-                Grid.SetColumn(btn, 2); row.Children.Add(btn);
-                ServiceList.Children.Add(row);
-            }
-            return;
-        }
-
-        // Web Services tab
-        var sites = ProxyEngine.WebServices;
-        for (int i = 0; i < sites.Length; i++)
-        {
-            var site = sites[i];
-            if (i > 0) ServiceList.Children.Add(new Border { Height = 1, Margin = new Thickness(54, 0, 14, 0), Background = border, Opacity = 0.7 });
-
-            var row = new Grid { Margin = new Thickness(6, 9, 8, 9), MinHeight = 44 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            row.Children.Add(BuildIconElement(site.LogoResource, site.Mono));
-
-            var info = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = site.Title, Foreground = ink, FontWeight = FontWeights.SemiBold, FontSize = 16 });
-            info.Children.Add(new TextBlock { Text = site.Url, Foreground = muted, FontSize = 12, Margin = new Thickness(0, 1, 0, 0) });
-            Grid.SetColumn(info, 1); row.Children.Add(info);
-
-            var btn = new System.Windows.Controls.Button
-            {
-                Content = T("Открыть", "Open"),
-                Style = (Style)FindResource("PillButton"),
-                Height = 34, MinWidth = _ru ? 104 : 92, Padding = new Thickness(12, 0, 12, 0),
-                Background = secondaryBg, Foreground = ink, FontSize = 14
-            };
-            btn.Click += (_, _) => Launch(() => _engine.OpenUrl(site.Url));
-            Grid.SetColumn(btn, 2); row.Children.Add(btn);
-            ServiceList.Children.Add(row);
-        }
-    }
-
-    private void PlayEntrance()
-    {
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var strokeEase = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        var flyEase = new CubicEase { EasingMode = EasingMode.EaseInOut };
-
-        const double startScale = 3.35;
-        double logoPx = 30.0 * startScale;
-        double centerX = Math.Max(0, (ActualWidth / 2.0) - (logoPx / 2.0) - 17.0);
-        double centerY = Math.Max(0, (ActualHeight / 2.0) - (logoPx / 2.0) - 24.0);
-        LogoShift.X = centerX; LogoShift.Y = centerY;
-
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, () =>
-        {
-            var logoFade = new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.32)) { BeginTime = TimeSpan.FromSeconds(0.06), EasingFunction = easeOut };
-            var pop = new DoubleAnimation(2.85, startScale, TimeSpan.FromSeconds(0.38)) { BeginTime = TimeSpan.FromSeconds(0.06), EasingFunction = easeOut };
-            EntranceLogo.BeginAnimation(OpacityProperty, logoFade);
-            LogoScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
-            LogoScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
-
-            void AnimateStroke(WpfPath path, double fromDash, double startSec, double durSec) =>
-                path.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(fromDash, 0, TimeSpan.FromSeconds(durSec)) { BeginTime = TimeSpan.FromSeconds(startSec), EasingFunction = strokeEase });
-
-            AnimateStroke(Stroke1, 10.0, 0.22, 0.68);
-            AnimateStroke(Stroke2, 7.5, 0.44, 0.62);
-            AnimateStroke(Stroke3, 4.8, 0.64, 0.54);
-
-            var wordFade = new DoubleAnimationUsingKeyFrames();
-            wordFade.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(0.84))));
-            wordFade.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.26)), easeOut));
-            wordFade.KeyFrames.Add(new LinearDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.48))));
-            wordFade.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.78)), easeOut));
-            EntranceWordmark.BeginAnimation(OpacityProperty, wordFade);
-            WordmarkShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(18, 0, TimeSpan.FromSeconds(0.46)) { BeginTime = TimeSpan.FromSeconds(0.84), EasingFunction = easeOut });
-
-            var bgFade = new DoubleAnimation(1, 0, TimeSpan.FromSeconds(0.56)) { BeginTime = TimeSpan.FromSeconds(1.52), EasingFunction = easeOut };
-            bgFade.Completed += (_, _) => EntranceOverlay.Visibility = Visibility.Collapsed;
-            LogoShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(centerX, 0, TimeSpan.FromSeconds(0.62)) { BeginTime = TimeSpan.FromSeconds(1.48), EasingFunction = flyEase });
-            LogoShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(centerY, 0, TimeSpan.FromSeconds(0.62)) { BeginTime = TimeSpan.FromSeconds(1.48), EasingFunction = flyEase });
-            LogoScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(startScale, 1.0, TimeSpan.FromSeconds(0.62)) { BeginTime = TimeSpan.FromSeconds(1.48), EasingFunction = flyEase });
-            LogoScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(startScale, 1.0, TimeSpan.FromSeconds(0.62)) { BeginTime = TimeSpan.FromSeconds(1.48), EasingFunction = flyEase });
-            EntranceBackdrop.BeginAnimation(OpacityProperty, bgFade);
-        });
-    }
-
-    private void EntranceOverlay_Click(object sender, MouseButtonEventArgs e) => EntranceOverlay.Visibility = Visibility.Collapsed;
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); }
-    private void BtnMin_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-    private void BtnClose_Click(object sender, RoutedEventArgs e) => Hide();
     protected override void OnClosing(CancelEventArgs e) { if (!_exiting) { e.Cancel = true; Hide(); return; } base.OnClosing(e); }
-
-    private void BtnPrefs_Click(object sender, RoutedEventArgs e) { _settingsTab = 0; OptionsScroll.ScrollToTop(); NavigateTo("settings"); }
-    private void OpenRoutingPage_Click(object sender, RoutedEventArgs e) { _settingsTab = 1; OptionsScroll.ScrollToTop(); NavigateTo("settings"); }
-    private void OpenLook_Click(object sender, RoutedEventArgs e) { _settingsTab = 2; OptionsScroll.ScrollToTop(); NavigateTo("settings"); }
-    private void BtnHelp_Click(object sender, RoutedEventArgs e) => NavigateTo("help");
-    private void BtnBack_Click(object sender, RoutedEventArgs e) => NavigateTo("home");
-
-    private void STabProxy_Click(object sender, RoutedEventArgs e) { _settingsTab = 0; OptionsScroll.ScrollToTop(); UpdateSettingsView(); }
-    private void STabRoutes_Click(object sender, RoutedEventArgs e) { _settingsTab = 1; OptionsScroll.ScrollToTop(); UpdateSettingsView(); }
-    private void STabStyle_Click(object sender, RoutedEventArgs e) { _settingsTab = 2; OptionsScroll.ScrollToTop(); UpdateSettingsView(); }
-    private void FmtRelay_Click(object sender, RoutedEventArgs e) { _compactLink = true; UpdateSettingsView(); }
-    private void FmtUrl_Click(object sender, RoutedEventArgs e) { _compactLink = false; UpdateSettingsView(); }
-
-    private void AutoStart_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_syncingToggles) return;
-        ProxyEngine.SetAutoStart(ChkAutoStart.IsChecked == true);
-    }
-
-    private async void WhereToggle_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_syncingToggles || _busy) return;
-        await ApplySettingsAsync(false);
-    }
-
-    private void BtnCopyLink_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var text = _engine.ExportLink(_compactLink);
-            System.Windows.Clipboard.SetText(text);
-            BtnCopyLink.Content = T("Скопировано!", "Copied!");
-            _ = Task.Delay(1600).ContinueWith(_ => Dispatcher.Invoke(() => BtnCopyLink.Content = T("Копировать", "Copy link")));
-        }
-        catch { }
-    }
-
-    private void BtnExportFile_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var text = _engine.ExportLink(_compactLink);
-            var dlg = new Microsoft.Win32.SaveFileDialog { FileName = "relay-link.txt", Filter = "Text file|*.txt" };
-            if (dlg.ShowDialog() == true)
-            {
-                File.WriteAllText(dlg.FileName, text);
-                BtnExportFile.Content = T("Сохранено!", "Saved!");
-                _ = Task.Delay(1600).ContinueWith(_ => Dispatcher.Invoke(() => BtnExportFile.Content = T("Сохранить", "Save file")));
-            }
-        }
-        catch { }
-    }
-
-    private void ThemeDark_Click(object sender, MouseButtonEventArgs e) { _light = false; _engine.SaveUi(_ru, _light); ApplyTheme(); }
-    private void ThemeLight_Click(object sender, MouseButtonEventArgs e) { _light = true; _engine.SaveUi(_ru, _light); ApplyTheme(); }
-    private void LangRu_Click(object sender, RoutedEventArgs e) { _ru = true; _engine.SaveUi(_ru, _light); ApplyLanguage(); }
-    private void LangEn_Click(object sender, RoutedEventArgs e) { _ru = false; _engine.SaveUi(_ru, _light); ApplyLanguage(); }
-
-    private async void BtnApplySettings_Click(object sender, RoutedEventArgs e) => await ApplySettingsAsync(true);
-
-    private async Task ApplySettingsAsync(bool includeDomains)
-    {
-        if (_busy) return;
-        var current = _engine.Routes;
-        var next = new RoutingPrefs
-        {
-            SystemProxy = ChkSystemProxy.IsChecked == true,
-            TelegramProxy = ChkTelegramProxy.IsChecked == true,
-            DiscordVoice = ChkDiscordVoice.IsChecked == true,
-            Direct = includeDomains ? TxtDirect.Text.Trim() : current.Direct,
-        };
-        bool ok = await RunChangeAsync(() => _engine.ApplyRoutes(next), T("Применяем…", "Applying…"));
-        if (!ok)
-        {
-            _syncingToggles = true;
-            ChkSystemProxy.IsChecked = current.SystemProxy;
-            ChkTelegramProxy.IsChecked = current.TelegramProxy;
-            ChkDiscordVoice.IsChecked = current.DiscordVoice;
-            _syncingToggles = false;
-            System.Windows.MessageBox.Show(this, _error, "Relay", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-        else if (includeDomains && _page == "settings" && _settingsTab == 1) NavigateTo("home");
-    }
-
     private async Task<bool> RunChangeAsync(Action change, string status)
     {
         if (_busy) return false;
@@ -1250,26 +199,6 @@ public partial class MainWindow : Window
         finally { _busy = false; _busyText = null; UpdateHero(); }
         return false;
     }
-
-    private void TabApps_Click(object sender, RoutedEventArgs e) { _webTab = false; UpdateTabAppearance(); CatalogScroll.ScrollToTop(); RenderServices(); }
-    private void TabWeb_Click(object sender, RoutedEventArgs e) { _webTab = true; UpdateTabAppearance(); CatalogScroll.ScrollToTop(); RenderServices(); }
-    private void Launch(Action open)
-    {
-        try { open(); }
-        catch (Exception e) when (e is FormatException or System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
-        {
-            var reason = e is FormatException ? T("Укажите адрес HTTP или HTTPS.", "Enter an HTTP or HTTPS address.")
-                : T("Не удалось открыть приложение. Проверьте установку.", "Could not open the app. Check its installation.");
-            System.Windows.MessageBox.Show(this, reason, "Relay", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
-    private void BtnOpenUrl_Click(object sender, RoutedEventArgs e) => Launch(() => _engine.OpenUrl(TxtWebUrl.Text));
-    private void TxtWebUrl_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Enter) Launch(() => _engine.OpenUrl(TxtWebUrl.Text)); }
-
-    private void ProxyTitle_Click(object sender, MouseButtonEventArgs e) { if (!_busy) OpenEditor(); }
-    private async void BtnConnect_Click(object sender, RoutedEventArgs e) => await ToggleConnectionAsync();
-    private async void BtnCheck_Click(object sender, RoutedEventArgs e) => await RunConnectAsync();
 
     private async Task ToggleConnectionAsync()
     {
@@ -1316,73 +245,673 @@ public partial class MainWindow : Window
         FileNotFoundException => T("Не найден relay-net.exe рядом с программой.", "relay-net.exe not found."),
         _ => T("Не удалось подключиться. Проверьте ссылку и сеть.", "Could not connect. Check the link and network.")
     };
+    private SolidColorBrush Ink => Hex(_light ? "#141A25" : "#F1F1F5");
+    private SolidColorBrush Muted => Hex(_light ? "#536179" : "#A3A5B1");
+    private SolidColorBrush Surface => Hex(_light ? "#FFFFFF" : "#191B20");
+    private SolidColorBrush Line => Hex(_light ? "#D8DFEB" : "#292B32");
+    private SolidColorBrush Accent => AccentColor(AccentIndex);
+    private SolidColorBrush Danger => Hex(_light ? "#B12A45" : "#F8A2A9");
+    private bool Live => _engine.IsRunning && !_engine.Paused && !string.IsNullOrEmpty(_engine.LastIp);
+    private readonly Stopwatch _uptime = new();
+    private TextBlock? _elapsed;
+    private readonly string[] _pages = ["home","apps","sites","settings"];
+    private readonly string[] _icons = ["house","layout_grid","globe","settings"];
+    private string[] Titles => [T("Главная","Home"), T("Приложения","Apps"), T("Сайты","Sites"), T("Настройки","Settings")];
+    private string[] Favorites => _engine.Ui.Favorites ?? ["ChatGPT","Claude","Telegram","Discord","YouTube"];
 
-    private void OpenEditor()
+    private static StackPanel Row(params UIElement[] children)
     {
-        _selectedScheme = _engine.Proxy?.Scheme ?? "https";
-        _inputValue = "";
-        _syncingInput = true; AddressHidden.Password = ""; AddressVisible.Text = ""; _syncingInput = false;
-        EditorTitle.Text = _engine.Proxy is null ? T("Добавить прокси", "Add proxy") : T("Заменить прокси", "Replace proxy");
-        EditorError.Visibility = Visibility.Collapsed;
-        EditorProgress.Visibility = Visibility.Collapsed;
-        BtnForget.Visibility = _engine.Proxy is null ? Visibility.Collapsed : Visibility.Visible;
-        BtnSave.IsEnabled = true;
-        UpdateProtocolButtons();
-        EditorOverlay.Visibility = Visibility.Visible;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var child in children) row.Children.Add(child);
+        return row;
     }
 
-    private void EditorClose_Click(object sender, RoutedEventArgs e) { if (_busy) _engine.CancelCheck(); EditorOverlay.Visibility = Visibility.Collapsed; }
-    private void Proto_Click(object sender, RoutedEventArgs e) { _selectedScheme = (string)((System.Windows.Controls.Button)sender).Tag; UpdateProtocolButtons(); }
-    private void DetectScheme(string text)
+    private static Grid Pair(UIElement left, UIElement right)
     {
-        var t = text.Trim().ToLowerInvariant();
-        if (t.StartsWith("relay://v1/") || t.StartsWith("https://")) _selectedScheme = "https";
-        else if (t.StartsWith("socks5")) _selectedScheme = "socks5";
-        else if (t.StartsWith("http://")) _selectedScheme = "http";
-        UpdateProtocolButtons();
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(left);
+        grid.Children.Add(right);
+        return grid;
     }
-    private void AddressHidden_PasswordChanged(object sender, RoutedEventArgs e) { if (!_syncingInput) { _inputValue = AddressHidden.Password; DetectScheme(_inputValue); } }
-    private void AddressVisible_TextChanged(object sender, TextChangedEventArgs e) { if (!_syncingInput) { _inputValue = AddressVisible.Text; DetectScheme(_inputValue); } }
-    private void BtnEye_Click(object sender, RoutedEventArgs e)
+
+    private TextBlock Label(string text, double size = 14, SolidColorBrush? color = null, bool bold = false, double gap = 0) =>
+        new() { Text = text, FontSize = size, Foreground = color ?? Ink, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+            Margin = new Thickness(gap,0,0,0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+
+    private FrameworkElement Glyph(string key, double size, SolidColorBrush? brush = null)
     {
-        bool show = AddressVisible.Visibility != Visibility.Visible;
-        _syncingInput = true;
-        if (show) { AddressVisible.Text = AddressHidden.Password; AddressHidden.Visibility = Visibility.Collapsed; AddressVisible.Visibility = Visibility.Visible; }
-        else { AddressHidden.Password = AddressVisible.Text; AddressVisible.Visibility = Visibility.Collapsed; AddressHidden.Visibility = Visibility.Visible; }
-        _syncingInput = false;
+        var planet = key == "planet";
+        var n = planet ? 80 : 24;
+        var panel = new Canvas { Width = n, Height = n };
+        var shape = new WpfPath { Data = (Geometry)FindResource("icon_" + key), StrokeLineJoin = PenLineJoin.Round,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeThickness = 1.85 };
+        if (planet) shape.Fill = brush ?? Accent;
+        else shape.Stroke = brush ?? Muted;
+        if (key is "settings" or "house") shape.RenderTransform = new ScaleTransform(1.111, 1, 12, 12);
+        panel.Children.Add(shape);
+        return new Viewbox { Child = panel, Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
     }
-    private void BtnImportFile_Click(object sender, RoutedEventArgs e)
+
+    private Button ActionButton(object content, Action? click, bool filled = false, bool primary = false)
     {
-        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Text files|*.txt;*.*" };
-        if (dlg.ShowDialog() == true)
+        var button = new Button { Style = (Style)FindResource("Action"), Content = content, FontSize = 14,
+            FontWeight = FontWeights.SemiBold, Padding = new Thickness(15,10,15,10), VerticalAlignment = VerticalAlignment.Center,
+            Foreground = primary ? (_light ? Brushes.White : Hex("#131924")) : Ink,
+            Background = primary ? Accent : filled ? Surface : Brushes.Transparent };
+        if (click != null) button.Click += (_,e) => { e.Handled = true; click(); };
+        return button;
+    }
+
+    private Button IconButton(string id, string hint, Action click)
+    {
+        var b = ActionButton(Glyph(id,18),click);
+        b.ToolTip = hint;
+        System.Windows.Automation.AutomationProperties.SetName(b,hint);
+        b.Padding = new Thickness(9);
+        return b;
+    }
+
+    private static void Add(Panel target, FrameworkElement child, double top = 0, bool center = false)
+    {
+        child.Margin = new Thickness(0,top,0,0);
+        if (center) child.HorizontalAlignment = HorizontalAlignment.Center;
+        target.Children.Add(child);
+    }
+
+    private void PaintShell()
+    {
+        Frame.Background = Hex(_light ? "#F2F4F9" : "#0E0F12");
+        Rail.Background = Hex(_light ? "#FAFBFE" : "#141519");
+        Frame.BorderBrush = Rail.BorderBrush = Line;
+        Marker.Background = Accent;
+        Resources["AccentBrush"] = Accent;
+        Resources["OnAccentBrush"] = _light ? Brushes.White : Hex("#182031");
+        Resources["SwitchTrackOffBrush"] = Line;
+        Resources["SwitchThumbOffBrush"] = Muted;
+        Brand.Children.Clear();
+        var logo = Glyph("planet",36);
+        logo.Margin = new Thickness(21,0,9,0);
+        Brand.Children.Add(logo);
+        Brand.Children.Add(Label("Relay",23,Ink,true));
+        Controls.Children.Clear();
+        foreach (var (geo, name, click) in new (string,string,Action)[] {
+            ("GeoMin",T("Свернуть","Minimize"), () => WindowState = WindowState.Minimized),
+            ("GeoClose",T("Скрыть","Hide"), Hide) })
         {
-            var content = File.ReadAllText(dlg.FileName).Trim();
-            _inputValue = content;
-            _syncingInput = true; AddressHidden.Password = content; AddressVisible.Text = content; _syncingInput = false;
-            DetectScheme(content);
+            var b = ActionButton(new WpfPath { Data = (Geometry)FindResource(geo), Stroke = Muted,
+                StrokeThickness = 1.7, Stretch = Stretch.Fill, Width = 12, Height = geo == "GeoMin" ? 2 : 12 },click);
+            b.Width = 38; b.Height = 34; b.Padding = new Thickness(0); b.ToolTip = name;
+            Controls.Children.Add(b);
+        }
+        PaintNav(false);
+    }
+
+    private void PaintNav(bool animate)
+    {
+        int selected = Math.Max(0, Array.IndexOf(_pages,_page));
+        if (_page is "connection" or "rules" or "look" or "help") selected = 3;
+        Nav.Children.Clear();
+        for (int i=0; i<_pages.Length; i++)
+        {
+            var id = _pages[i];
+            var color = i == selected ? Accent : Muted;
+            var b = ActionButton(Row(Glyph(_icons[i],21,color),Label(Titles[i],15,color,i==selected,13)), () => Go(id));
+            b.Height = 48;
+            b.HorizontalContentAlignment = HorizontalAlignment.Left;
+            Nav.Children.Add(b);
+        }
+        double y = 48 * selected;
+        double old = Slide.Y;
+        Slide.Y = y;
+        Slide.BeginAnimation(TranslateTransform.YProperty, animate ? new DoubleAnimation(old,y,TimeSpan.FromMilliseconds(240))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop } : null);
+    }
+
+    private string Status => _busy ? _busyText ?? T("Проверяем…","Checking…") :
+        Live ? T("Подключено","Connected") : T("Отключено","Disconnected");
+
+    private void UpdateHero()
+    {
+        if (Live && !_uptime.IsRunning) _uptime.Restart();
+        if (!Live && !_busy) _uptime.Reset();
+        Footer.Children.Clear();
+        Footer.Children.Add(Row(new Ellipse { Width = 7, Height = 7, Fill = _busy ? Accent : Live ?
+            Hex(_light ? "#25805B" : "#83D2AB") : Muted }, Label(Status,13,Muted,false,9)));
+        if (_page == "home") Home();
+    }
+
+    private void Go(string page)
+    {
+        if (_page == "editor" && _busy) return;
+        _elapsed = null;
+        _page = page;
+        PaintNav(true);
+        Body.Children.Clear();
+        switch (page)
+        {
+            case "home": Home(); break;
+            case "apps": case "sites": case "favorites": Catalog(); break;
+            case "settings": case "connection": case "look": case "rules": case "help": Settings(); break;
+        }
+        Body.BeginAnimation(OpacityProperty,new DoubleAnimation(.35,1,TimeSpan.FromMilliseconds(180)));
+    }
+
+    private StackPanel Page(string name, string? back = null)
+    {
+        Body.Children.Clear();
+        var list = new StackPanel { Margin = new Thickness(10,6,10,18) };
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, PanningMode = PanningMode.VerticalOnly };
+        Body.Children.Add(scroll);
+        var title = Label(name,25,Ink,true);
+        Add(list,back == null ? title : Row(IconButton("arrow_left",T("Назад","Back"),()=>Go(back)),title));
+        Add(list,new Border(),14);
+        return list;
+    }
+
+    private Grid Sky(double width)
+    {
+        var grid = new Grid { Width = width, Height = width * .58 };
+        grid.Background = new RadialGradientBrush(Tint(26).Color, Tint(0).Color);
+        grid.Children.Add(Glyph("planet",width*.415));
+        foreach (var (x,y,n) in new[] { (-.33,-.073,8),(.32,.08,10),(-.23,.14,5),(.22,-.18,4) })
+        {
+            grid.Children.Add(new WpfPath { Data = Geometry.Parse("M5 0Q5.5 4.5 10 5Q5.5 5.5 5 10Q4.5 5.5 0 5Q4.5 4.5 5 0Z"),
+                Stretch = Stretch.Fill, Fill = Tint(160), Width = n, Height = n, RenderTransform = new TranslateTransform(x*width,y*width) });
+        }
+        return grid;
+    }
+
+    private void Home()
+    {
+        Body.Children.Clear();
+        var area = new Grid();
+        area.RowDefinitions.Add(new RowDefinition());
+        area.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Body.Children.Add(area);
+        var hero = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        area.Children.Add(hero);
+        var sky = new Viewbox { Child = Sky(280), MaxHeight = 170, StretchDirection = StretchDirection.DownOnly };
+        void FitPlanet() => sky.MaxHeight = Math.Clamp(Body.ActualHeight - 360, 92, 170);
+        sky.Loaded += (_,_) => FitPlanet();
+        area.SizeChanged += (_,_) => FitPlanet();
+        Add(hero,sky,0,true);
+        var p = _engine.Proxy;
+        _elapsed = null;
+        if (p == null)
+        {
+            Add(hero,Label(T("Добавьте прокси","Add a proxy"),26,Ink,true),10,true);
+            Add(hero,Label("Relay   ·   HTTP   ·   HTTPS   ·   SOCKS5",14,Muted),9,true);
+            var manual = ActionButton(T("Ввести вручную","Enter manually"),OpenEditor,true);
+            manual.Margin = new Thickness(10,0,0,0);
+            Add(hero,Row(ActionButton(Row(Glyph("clipboard",17,_light ? Brushes.White : Hex("#131924")),
+                Label(T("Из буфера обмена","Paste from clipboard"),14,_light ? Brushes.White : Hex("#131924"),true,9)),Paste,false,true),manual),25,true);
+        }
+        else
+        {
+            var title = Label(_engine.ProxyName.Length > 0 ? _engine.ProxyName : p.Server,26,Ink,true);
+            title.MaxWidth = 340;
+            var edit = ActionButton(Row(title,Glyph("pencil",16)), OpenEditor);
+            title.Margin = new Thickness(22,0,10,0);
+            edit.Padding = new Thickness(6);
+            edit.IsEnabled = !_busy;
+            Add(hero,edit,0,true);
+            var parts = new List<string> { p.Scheme.ToUpperInvariant() };
+            if (Live) parts.Add($"{_engine.LastMs} {T("мс","ms")}");
+            if (_engine.Port>0) parts.Add($"127.0.0.1:{_engine.Port}");
+            Add(hero,Label(string.Join("   ·   ",parts),14,Muted),3,true);
+            var text = _checkCts != null ? T("Отменить","Cancel") : _engine.IsRunning && !_engine.Paused ? T("Отключиться","Disconnect") : T("Подключиться","Connect");
+            var color = Live || _busy ? Ink : _light ? Brushes.White : Hex("#131924");
+            var toggle = ActionButton(Row(Glyph("power",18,color),Label(text,15,color,true,9)),()=>_ = ToggleConnectionAsync(),true,!Live && !_busy);
+            toggle.IsEnabled = !_busy || _checkCts != null;
+            toggle.MinWidth = 172;
+            var buttons = Row(toggle);
+            if (Live && !_busy) buttons.Children.Add(IconButton("refresh_cw",T("Проверить","Check"),()=>_ = RunConnectAsync()));
+            Add(hero,buttons,20,true);
+            if (Live && !_busy) Add(hero,_elapsed = Label(Elapsed(),13,Muted),14,true);
+        }
+        if (_error.Length>0) Add(hero,Label(_error,13,Danger),10,true);
+
+        var quick = new StackPanel { Margin = new Thickness(10,0,10,8) };
+        Grid.SetRow(quick,1);
+        area.Children.Add(quick);
+        Add(quick,new Border { Height=1, Background = Line });
+        Add(quick,Pair(Label(T("Быстрый доступ","Quick access"),16,Ink,true),
+            IconButton("pencil",T("Изменить","Edit"),()=>Go("favorites"))),10);
+        var tiles = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Columns = 5 };
+        foreach (var title in Favorites.Take(5))
+        {
+            var item = Services().FirstOrDefault(s=>s.Title==title);
+            if (item == null) continue;
+            var tile = new StackPanel();
+            Add(tile,ServiceIcon(item,44),0,true);
+            Add(tile,Label(title,13),8,true);
+            var b = ActionButton(tile,()=>Launch(item,true));
+            b.Padding = new Thickness(1,8,1,8);
+            tiles.Children.Add(b);
+        }
+        if (tiles.Children.Count == 0) tiles.Children.Add(IconButton("plus",T("Добавить","Add"),()=>Go("favorites")));
+        Add(quick,tiles,4);
+    }
+
+    private string Elapsed() => T("Время работы  ","Uptime  ") + _uptime.Elapsed.ToString(@"hh\:mm\:ss");
+
+    private record Service(string Title,string Logo,bool Mono,int Desktop,string? Url);
+    private IEnumerable<Service> Services()
+    {
+        foreach (var web in ProxyEngine.WebServices)
+            yield return new(web.Title,web.LogoResource,web.Mono,Array.FindIndex(ProxyEngine.DesktopApps,a=>a.Title==web.Title),web.Url);
+        for (int i=0; i<ProxyEngine.DesktopApps.Length; i++)
+        {
+            var a = ProxyEngine.DesktopApps[i];
+            if (!ProxyEngine.WebServices.Any(s=>s.Title==a.Title)) yield return new(a.Title,a.LogoResource,a.Mono,i,null);
         }
     }
-    private async void BtnForget_Click(object sender, RoutedEventArgs e)
+
+    private DetectedApp Installed(Service s) => s.Desktop<0 ? new(null,null) : _detectedApps?[s.Desktop] ?? new(null,null);
+
+    private Border? _launchNotice;
+
+    private void TryLaunch(Action open)
     {
-        if (await RunChangeAsync(_engine.Forget, T("Удаляем…", "Removing…"))) EditorOverlay.Visibility = Visibility.Collapsed;
-    }
-    private async void BtnSave_Click(object sender, RoutedEventArgs e)
-    {
-        if (_busy) return;
-        if (string.IsNullOrWhiteSpace(_inputValue))
+        if (_launchNotice != null) Body.Children.Remove(_launchNotice);
+        try { open(); }
+        catch (Exception e) when (e is FormatException or Win32Exception or IOException or InvalidOperationException)
         {
-            EditorError.Text = T("Вставьте ссылку прокси.", "Paste a proxy link.");
-            EditorError.Visibility = Visibility.Visible;
-            return;
+            var reason = e is FormatException ? T("Укажите адрес HTTP или HTTPS.", "Enter an HTTP or HTTPS address.")
+                : T("Не удалось открыть приложение. Проверьте установку.", "Could not open the app. Check its installation.");
+            var notice = new Border
+            {
+                Background = Surface, BorderBrush = Line, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11), Padding = new Thickness(15,10,15,10),
+                VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center,
+                Child = Label(reason,14,Danger), IsHitTestVisible = false
+            };
+            _launchNotice = notice;
+            Body.Children.Add(notice);
+            var fade = new DoubleAnimation(1,0,TimeSpan.FromMilliseconds(200)) { BeginTime = TimeSpan.FromSeconds(4) };
+            fade.Completed += (_,_) =>
+            {
+                Body.Children.Remove(notice);
+                if (_launchNotice == notice) _launchNotice = null;
+            };
+            notice.BeginAnimation(OpacityProperty,fade);
         }
-        _busy = true; EditorError.Visibility = Visibility.Collapsed; EditorProgress.Visibility = Visibility.Visible; BtnSave.IsEnabled = false; UpdateHero();
+    }
+
+    private void Launch(Service s,bool quick = false)
+    {
+        if (s.Url != null && (_page == "sites" || quick && !Installed(s).IsInstalled)) TryLaunch(() => _engine.OpenUrl(s.Url));
+        else if (s.Desktop>=0) TryLaunch(() => _engine.OpenDesktopApp(ProxyEngine.DesktopApps[s.Desktop],Installed(s)));
+    }
+
+    private readonly Dictionary<string,BitmapSource> _nativeIcons = new();
+    private Border ServiceIcon(Service s,int size)
+    {
+        BitmapSource? image = LoadLogo(s.Logo,s.Mono);
+        if (_page != "sites" && Installed(s).ExePath is string exe)
+        {
+            if (_nativeIcons.TryGetValue(exe,out var cached)) image = cached;
+            else try
+            {
+                using var icon = System.Drawing.Icon.ExtractAssociatedIcon(exe);
+                if (icon != null)
+                {
+                    image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+                    image.Freeze();
+                    _nativeIcons[exe] = image;
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine(ex.Message); }
+        }
+        var side = size*.79;
+        return new Border { Background = _light ? Hex("#FDFEFF") : Hex("#22252D"), BorderThickness = new Thickness(1), BorderBrush = Line,
+            Width = size, Height = size, CornerRadius = new CornerRadius(size*.28),
+            Child = new WpfImage { Source = image, Width = side, Height = side, Stretch = Stretch.Uniform } };
+    }
+
+    private TextBox Input(string value = "") => new() { Text = value, Style = (Style)FindResource("ModernInput"),
+        CaretBrush = Accent, Foreground = Ink, Background = Surface, BorderBrush = Line };
+
+    private void Catalog()
+    {
+        bool picking = _page == "favorites", apps = _page == "apps";
+        var list = Page(picking ? T("Быстрый доступ","Quick access") : Titles[apps ? 1 : 2],picking ? "home" : null);
+        var chosen = Favorites.ToList();
+        if (picking) Add(list,Label(T("Выберите до пяти ярлыков в нужном порядке","Choose up to five shortcuts in order"),14,Muted),3);
+        if (_page == "sites")
+        {
+            var url = Input();
+            url.ToolTip = T("Адрес сайта","Website address");
+            url.KeyDown += (_,e)=> { if (e.Key==Key.Enter) TryLaunch(() => _engine.OpenUrl(url.Text)); };
+            var open = ActionButton(T("Открыть","Open"),()=>TryLaunch(() => _engine.OpenUrl(url.Text)),false,true);
+            open.Margin = new Thickness(8,0,0,0);
+            Add(list,Label(T("Адрес сайта","Website address"),13,Muted),4);
+            Add(list,Pair(url,open),7);
+            Add(list,new Border(),10);
+        }
+        var items = Services().Where(s => picking || (apps ? s.Desktop>=0 : s.Url != null));
+        var entries = new List<(Service Item,Button Row,TextBlock Rank)>();
+        void UpdateSelection()
+        {
+            foreach (var (item,row,rank) in entries)
+            {
+                int i = chosen.IndexOf(item.Title);
+                row.IsEnabled = i>=0 || chosen.Count<5;
+                rank.Text = i<0 ? "+" : (i+1).ToString();
+                rank.Foreground = i<0 ? Muted : Accent;
+                row.Background = i<0 ? Surface : Tint(24);
+            }
+        }
+        foreach (var item in items.OrderBy(s=>apps ? s.Desktop : 0))
+        {
+            var action = Label(apps && !Installed(item).IsInstalled ? T("Установить","Install") : T("Открыть","Open"),14,Accent,true);
+            var b = ActionButton(Pair(Row(ServiceIcon(item,36),Label(item.Title,15,Ink,true,13)),action),()=>
+            {
+                if (!picking) { Launch(item); return; }
+                if (!chosen.Remove(item.Title) && chosen.Count<5) chosen.Add(item.Title);
+                _engine.SaveUi(_ru,_light,favorites:chosen.ToArray());
+                UpdateSelection();
+            },true);
+            b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            Add(list,b,7);
+            entries.Add((item,b,action));
+        }
+        if (picking) UpdateSelection();
+    }
+
+    private void Paste()
+    {
         try
         {
-            var cfg = await Task.Run(() => ProxyEngine.ParseLink(_inputValue, _selectedScheme));
-            await _engine.SaveAndConnectAsync(cfg);
-            EditorOverlay.Visibility = Visibility.Collapsed; _error = "";
+            string value = System.Windows.Clipboard.GetText().Trim();
+            if (value.Length>0 && value.Length<=2048) { Editor(value); return; }
         }
-        catch (Exception ex) { EditorError.Text = FriendlyError(ex); EditorError.Visibility = Visibility.Visible; }
-        finally { _busy = false; EditorProgress.Visibility = Visibility.Collapsed; BtnSave.IsEnabled = true; UpdateHero(); }
+        catch (Exception ex) { Debug.WriteLine(ex.Message); }
+        Editor("",T("В буфере нет ссылки на прокси","No proxy link in the clipboard"));
     }
+
+    private void OpenEditor() => Editor("");
+    private void Editor(string value,string message = "")
+    {
+        if (_busy) return;
+        _elapsed = null;
+        _page = "editor";
+        PaintNav(true);
+        var list = Page(_engine.Proxy == null ? T("Добавить прокси","Add proxy") : T("Изменить прокси","Edit proxy"),"home");
+        string scheme = _engine.Proxy?.Scheme ?? "https";
+        var protocols = Row();
+        Action<string>? changeScheme = null;
+        void PaintProtocols()
+        {
+            protocols.Children.Clear();
+            foreach (var key in new[] {"https","http","socks5"})
+            {
+                var b = ActionButton(key.ToUpperInvariant(),()=>{ scheme=key; changeScheme?.Invoke(key); PaintProtocols(); },true,key==scheme);
+                b.Margin = new Thickness(0,0,8,0);
+                protocols.Children.Add(b);
+            }
+        }
+        PaintProtocols();
+        Add(list,protocols,12);
+        var visible = Input();
+        var hidden = new PasswordBox { Style=(Style)FindResource("ModernPassword"), CaretBrush=Accent, Foreground=Ink,
+            Background=Surface, BorderBrush=Line, Password=value };
+        bool reveal = false;
+        string Address() => reveal ? visible.Text : hidden.Password;
+        var field = new Grid();
+        field.Children.Add(hidden); field.Children.Add(visible);
+        visible.Visibility = Visibility.Collapsed;
+        changeScheme = key =>
+        {
+            var current = Address();
+            var updated = System.Text.RegularExpressions.Regex.Replace(current, @"(?i)^\s*(https?|socks5h?)://", key + "://");
+            if (current == updated) return;
+            if (reveal) visible.Text = updated; else hidden.Password = updated;
+        };
+        void DetectScheme()
+        {
+            var raw = Address().TrimStart().ToLowerInvariant();
+            string selected = raw.StartsWith("socks5://") || raw.StartsWith("socks5h://") ? "socks5" :
+                raw.StartsWith("http://") ? "http" : raw.StartsWith("https://") || raw.StartsWith("relay://") ? "https" : scheme;
+            if (selected == scheme) return;
+            scheme = selected;
+            PaintProtocols();
+        }
+        visible.TextChanged += (_,_) => DetectScheme();
+        hidden.PasswordChanged += (_,_) => DetectScheme();
+        DetectScheme();
+        var eye = ActionButton(T("Показать","Show"),null);
+        eye.Click += (_,_) =>
+        {
+            if (reveal) hidden.Password=visible.Text; else visible.Text=hidden.Password;
+            reveal=!reveal;
+            visible.Visibility=reveal ? Visibility.Visible : Visibility.Collapsed;
+            hidden.Visibility=reveal ? Visibility.Collapsed : Visibility.Visible;
+            eye.Content=reveal ? T("Скрыть","Hide") : T("Показать","Show");
+        };
+        Add(list,Label(T("Ссылка Relay или адрес прокси","Relay link or proxy address"),14,Ink,true),24);
+        Add(list,Pair(field,eye),8);
+        Add(list,Label(T("сервер:порт   или   логин:пароль@сервер:порт","host:port   or   user:password@host:port"),13,Muted),7);
+        var note = Label(message,13,Danger);
+        note.TextWrapping = TextWrapping.Wrap;
+        var file = ActionButton(T("Из файла","From file"),()=>
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Text (*.txt)|*.txt|All (*.*)|*.*" };
+            if (dlg.ShowDialog()!=true) return;
+            try
+            {
+                if (new FileInfo(dlg.FileName).Length>8192) throw new InvalidDataException();
+                var input = File.ReadAllText(dlg.FileName).Trim();
+                if (reveal) visible.Text=input; else hidden.Password=input;
+            }
+            catch { note.Text = T("Не удалось прочитать файл","Unable to read file"); }
+        });
+        var cancel = ActionButton(T("Отменить","Cancel"),_engine.CancelCheck);
+        cancel.Visibility = Visibility.Collapsed;
+        var save = ActionButton(T("Сохранить и подключить","Save and connect"),async ()=>
+        {
+            if (_busy) return;
+            _busy=true; _error=""; UpdateHero();
+            string address=Address();
+            note.Text=T("Проверяем подключение…","Checking connection…");
+            note.Foreground=Muted;
+            cancel.Visibility=Visibility.Visible;
+            foreach (UIElement child in list.Children) if (child!=cancel) child.IsEnabled=false;
+            bool ok=false;
+            try
+            {
+                var cfg = await Task.Run(()=>ProxyEngine.ParseLink(address,scheme));
+                await _engine.SaveAndConnectAsync(cfg);
+                _uptime.Restart();
+                ok=true;
+            }
+            catch (Exception ex)
+            {
+                note.Text=ex is ArgumentException or FormatException ? T("Проверьте ссылку или адрес","Check the link or address") : FriendlyError(ex);
+            }
+            finally
+            {
+                foreach (UIElement child in list.Children) child.IsEnabled=true;
+                note.Foreground=Danger; cancel.Visibility=Visibility.Collapsed;
+                _busy=false; UpdateHero();
+            }
+            if (ok) Go("home");
+        },false,true);
+        Add(list,Row(save,IconButton("clipboard",T("Вставить","Paste"),Paste),file),20);
+        Add(list,cancel,4);
+        Add(list,note,7);
+        if (_engine.Proxy == null) return;
+        Add(list,new Border { Height=1, Background=Line },20);
+        Add(list,Label(T("Текущее подключение","Current connection"),16,Ink,true),18);
+        var format = ActionButton("Relay",null,true);
+        bool compact=true;
+        format.Click += (_,_)=>{ compact=!compact; format.Content=compact ? "Relay" : "URL"; };
+        void Export(bool toFile)
+        {
+            try
+            {
+                var link=_engine.ExportLink(compact);
+                if (toFile)
+                {
+                    var dlg = new Microsoft.Win32.SaveFileDialog { FileName="relay-link.txt",Filter="Text file|*.txt" };
+                    if (dlg.ShowDialog()!=true) return;
+                    File.WriteAllText(dlg.FileName,link);
+                }
+                else System.Windows.Clipboard.SetText(link);
+                note.Foreground=Accent; note.Text=toFile ? T("Сохранено","Saved") : T("Скопировано","Copied");
+            }
+            catch { note.Foreground=Danger; note.Text=T("Не удалось экспортировать ссылку","Could not export link"); }
+        }
+        Add(list,Label(T("Ссылка содержит данные для входа","The link contains login details"),13,Muted),6);
+        Add(list,Row(format,ActionButton(T("Копировать","Copy"),()=>Export(false)),ActionButton(T("Сохранить в файл","Save file"),()=>Export(true))),12);
+        var remove=ActionButton(T("Удалить прокси","Remove proxy"),null);
+        remove.Foreground=Danger;
+        bool confirm=false;
+        remove.Click += async (_,_) =>
+        {
+            if (!confirm) { confirm=true; remove.Content=T("Подтвердить удаление","Confirm removal"); return; }
+            if (await RunChangeAsync(_engine.Forget,T("Удаляем…","Removing…"))) Go("home");
+            else note.Text=_error;
+        };
+        Add(list,remove,12);
+        remove.HorizontalAlignment=HorizontalAlignment.Left;
+    }
+
+    private void Settings()
+    {
+        var sections = new[] {
+            ("connection","cable",T("Подключение","Connection"),T("Системный прокси, приложения и автозапуск","System proxy, apps and startup")),
+            ("rules","route",T("Правила","Rules"),T("Сайты с прямым подключением","Sites that connect directly")),
+            ("look","palette",T("Оформление","Appearance"),T("Тема, цвет и язык","Theme, accent and language")),
+            ("help","circle_question_mark",T("Справка","Help"),T("Подключение и решение проблем","Getting started and troubleshooting"))
+        };
+        bool root = _page == "settings";
+        var list = Page(root ? Titles[3] : sections.First(s=>s.Item1==_page).Item3,root ? null : "settings");
+        void Heading(string text) => Add(list,Label(text,16,Ink,true),18);
+        void Explain(string text)
+        {
+            var label=Label(text,14,Muted);
+            label.TextWrapping=TextWrapping.Wrap;
+            label.LineHeight=21;
+            Add(list,label,7);
+        }
+        if (root)
+        {
+            foreach (var (id,icon,name,caption) in sections)
+            {
+                var info = new StackPanel { Margin=new Thickness(15,6,0,6) };
+                Add(info,Label(name,16,Ink,true));
+                Add(info,Label(caption,13,Muted),5);
+                var b = ActionButton(Pair(Row(Glyph(icon,23,Accent),info),Glyph("chevron_right",18)),()=>Go(id),true);
+                b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                Add(list,b,10);
+            }
+            Explain("Relay   ·   Windows   ·   1.2.2");
+            return;
+        }
+        if (_page == "look")
+        {
+            void Set(bool ru,bool light,int? accent=null)
+            {
+                _ru=ru; _light=light;
+                _engine.SaveUi(ru,light,accent);
+                PaintShell(); UpdateHero(); Settings();
+            }
+            Heading(T("Тема","Theme"));
+            var themes = new System.Windows.Controls.Primitives.UniformGrid { Columns=2 };
+            foreach (bool light in new[]{false,true})
+            {
+                var color=Hex(light ? Palettes[AccentIndex].Day : Palettes[AccentIndex].Night);
+                var tile = new StackPanel();
+                Add(tile,Glyph("planet",52,color),0,true);
+                Add(tile,Label(light ? T("Светлая","Light") : T("Тёмная","Dark"),14,light ? Hex("#141A25") : Brushes.White,true),7,true);
+                var b=ActionButton(tile,()=>Set(_ru,light));
+                b.Background=Hex(light ? "#F2F4F9" : "#121317");
+                b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+                themes.Children.Add(new Border { BorderBrush=light==_light ? Accent : Line, BorderThickness=new Thickness(2),
+                    CornerRadius=new CornerRadius(14),Child=b,Margin=new Thickness(0,0,8,0) });
+            }
+            Add(list,themes,12);
+            Heading(T("Цвет акцента","Accent color"));
+            var colors=Row();
+            for(int i=0;i<Palettes.Length;i++)
+            {
+                int k=i;
+                var circle=new Grid();
+                circle.Children.Add(new Ellipse { Width=32,Height=32,Fill=AccentColor(k) });
+                if (i==AccentIndex) circle.Children.Add(Glyph("check",18,_light ? Brushes.White : Hex("#101217")));
+                var b=ActionButton(circle,()=>Set(_ru,_light,k));
+                b.Padding=new Thickness(7); b.ToolTip=T(Palettes[i].Ru,Palettes[i].En);
+                colors.Children.Add(b);
+            }
+            Add(list,colors,8);
+            Heading(T("Язык","Language"));
+            Add(list,Row(ActionButton("Русский",()=>Set(true,_light),true,_ru),ActionButton("English",()=>Set(false,_light),true,!_ru)),12);
+            return;
+        }
+        if (_page == "help")
+        {
+            Heading(T("Как подключиться?","How do I connect?"));
+            Explain(T("На главной вставьте ссылку Relay или введите адрес сервера и порт. Сохраните подключение. Для замены сервера нажмите карандаш рядом с его именем.",
+                "Paste a Relay link or enter a host and port on Home. Save the connection. Click the pencil next to the server to replace it."));
+            Heading(T("Как открыть приложение?","How do I open an app?"));
+            Explain(T("Откройте раздел «Приложения». Если программы нет на компьютере, Relay откроет страницу загрузки. Ярлыки на главной можно менять карандашом.",
+                "Open Apps. For missing apps, Relay opens the download page. Use the pencil on Home to choose shortcuts."));
+            Heading(T("Сайт не открывается?","Site not loading?"));
+            Explain(T("Проверьте подключение кнопкой обновления. В разделе «Подключение» проверьте системный прокси и перезапустите браузер. Для локальных ресурсов используйте прямые правила.",
+                "Refresh your connection, check the system proxy in Connection and restart the browser. Use direct rules for local services."));
+            return;
+        }
+        var routes=_engine.Routes;
+        var sys = Toggle(T("Системный прокси","System proxy"),routes.SystemProxy);
+        var tg = Toggle("Telegram",routes.TelegramProxy);
+        var discord = Toggle(T("Голосовые каналы Discord","Discord voice"),routes.DiscordVoice);
+        bool autoStart=ProxyEngine.IsAutoStartEnabled();
+        var startup = Toggle(T("Запускать вместе с Windows","Launch on Windows startup"),autoStart);
+        var domains=Input(routes.Direct);
+        bool rules=_page=="rules";
+        if (rules)
+        {
+            Heading(T("Прямое подключение","Direct connection"));
+            Explain(T("Российские сайты, игры и лаунчеры (Steam, Epic Games, Lesta Games, VK Play) уже открываются напрямую. Укажите дополнительные домены по одному на строке.",
+                "Russian sites, games and launchers (Steam, Epic Games, Lesta Games, VK Play) already connect directly. Add extra domains, one per line."));
+            domains.Height=170; domains.AcceptsReturn=true; domains.TextWrapping=TextWrapping.Wrap;
+            domains.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+            domains.Padding=new Thickness(12,10,12,10);
+            Add(list,domains,14);
+        }
+        else
+        {
+            foreach (var item in new[]{sys,tg,discord,startup})
+                Add(list,new Border { Background=Surface, CornerRadius=new CornerRadius(11), Padding=new Thickness(14,8,14,8),Child=item },7);
+            if (_engine.Port>0) Explain($"127.0.0.1:{_engine.Port}");
+        }
+        var hint=Label("",13,Muted);
+        var save=ActionButton(T("Применить","Apply"),async ()=>
+        {
+            var next=new RoutingPrefs { SystemProxy=sys.IsChecked==true, TelegramProxy=tg.IsChecked==true,
+                DiscordVoice=discord.IsChecked==true, Direct=domains.Text };
+            bool launch=startup.IsChecked==true;
+            hint.Text=T("Сохраняем…","Saving…");
+            list.IsEnabled=false;
+            bool ok=await RunChangeAsync(()=>
+            {
+                _engine.ApplyRoutes(next);
+                if (!rules && launch!=autoStart) ProxyEngine.SetAutoStart(launch);
+            },T("Сохраняем…","Saving…"));
+            list.IsEnabled=true;
+            if (ok) autoStart=launch;
+            hint.Foreground=ok ? Accent : Danger;
+            hint.Text=ok ? T("Сохранено","Saved") : _error.Length>0 ? _error : Status;
+        },false,true);
+        Add(list,save,20); save.HorizontalAlignment=HorizontalAlignment.Left;
+        Add(list,hint,8);
+    }
+
+    private CheckBox Toggle(string title,bool enabled) => new() { Content=Label(title,15), IsChecked=enabled,Style=(Style)FindResource("ToggleSwitch") };
+
 }

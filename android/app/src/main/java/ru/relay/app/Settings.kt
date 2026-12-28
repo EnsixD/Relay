@@ -3,10 +3,14 @@ package ru.relay.app
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,256 +18,327 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import ru.relay.design.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 
 @Composable
-private fun Group(body: @Composable ColumnScope.()->Unit) {
-    Column(Modifier.fillMaxWidth().background(Colors.current.surface,RoundedCornerShape(20.dp)).padding(16.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp),content=body)
+internal fun SettingGroup(content: @Composable ColumnScope.()->Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Colors.current.surface),
+        content=content)
 }
 
 @Composable
-private fun Heading(label: String) {
-    Text(label,Modifier.padding(start=5.dp,top=4.dp),fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=Colors.current.ink)
+internal fun SettingTitle(text: String, detail: String="") {
+    Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=6.dp),verticalAlignment=Alignment.CenterVertically) {
+        Text(text,Modifier.weight(1f),fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold)
+        if(detail.isNotBlank()) Text(detail,fontSize=13.sp,color=Colors.current.accent)
+    }
 }
 
 @Composable
-private fun Feature(icon: Int,title: String,summary: String,on: Boolean,change:(Boolean)->Unit) {
+internal fun SettingRow(icon: Int,title: String,summary: String="",modifier: Modifier=Modifier,
+                        trailing: @Composable ()->Unit={}) {
     val p=Colors.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { change(!on) },
+    Row(modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=15.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(38.dp).background(p.action,CircleShape),contentAlignment=Alignment.Center) {
-            if(icon==R.drawable.logo_telegram) Image(painterResource(icon),null,Modifier.size(25.dp))
-            else Glyph(icon,null,21,p.accent)
+        if(icon==R.drawable.logo_telegram) Image(painterResource(icon),null,Modifier.size(24.dp))
+        else Glyph(icon,null,22,p.accent)
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            Text(title,fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold)
+            if(summary.isNotBlank()) Note(summary)
         }
-        Column(Modifier.weight(1f)) {
-            Text(title,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
-            Note(summary)
-        }
-        Switch(on,change)
+        trailing()
     }
 }
 
 @Composable
-fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {},initialTab: Int = 0) {
-    val p=Colors.current
-    var r by remember { mutableStateOf(s.rules) }
-    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
-    var compact by rememberSaveable { mutableStateOf(true) }
-    var showApps by remember { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == android.app.Activity.RESULT_OK) m.apply(r,close)
-        else m.notice(s.t("Для исключений разрешите локальный профиль Android.","Allow the local Android profile for app exclusions."))
+internal fun RowDivider() {
+    HorizontalDivider(Modifier.padding(start=50.dp),thickness=.65.dp,color=Colors.current.border)
+}
+
+@Composable
+private fun ChoiceRow(icon: Int,title: String,detail: String,checked: Boolean,enabled: Boolean,
+                      change: (Boolean)->Unit) {
+    SettingRow(icon,title,detail,Modifier.toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=change)) {
+        Switch(checked,null,enabled=enabled)
     }
-    if(showApps) AppExclusions(s,r.excluded,{showApps=false}) { selected ->
-        r=r.copy(excluded=selected)
+}
+
+@Composable
+internal fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit,tab: Int) {
+    val ctx=LocalContext.current
+    var system by rememberSaveable { mutableStateOf(s.rules.system) }
+    var telegram by rememberSaveable { mutableStateOf(s.rules.telegram) }
+    var direct by rememberSaveable { mutableStateOf(s.rules.direct) }
+    var apps by rememberSaveable { mutableStateOf(ArrayList(s.rules.excluded)) }
+    var showApps by rememberSaveable { mutableStateOf(false) }
+    var input by rememberSaveable { mutableStateOf("") }
+    val pendingSites=remember(direct,input) { if(input.isBlank())direct else mergeDomains(direct,input) }
+    val draft=when(tab) {
+        1 -> s.rules.copy(direct=pendingSites?:direct,excluded=apps)
+        3 -> s.rules.copy(system=system,telegram=telegram)
+        else -> s.rules
+    }
+    val consent=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if(it.resultCode==android.app.Activity.RESULT_OK) m.apply(draft,close)
+        else m.notice(s.t("Для исключений разрешите локальный профиль Android.","Allow the local profile to use app exclusions."))
+    }
+    if(showApps) AppExclusions(s,apps,{showApps=false}) { selected ->
+        apps=ArrayList(selected)
+        m.notice("")
         showApps=false
     }
-    Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding().padding(horizontal=14.dp)) {
-        Row(Modifier.fillMaxWidth().height(62.dp),verticalAlignment=Alignment.CenterVertically) {
-            val back={ if(tab==2)tab=0 else close() }
-            androidx.activity.compose.BackHandler(tab==2) { if(!s.busy)tab=0 }
-            IconButton(onClick=back,enabled=!s.busy,modifier=Modifier.size(40.dp).background(p.surface,CircleShape).rotate(225f)) {
-                Glyph(R.drawable.ic_arrow,s.t("Назад","Back"),21,p.ink)
-            }
-            Text(when(tab) {
-                1 -> s.t("Правила","Routing")
-                2 -> s.t("Оформление","Appearance")
-                else -> s.t("Настройки","Settings")
-            },Modifier.padding(start=14.dp),fontSize=29.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.9).sp)
+    fun save() {
+        if(pendingSites==null) {
+            m.notice(s.t("Проверьте домен. Введите его без протокола и пути.","Enter a domain without protocol or path."))
+            return
         }
-        AnimatedContent(tab,Modifier.weight(1f).fillMaxWidth(),transitionSpec={
-            val d=if(targetState>initialState)1 else -1
-            (slideInHorizontally(tween(265)){it*d/3}+fadeIn(tween(220))) togetherWith
-                (slideOutHorizontally(tween(220)){-it*d/3}+fadeOut(tween(160)))
-        },label="preferences") { section ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical=16.dp),
-                verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                when(section) {
-                    0 -> {
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surface)
-                            .clickable {tab=2}.padding(horizontal=17.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(s.t("Оформление","Appearance"),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                                Note(s.t("Тема, цвет и язык","Theme, accent and language"))
-                            }
-                            relayAccents.take(3).forEach {
-                                Box(Modifier.size(22.dp).background(it.color(s.light),CircleShape).border(2.dp,p.surface,CircleShape))
-                            }
-                            Text("›",Modifier.padding(start=10.dp),color=p.muted,fontSize=24.sp)
-                        }
-                        if(s.hasProxy) {
-                            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-                                .background(Brush.linearGradient(listOf(p.panelEnd,p.panel)))) {
-                                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
-                                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                        Image(painterResource(R.drawable.relay),null,Modifier.size(42.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(s.name.ifBlank {s.address},fontSize=20.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                            SelectionContainer { Note(s.scheme.uppercase()+" · "+s.address) }
-                                        }
-                                        Box(Modifier.size(10.dp).background(if(s.active)p.accent else p.muted,CircleShape))
-                                    }
-                                    HorizontalDivider(color=p.muted.copy(.18f))
-                                    Row(verticalAlignment=Alignment.CenterVertically) {
-                                        Text(s.t("Формат ссылки","Link format"),Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.Medium)
-                                        Box(Modifier.width(137.dp)) {
-                                            Segments(listOf("Relay","URL"),if(compact)0 else 1){ compact=it==0 }
-                                        }
-                                    }
-                                    Row(horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                                        Action(s.t("Копировать","Copy link"),{m.share(compact,true)},Modifier.weight(1f),primary=true)
-                                        Action(s.t("Поделиться","Share"),{m.share(compact,false)},Modifier.weight(1f))
-                                    }
-                                    Note(if(compact)s.t("Для новой Relay. В ссылке есть пароль.","For the new Relay. Includes a password.")
-                                        else s.t("Для старых версий. В ссылке есть пароль.","For older versions. Includes a password."))
-                                }
-                            }
-                        }
-                        Heading(s.t("Подключения","Connections"))
-                        Group {
-                            Feature(R.drawable.ic_globe,s.t("Прокси Android","Android proxy"),
-                                s.t("Браузер и совместимые приложения","Browser and supported apps"),r.system) {r=r.copy(system=it)}
-                            if(r.system && r.excluded.isNotEmpty()) {
-                Note(s.t("Исключения используют локальный профиль Android.","Exclusions use the local Android profile."))
-            } else if(r.system && !s.permitted && s.vpnSupported) {
-                                Note(s.t("Локальный профиль Android работает без туннеля. Значок VPN можно скрыть, выдав разрешение через ADB.",
-                                    "Works without PC or ADB via Android's local proxy profile (no tunneling). Grant ADB permission once if you prefer hiding the VPN icon."))
-                                if(!s.vpnPrepared && s.running) {
-                                    Action(s.t("Разрешить прокси Android","Allow Android proxy"),requestVpn,Modifier.fillMaxWidth(),primary=true,compact=true)
-                                }
-                            } else if(r.system && !s.permitted) SelectionContainer {
-                                Note(s.t("Разрешите через ADB","Grant permission via ADB")+"\nadb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS")
-                            }
-                            if(r.system && s.rules.system && s.running && s.permitted && !s.active)
-                                Note(s.t("Проверьте, не задан ли другой прокси.","Check for another proxy in network settings."))
-                            HorizontalDivider(color=p.border)
-                            Feature(R.drawable.logo_telegram,"Telegram",s.t("Передавать SOCKS5 при открытии","Offer SOCKS5 on launch"),r.telegram) {r=r.copy(telegram=it)}
-                        }
-                        if(s.port>0) SelectionContainer { Note(s.t("Локальный адрес","Local address")+"  ·  127.0.0.1:${s.port}") }
-                    }
-                    1 -> {
-                        Heading(s.t("Без прокси","Direct connections"))
-                        Group {
-                            for (label in listOf(s.t("Российские сайты","Russian sites"),s.t("Игры и лаунчеры","Games and launchers"))) {
-                                Row(verticalAlignment=Alignment.CenterVertically) {
-                                    Glyph(R.drawable.ic_check,null,19,p.accent)
-                                    Text(label,Modifier.padding(start=12.dp),fontWeight=FontWeight.Medium)
-                                }
-                            }
-                            HorizontalDivider(color=p.border)
-                            Note(s.t("Остальные сайты открываются через прокси.","Other sites use the proxy."))
-                        }
-                        if(s.vpnSupported) {
-                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.surface)
-                                .clickable { showApps=true }.padding(17.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Text(s.t("Исключения приложений","App exclusions"),Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
-                                Text(r.excluded.size.toString(),color=p.accent)
-                                Text("›",Modifier.padding(start=12.dp),color=p.muted,fontSize=22.sp)
-                            }
-                            Note(s.t("Игры, лаунчеры и платёжные приложения добавляются автоматически. Выбор можно изменить.",
-                                "Games, launchers and payment apps are added automatically. You can change the selection."))
-                            if(r.excluded.isNotEmpty()) Note(if(r.system)
-                                s.t("Для исключений Android покажет значок VPN. Трафик не туннелируется.",
-                                    "Android shows a VPN icon for exclusions. Traffic is not tunneled.")
-                                else s.t("Чтобы применить исключения, включите прокси Android.","Enable Android proxy to use exclusions."))
-                        } else Note(s.t("Исключения приложений доступны с Android 10.","App exclusions require Android 10 or later."))
-                        Heading(s.t("Свои исключения","Custom exclusions"))
-                        OutlinedTextField(r.direct,{r=r.copy(direct=it)},Modifier.fillMaxWidth(),
-                            shape=RoundedCornerShape(16.dp),placeholder={Text("example.com, site.org")},minLines=2,maxLines=5)
-                        Note(s.t("Домены через запятую. Поддомены включены.","Separate domains with commas. Includes subdomains."))
-                    }
-                    else -> {
-                        Heading(s.t("Тема","Theme"))
-                        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                            for(day in listOf(false,true)) {
-                                val selected=day==s.light
-                                Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                                    .background(if(selected)p.accent.copy(.10f) else p.surface)
-                                    .border(if(selected)2.dp else 1.dp,if(selected)p.accent else p.border,RoundedCornerShape(18.dp))
-                                    .selectable(selected,role=Role.RadioButton){m.appearance(light=day)}.padding(12.dp)) {
-                                    RelayTheme(day,s.accent) {
-                                        val c=Colors.current
-                                        Column(Modifier.fillMaxWidth().background(c.bg,RoundedCornerShape(12.dp)).padding(10.dp),
-                                            verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                            Image(painterResource(R.drawable.relay),null,Modifier.size(17.dp))
-                                            Box(Modifier.fillMaxWidth().height(46.dp).background(c.panelEnd,RoundedCornerShape(9.dp))) {
-                                                Art(true,false,false,day,Modifier.matchParentSize())
-                                                Box(Modifier.padding(7.dp).align(Alignment.BottomStart).width(28.dp).height(9.dp)
-                                                    .background(c.accent,CircleShape))
-                                            }
-                                            repeat(2){ Box(Modifier.fillMaxWidth().height(14.dp).background(c.action,CircleShape)) }
-                                        }
-                                    }
-                                    Row(Modifier.padding(top=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        Text(if(day)s.t("Светлая","Light") else s.t("Тёмная","Dark"),Modifier.weight(1f),fontSize=14.sp)
-                                        if(selected) SelectionDot(p.accent, MaterialTheme.colorScheme.onPrimary, false)
-                                    }
-                                }
-                            }
-                        }
-                        Group {
-                    val current=relayAccents[s.accent]
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Text(s.t("Цвет акцента","Accent color"),Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
-                        Text(s.t(current.ru,current.en),color=p.accent,fontSize=14.sp)
-                    }
-                    Row(Modifier.fillMaxWidth()) {
-                        relayAccents.forEachIndexed { index,choice ->
-                            val chosen=index==s.accent
-                            val tint=choice.color(s.light)
-                            val label=s.t(choice.ru,choice.en)
-                            Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
-                                .semantics {contentDescription=label}
-                                .selectable(selected=chosen,role=Role.RadioButton) {m.appearance(accent=index)},
-                                contentAlignment=Alignment.Center) {
-                                SelectionDot(tint,if(chosen)MaterialTheme.colorScheme.onPrimary else null,true)
-                            }
-                        }
-                    }
-                }
-                Heading(s.t("Язык","Language"))
-                        Group { Segments(listOf("English","Русский"),if(s.ru)1 else 0) {m.appearance(ru=it==1)} }
-                        Text("Relay 1.2.2",Modifier.align(Alignment.CenterHorizontally),color=p.muted,fontSize=12.sp)
-                    }
-                }
-            }
+        val intent=if(draft.system && draft.excluded.isNotEmpty()) ProxyVpnService.prepareIntent(ctx) else null
+        if(intent!=null) consent.launch(intent) else m.apply(draft,close)
+    }
+    val title=when(tab) {
+        1 -> s.t("Правила","Routing")
+        2 -> s.t("Оформление","Appearance")
+        else -> s.t("Подключение","Connection")
+    }
+    Page(s,title,close,footer={
+        if(s.error.isNotBlank()) Text(s.error,Modifier.padding(horizontal=18.dp,vertical=6.dp),
+            color=MaterialTheme.colorScheme.error,fontSize=13.sp)
+        if(s.busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if(s.error.isNotBlank()) Text(s.error,color=MaterialTheme.colorScheme.error,fontSize=13.sp)
-        if(s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        AnimatedVisibility(r!=s.rules) {
-            Action(s.t("Применить изменения","Apply changes"),{
-                val intent = if(r.system && r.excluded.isNotEmpty()) ProxyVpnService.prepareIntent(context) else null
-                if(intent!=null) consent.launch(intent) else m.apply(r,close)
-            },
-                Modifier.fillMaxWidth().padding(vertical=12.dp).height(48.dp),primary=true,enabled=!s.busy)
+        AnimatedVisibility(draft!=s.rules || input.isNotBlank()) {
+            Action(s.t("Сохранить изменения","Save changes"),::save,
+                Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp).heightIn(min=48.dp),
+                primary=true,enabled=!s.busy)
+        }
+    }) {
+        when(tab) {
+            1 -> RoutingSection(s,draft.copy(direct=direct),input,{input=it;m.notice("")},{direct=it;m.notice("")},{showApps=true})
+            2 -> AppearanceSection(s,m)
+            else -> ConnectionSection(s,draft,{system=it;m.notice("")},{telegram=it;m.notice("")},requestVpn)
         }
     }
 }
 
 @Composable
-private fun SelectionDot(tint:Color, ink:Color?, ring:Boolean) {
-    Canvas(Modifier.size(if(ring)40.dp else 20.dp)) {
-        val d=size.minDimension
-        if(ink!=null && ring)drawCircle(tint,d*.475f,style=androidx.compose.ui.graphics.drawscope.Stroke(d*.05f))
-        val r=if(ring)d*.375f else d*.5f
-        drawCircle(tint,r)
-        if(ink!=null) {
-            val check=Path().apply {
-                moveTo(center.x-r*.45f,center.y)
-                lineTo(center.x-r*.13f,center.y+r*.32f)
-                lineTo(center.x+r*.45f,center.y-r*.32f)
+private fun ConnectionSection(s: Screen, r: Rules,setSystem:(Boolean)->Unit,setTelegram:(Boolean)->Unit,
+                              requestVpn:()->Unit) {
+    SettingTitle(s.t("Где использовать","Use proxy in"))
+    SettingGroup {
+        ChoiceRow(R.drawable.vad_globe,s.t("Прокси Android","Android proxy"),
+            s.t("Браузер и совместимые приложения","Browser and supported apps"),r.system,!s.busy,setSystem)
+        RowDivider()
+        ChoiceRow(R.drawable.logo_telegram,"Telegram",
+            s.t("Предлагать SOCKS5 при запуске","Offer SOCKS5 on launch"),r.telegram,!s.busy,setTelegram)
+    }
+    AnimatedVisibility(r.system) {
+        Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            SettingTitle(s.t("Доступ Android","Android access"))
+            SettingGroup {
+                val needsProfile=s.vpnSupported && (!s.permitted || r.excluded.isNotEmpty())
+                val text=when {
+                    needsProfile && !s.vpnPrepared && !s.running ->
+                        s.t("При первом подключении Android запросит разрешение для локального профиля.",
+                            "Android will ask for local profile access on the first connection.")
+                    r.excluded.isNotEmpty() -> s.t("Исключения работают через локальный профиль Android.",
+                        "App exclusions use a local Android profile.")
+                    s.permitted -> s.t("Системный прокси разрешён через ADB.","System proxy access granted via ADB.")
+                    s.vpnSupported -> s.t("Android показывает значок VPN для локального профиля. Туннелирование выключено.",
+                        "Android shows a VPN icon for the local profile. Tunneling is off.")
+                    else -> s.t("Разрешите системный прокси с компьютера через ADB.","Grant system proxy access via ADB.")
+                }
+                SettingRow(R.drawable.vad_cable,when {
+                    s.active -> s.t("Активен","Active")
+                    needsProfile && !s.vpnPrepared -> s.t("Локальный профиль","Local profile")
+                    !s.permitted && !s.vpnPrepared -> s.t("Нужно разрешение","Permission required")
+                    else -> s.t("Доступ разрешён","Access granted")
+                },text)
+                if(!s.permitted && !s.vpnSupported) SelectionContainer(Modifier.padding(16.dp)) {
+                    Note("adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS")
+                }
+                if(s.rules.system && s.running && !s.active && needsProfile && !s.vpnPrepared) {
+                    Action(s.t("Разрешить доступ","Allow access"),requestVpn,
+                        Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,bottom=14.dp),enabled=!s.busy)
+                }
+                if(s.rules.system && s.running && !s.active && s.permitted && r.excluded.isEmpty())
+                    Text(s.t("Проверьте, не задан ли другой прокси.","Check for another configured proxy."),
+                        Modifier.padding(14.dp),color=Colors.current.muted,fontSize=13.sp)
             }
-            drawPath(check,ink,style=androidx.compose.ui.graphics.drawscope.Stroke(r*.16f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+        }
+    }
+    if(s.port>0 && s.running) {
+        SettingTitle(s.t("Локальный адрес","Local address"))
+        SettingGroup {
+            SelectionContainer { SettingRow(R.drawable.vad_server,"127.0.0.1:${s.port}") }
+        }
+    }
+}
+
+private fun domains(value: String)=value.split(Regex("[,\\s]+")).filter(String::isNotBlank)
+
+private fun mergeDomains(current:String,input:String): String? {
+    val list=domains(input).map { it.removePrefix("*.").trimEnd('.').lowercase() }
+    if(list.isEmpty() || list.any { name ->
+        name.isBlank() || runCatching {
+            java.net.IDN.toASCII(name,java.net.IDN.USE_STD3_ASCII_RULES).length !in 1..253
+        }.getOrDefault(true)
+    }) return null
+    return (domains(current)+list).distinctBy {it.lowercase()}.joinToString(", ")
+}
+
+@Composable
+private fun RoutingSection(s: Screen,r: Rules,input: String,type:(String)->Unit,
+                           change:(String)->Unit,chooseApps:()->Unit) {
+    val p=Colors.current
+    val focus=LocalFocusManager.current
+    val current=remember(r.direct){domains(r.direct)}
+    var showSites by rememberSaveable { mutableStateOf(false) }
+    var invalid by rememberSaveable { mutableStateOf(false) }
+    fun add() {
+        val updated=mergeDomains(r.direct,input)
+        invalid=updated==null
+        if(updated!=null) {
+            change(updated)
+            type("")
+            focus.clearFocus()
+        }
+    }
+    SettingTitle(s.t("Всегда напрямую","Always direct"))
+    SettingGroup {
+        SettingRow(R.drawable.vad_globe,s.t("Российские сайты","Russian sites")) {
+            Glyph(R.drawable.vad_check,null,18,p.accent)
+        }
+        RowDivider()
+        SettingRow(R.drawable.vad_layout_grid,s.t("Игры и лаунчеры","Games and launchers")) {
+            Glyph(R.drawable.vad_check,null,18,p.accent)
+        }
+    }
+    SettingTitle(s.t("Мои исключения","My exclusions"))
+    SettingGroup {
+        SettingRow(R.drawable.vad_route,s.t("Приложения","Apps"),
+            if(s.vpnSupported)s.t("Выбрано: ","Selected: ")+r.excluded.size else s.t("Нужен Android 10","Requires Android 10"),
+            Modifier.clickable(enabled=s.vpnSupported&&!s.busy,onClick=chooseApps)) {
+            if(s.vpnSupported) Glyph(R.drawable.vad_chevron_right,null,17,p.muted)
+        }
+        RowDivider()
+        SettingRow(R.drawable.vad_globe,s.t("Сайты","Websites"),
+            if(current.isEmpty())s.t("Добавить домены","Add domains") else s.t("Доменов: ","Domains: ")+current.size,
+            Modifier.clickable(enabled=!s.busy){
+                if(showSites && input.isNotBlank()) add() else showSites=!showSites
+            }) {
+            val angle by androidx.compose.animation.core.animateFloatAsState(if(showSites)90f else 0f,label="sites")
+            Box(Modifier.rotate(angle)) { Glyph(R.drawable.vad_chevron_right,null,17,p.muted) }
+        }
+        AnimatedVisibility(showSites) {
+            Column(Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,bottom=12.dp),
+                verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(input,{type(it);invalid=false},Modifier.fillMaxWidth(),enabled=!s.busy,
+                    singleLine=true,isError=invalid,placeholder={Text("example.com")},
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Done),
+                    keyboardActions=KeyboardActions(onDone={add()}),shape=RoundedCornerShape(14.dp),
+                    trailingIcon={IconButton(onClick=::add,enabled=input.isNotBlank()&&!s.busy) {
+                        Glyph(R.drawable.vad_plus,s.t("Добавить","Add"),20,p.accent)
+                    }})
+                if(invalid) Text(s.t("Введите домен без пути и протокола.","Enter a domain without protocol or path."),
+                    color=MaterialTheme.colorScheme.error,fontSize=13.sp)
+                else Note(s.t("Можно через запятую. Поддомены включены.","Separate domains with commas. Includes subdomains."))
+                current.forEachIndexed { index,name ->
+                    Row(Modifier.fillMaxWidth().background(p.action,RoundedCornerShape(12.dp)).padding(start=12.dp),
+                        verticalAlignment=Alignment.CenterVertically) {
+                        Text(name,Modifier.weight(1f),fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        IconButton(onClick={change(current.filterIndexed { i,_ -> i!=index }.joinToString(", "))},enabled=!s.busy) {
+                            Glyph(R.drawable.ic_close,s.t("Удалить ","Remove ")+name,16,p.muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Note(s.t("Остальные сайты открываются через прокси.","Other sites use the proxy."))
+    if(r.excluded.isNotEmpty()) Note(if(r.system)
+        s.t("Для исключений Android показывает значок VPN. Трафик не туннелируется.",
+            "Android shows a VPN icon for exclusions. Traffic is not tunneled.")
+        else s.t("Чтобы применить исключения, включите прокси Android.","Enable Android proxy to use exclusions."))
+}
+
+@Composable
+private fun AppearanceSection(s: Screen,m: RelayModel) {
+    val p=Colors.current
+    val accent=relayAccents[s.accent]
+    SettingTitle(s.t("Тема","Theme"))
+    Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        listOf(false,true).forEach { day ->
+            val selected=day==s.light
+            val label=if(day)s.t("Светлая","Light") else s.t("Тёмная","Dark")
+            val border by animateColorAsState(if(selected)p.accent else p.border,label="preview")
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(p.surface)
+                .border(if(selected)1.6.dp else 1.dp,border,RoundedCornerShape(20.dp))
+                .selectable(selected,role=Role.RadioButton){m.appearance(light=day)}.padding(9.dp)) {
+                RelayTheme(day,s.accent) {
+                    val c=Colors.current
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(c.bg)
+                        .padding(vertical=10.dp,horizontal=8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Glyph(R.drawable.relay_mark,null,12,c.accent)
+                            Box(Modifier.padding(start=5.dp).size(28.dp,4.dp).background(c.ink.copy(.75f),CircleShape))
+                            Spacer(Modifier.weight(1f))
+                            Glyph(R.drawable.vad_refresh_cw,null,10,c.muted)
+                        }
+                        Box(Modifier.fillMaxWidth().height(70.dp)) { PlanetArt(Modifier.fillMaxSize(),c.accent) }
+                        Box(Modifier.size(42.dp,5.dp).background(c.ink.copy(.8f),CircleShape))
+                        Spacer(Modifier.height(8.dp))
+                        Box(Modifier.size(54.dp,12.dp).background(c.action,RoundedCornerShape(4.dp)))
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(start=4.dp,end=4.dp,top=10.dp,bottom=3.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Text(label,Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                    Box(Modifier.size(18.dp).border(1.dp,if(selected)p.accent else p.muted,CircleShape),
+                        contentAlignment=Alignment.Center) {
+                        if(selected)Box(Modifier.size(10.dp).background(p.accent,CircleShape))
+                    }
+                }
+            }
+        }
+    }
+    SettingTitle(s.t("Цвет акцента","Accent color"),s.t(accent.ru,accent.en))
+    SettingGroup {
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal=6.dp,vertical=12.dp)) {
+            relayAccents.forEachIndexed { index,item ->
+                val color=item.color(s.light)
+                val selected=s.accent==index
+                val name=s.t(item.ru,item.en)
+                Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).semantics {contentDescription=name}
+                    .selectable(selected,role=Role.RadioButton){m.appearance(accent=index)},
+                    contentAlignment=Alignment.Center) {
+                    Box(Modifier.size(42.dp).border(1.6.dp,if(selected)color else Color.Transparent,CircleShape),
+                        contentAlignment=Alignment.Center) {
+                        Box(Modifier.size(32.dp).background(color,CircleShape),contentAlignment=Alignment.Center) {
+                            if(selected)Glyph(R.drawable.vad_check,null,18,MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SettingTitle(s.t("Язык приложения","App language"))
+    SettingGroup {
+        listOf("Русский","English").forEachIndexed { i,name ->
+            val selected=s.ru==(i==0)
+            if(i>0)HorizontalDivider(Modifier.padding(horizontal=16.dp),color=p.border)
+            Row(Modifier.fillMaxWidth().selectable(selected,role=Role.RadioButton){m.appearance(ru=i==0)}.padding(17.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Text(name,Modifier.weight(1f),fontSize=16.sp,color=if(selected)p.accent else p.ink)
+                if(selected) Glyph(R.drawable.vad_check,null,20,p.accent)
+            }
         }
     }
 }

@@ -17,12 +17,12 @@ import androidx.compose.ui.unit.*
 import ru.relay.design.*
 
 @Composable
-private fun Page(s: Screen, title: String, close: ()->Unit, footer: @Composable ()->Unit = {}, body: @Composable ColumnScope.()->Unit) {
+internal fun Page(s: Screen, title: String, close: ()->Unit, footer: @Composable ()->Unit = {}, body: @Composable ColumnScope.()->Unit) {
     val p=Colors.current
     Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=6.dp).height(62.dp), verticalAlignment=Alignment.CenterVertically) {
-            IconButton(onClick=close,enabled=!s.busy,modifier=Modifier.rotate(225f)) {
-                Glyph(R.drawable.ic_arrow,s.t("Назад","Back"),23,p.ink)
+            IconButton(onClick=close,enabled=!s.busy,modifier=Modifier) {
+                Glyph(R.drawable.vad_arrow_left,s.t("Назад","Back"),23,p.ink)
             }
             Text(title,Modifier.padding(start=5.dp),fontWeight=FontWeight.Bold,fontSize=22.sp,letterSpacing=(-.45).sp)
         }
@@ -32,19 +32,6 @@ private fun Page(s: Screen, title: String, close: ()->Unit, footer: @Composable 
             Spacer(Modifier.height(6.dp))
         }
         footer()
-    }
-}
-
-@Composable
-private fun Section(title: String,icon: Int,body: @Composable ColumnScope.()->Unit) {
-    val p=Colors.current
-    Column(Modifier.fillMaxWidth().background(p.surface,RoundedCornerShape(20.dp)).padding(16.dp),
-        verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            Glyph(icon,null,19,p.accent)
-            Text(title,fontSize=17.sp,fontWeight=FontWeight.Bold)
-        }
-        body()
     }
 }
 
@@ -70,31 +57,50 @@ internal fun Segments(options: List<String>,selected: Int,choose: (Int)->Unit) {
 
 @Composable
 fun Help(s: Screen,close: ()->Unit) {
-    Page(s,s.t("Как пользоваться","How to use Relay"),close) {
-        Section(s.t("Добавьте прокси","Add a proxy"),R.drawable.ic_plus) {
-            Note(s.t("Вставьте ссылку Relay, HTTP, HTTPS или SOCKS5. Можно выбрать текстовый файл. Нажмите «Проверить и сохранить».",
-                "Paste a Relay, HTTP, HTTPS or SOCKS5 link, or import a text file. Tap Check and save."))
-            Note(s.t("После проверки карточка покажет задержку. Карандаш меняет адрес, круговая стрелка проверяет связь.",
-                "The card shows latency. Use the pencil to change the address and the circular arrow to check connectivity."))
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(-1) }
+    val p=Colors.current
+    @Composable fun Answer(index: Int,icon: Int,title: String,body: @Composable ColumnScope.()->Unit) {
+        val active=index==open
+        val angle by androidx.compose.animation.core.animateFloatAsState(if(active)90f else 0f,label="answer")
+        SettingGroup {
+            SettingRow(icon,title,modifier=Modifier.clickable { open=if(active)-1 else index }) {
+                Box(Modifier.rotate(angle)) { Glyph(R.drawable.vad_chevron_right,null,17,p.muted) }
+            }
+            AnimatedVisibility(active) {
+                Column(Modifier.padding(start=16.dp,end=16.dp,bottom=16.dp),
+                    verticalArrangement=Arrangement.spacedBy(8.dp),content=body)
+            }
         }
-        Section(s.t("Приложения и сайты","Apps and sites"),R.drawable.ic_grid) {
-            Note(s.t("На Android 10+ «Прокси Android» включается в 1 нажатие без ПК и ADB (локальный прокси-профиль без туннелирования). На вкладке «Сайты» ссылки открываются в Firefox, если он установлен.",
-                "On Android 10+, Android proxy activates in one tap without PC or ADB (proxy-only profile without tunneling). Web opens links in Firefox when installed."))
-            Note(s.t("Relay работает с приложениями, которые учитывают системный HTTP-прокси. Прямые UDP-соединения он не перехватывает.",
-                "Apps must respect the system HTTP proxy. Direct UDP connections are unaffected."))
+    }
+    Page(s,s.t("Справка","Help"),close) {
+        Answer(0,R.drawable.vad_plus,s.t("Как добавить прокси?","How do I add a proxy?")) {
+            Note(s.t("На главной нажмите «Из буфера обмена» или «Ввести вручную». Укажите адрес и порт, при необходимости добавьте логин и пароль. Нажмите «Проверить и сохранить».",
+                "On Home, tap Paste from clipboard or Enter manually. Enter the address and port, add credentials if needed, then tap Check and save."))
         }
-        Section("Telegram",R.drawable.ic_arrow) {
-            Note(s.t("В разделе «Приложения» нажмите «Открыть» рядом с Telegram и подтвердите подключение в Telegram. После отключения Relay выключите SOCKS5 в Telegram.",
-                "Tap Open next to Telegram, then confirm in Telegram. Disable SOCKS5 in Telegram after disconnecting Relay."))
+        Answer(1,R.drawable.vad_layout_grid,s.t("Как открыть сервис?","How do I open a service?")) {
+            Note(s.t("Подключитесь и выберите приложение или сайт. Карандаш рядом с быстрым доступом меняет избранное. Если приложение не установлено, ярлык откроет сайт.",
+                "Connect and choose an app or website. Use the pencil by Quick access to change favorites. Missing apps open on the web."))
         }
-        Section(s.t("Отправьте ссылку","Share a link"),R.drawable.ic_globe) {
-            Note(s.t("В настройках выберите Relay для короткой ссылки или URL для старой версии. Отправляйте ссылку только тем, кому доверяете доступ к серверу.",
-                "Choose Relay for a short link or URL for older versions. Share only with people you trust to access your server."))
+        Answer(2,R.drawable.vad_route,s.t("Что работает напрямую?","What connects directly?")) {
+            Note(s.t("Российские сайты и игры работают напрямую. В разделе «Правила» можно добавить приложения и домены. Поддомены тоже учитываются.",
+                "Russian sites and games connect directly. Add apps and domains in Routing. Subdomains are included."))
         }
-        Section(s.t("Если пропал интернет","Troubleshooting"),R.drawable.ic_refresh) {
-            Note(s.t("Отключите прокси и подключитесь снова. Перед удалением или принудительной остановкой нажмите «Отключиться». Другие приложения на устройстве могут использовать локальный HTTP-порт.",
-                "Disconnect and reconnect. Disconnect before uninstalling or force-stopping. Other apps can reach your local HTTP port."))
-            SelectionContainer { Note(s.t("Сброс прокси Relay с компьютера","Clear the Relay proxy from a computer")+"\nadb shell settings put global http_proxy :0") }
+        Answer(3,R.drawable.vad_cable,s.t("Зачем значок VPN?","Why is there a VPN icon?")) {
+            Note(s.t("Локальный профиль Android задаёт прокси для совместимых приложений без туннелирования. Прямые UDP-соединения Relay не перехватывает.",
+                "The local Android profile sets a proxy for supported apps without tunneling. Relay does not intercept direct UDP connections."))
+        }
+        Answer(4,R.drawable.logo_telegram,s.t("Как настроить Telegram?","How do I set up Telegram?")) {
+            Note(s.t("Включите Telegram в разделе «Подключение» и откройте его из Relay. Подтвердите SOCKS5. После отключения Relay выключите прокси в Telegram.",
+                "Enable Telegram under Connection, launch it from Relay and accept SOCKS5. Disable the Telegram proxy after disconnecting Relay."))
+        }
+        Answer(5,R.drawable.vad_server,s.t("Как поделиться прокси?","How do I share a proxy?")) {
+            Note(s.t("На главной нажмите имя прокси, затем «Поделиться профилем». Выберите Relay или URL. Передавайте ссылку только тем, кому доверяете доступ.",
+                "Tap the proxy name on Home, then Share saved profile. Choose Relay or URL. Only share the link with trusted recipients."))
+        }
+        Answer(6,R.drawable.vad_refresh_cw,s.t("Пропал интернет","I lost internet access")) {
+            Note(s.t("Отключите прокси и подключитесь снова. Перед удалением Relay отключите прокси. Сброс с компьютера через ADB доступен командой",
+                "Disconnect and reconnect. Turn off the proxy before uninstalling Relay. To reset from a computer using ADB, run"))
+            SelectionContainer { Note("adb shell settings put global http_proxy :0") }
         }
     }
 }

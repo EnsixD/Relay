@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.*
 import android.net.Uri
 import android.os.SystemClock
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
@@ -38,11 +40,12 @@ data class Rules(val system: Boolean = true, val telegram: Boolean = true,
 data class Screen(
     val ru: Boolean, val light: Boolean, val ready: Boolean = false,
     val name: String = "", val address: String = "", val scheme: String = "http", val port: Int = 0,
-    val running: Boolean = false, val paused: Boolean = false, val permitted: Boolean = false,
+    val startedAt: Long = 0, val running: Boolean = false, val paused: Boolean = false, val permitted: Boolean = false,
     val active: Boolean = false, val vpnSupported: Boolean = false, val vpnPrepared: Boolean = false,
     val vpnActive: Boolean = false, val busy: Boolean = false, val details: String = "",
     val error: String = "", val rules: Rules = Rules(),
-    val accent: Int = 0, val installed: Map<String,String> = emptyMap()
+    val accent: Int = 0, val installed: Map<String,String> = emptyMap(),
+    val launcherIcons: Map<String,ImageBitmap> = emptyMap()
 ) {
     fun t(ruText: String,enText: String) = if (ru) ruText else enText
     val hasProxy get() = address.isNotBlank()
@@ -72,12 +75,25 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         ui.edit().putBoolean("ru",ru).putBoolean("light",light).putInt("accent",accent).apply()
         state.update { it.copy(ru=ru,light=light,accent=accent) }
     }
+    // Called on Dispatchers.IO at startup and on return to Relay. Resolve launcher
+    // aliases again so changes made by an app are reflected without a restart.
     private fun refreshInstalled() {
-        val installed = services.mapNotNull { item ->
-            val names = if(item.title=="Telegram") listOf(item.pkg,item.pkg+".web") else listOf(item.pkg)
-            names.firstOrNull { app.packageManager.getLaunchIntentForPackage(it)!=null }?.let { item.pkg to it }
-        }.toMap()
-        state.update { it.copy(installed=installed) }
+        val pm=app.packageManager
+        val px=(40 * app.resources.displayMetrics.density + .5f).toInt()
+        val installed=mutableMapOf<String,String>()
+        val icons=mutableMapOf<String,ImageBitmap>()
+        for(item in services) {
+            val names=if(item.title=="Telegram") listOf(item.pkg,item.pkg+".web") else listOf(item.pkg)
+            val component=names.firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it)?.component } ?: continue
+            installed[item.pkg]=component.packageName
+            val bitmap=runCatching {
+                val icon=runCatching { pm.getActivityIcon(component) }
+                    .getOrElse { pm.getApplicationIcon(component.packageName) }
+                launcherThumbnail(icon,px).asImageBitmap()
+            }.getOrNull()
+            if(bitmap!=null) icons[item.pkg]=bitmap
+        }
+        state.update { it.copy(installed=installed,launcherIcons=icons) }
     }
     private fun snapshot(): Screen {
         val result = engine.state(app,JSONObject())
@@ -98,6 +114,11 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 ProxyLink.label(it.getString("scheme"),it.getString("server"),it.getInt("server_port"))
             }.orEmpty(),scheme=proxy?.getString("scheme")?:"http",
                 port=result.optInt("port"),running=isRunning,
+                startedAt=when {
+                    !isRunning || isPaused -> 0L
+                    old.startedAt != 0L && old.port == result.optInt("port") -> old.startedAt
+                    else -> SystemClock.elapsedRealtime()
+                },
                 paused=isPaused,active=result.optBoolean("systemActive"),
                 permitted=result.optBoolean("permitted"),
                 vpnSupported=result.optBoolean("vpnSupported"),

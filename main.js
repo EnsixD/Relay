@@ -1,6 +1,7 @@
 const {app, BrowserWindow, ipcMain, nativeTheme, dialog, screen, shell, clipboard} = require('electron')
 const {spawn, spawnSync} = require('node:child_process')
 const path = require('node:path')
+const {pathToFileURL} = require('node:url')
 const fs = require('node:fs')
 
 const PYTHON_BIN = '/usr/bin/python3'
@@ -103,16 +104,16 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
     win = new BrowserWindow({
       // A dialog opens floating on Hyprland while retaining normal resize and drag controls.
       type: 'dialog',
-      width: Math.min(800, screen.getPrimaryDisplay().workArea.width - 24),
-      height: Math.min(640, screen.getPrimaryDisplay().workArea.height - 32),
+      width: Math.min(884, screen.getPrimaryDisplay().workArea.width - 24),
+      height: Math.min(684, screen.getPrimaryDisplay().workArea.height - 32),
       minWidth: 412,
-      minHeight: 560,
+      minHeight: 540,
       frame: false,
       show: false,
       maximizable: false,
       fullscreenable: false,
       title: 'Relay',
-      backgroundColor: '#0d0f13',
+      backgroundColor: '#0e0f12',
       icon: path.join(__dirname, 'relay.svg'),
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
@@ -161,8 +162,10 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
       cursor: 'https://cursor.com/download'
     }))
 
+    const iconCache = new Map()
     let pending
     const refresh = () => {
+      iconCache.clear()
       clearTimeout(pending)
       pending = setTimeout(() => {
         if (win && !win.isDestroyed()) win.webContents.send('refresh')
@@ -248,6 +251,12 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
       return file
     })
 
+    ipcMain.handle('paste-proxy', event => {
+      if (event.senderFrame !== win.webContents.mainFrame || !win.isFocused()) return ''
+      const value = clipboard.readText().trim()
+      return value.length <= 2048 ? value : ''
+    })
+
     ipcMain.handle('copy-vps', async (_, compact) => {
       const link = await exportLink(compact)
       if (!link) return false
@@ -267,6 +276,33 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
       fs.writeFileSync(result.filePath, link + '\n', {encoding: 'utf8', mode: 0o600})
       return true
     })
+
+    const iconAliases = {
+      telegram: ['org.telegram.desktop', 'telegram-desktop'],
+      discord: ['com.discordapp.Discord', 'vesktop'],
+      'claude-desktop': ['claude'], 'codex-desktop': ['codex']
+    }
+    const iconRoots = [path.join(home,'.local/share'), '/usr/local/share', '/usr/share',
+      path.join(home,'.local/share/flatpak/exports/share'), '/var/lib/flatpak/exports/share']
+    function appIcon(key) {
+      if (iconCache.has(key)) return iconCache.get(key)
+      const names = [key,...(iconAliases[key] || [])]
+      for (const root of iconRoots) {
+        for (const size of ['64x64','128x128','scalable','48x48','256x256','pixmaps']) {
+          for (const name of names) {
+            const file = size === 'pixmaps' ? path.join(root,'pixmaps',name+'.png') :
+              path.join(root,'icons/hicolor',size,'apps',name+(size==='scalable'?'.svg':'.png'))
+            if (fs.existsSync(file)) {
+              const url = pathToFileURL(file).href
+              iconCache.set(key,url)
+              return url
+            }
+          }
+        }
+      }
+      iconCache.set(key,null)
+      return null
+    }
 
     ipcMain.handle('relay', (_, request) => new Promise(resolve => {
       const fail = () => resolve({error: 'Не удалось запустить Relay. Проверьте Python и relay-net.'})
@@ -289,9 +325,8 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
       child.on('close', () => {
         try {
           const result = JSON.parse(data)
-          const optional = result.items?.find(row => row.key === 'dictator')
-          if (optional && fs.existsSync('/usr/share/pixmaps/dictator.png')) {
-            optional.icon = 'file:///usr/share/pixmaps/dictator.png'
+          for (const item of result.items || []) {
+            if (item.group === 'apps' && item.found) item.icon = appIcon(item.key)
           }
           resolve(result)
         } catch { fail() }

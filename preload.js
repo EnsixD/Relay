@@ -1,5 +1,6 @@
 const {contextBridge, ipcRenderer} = require('electron')
 contextBridge.exposeInMainWorld('relay',{
+  paste: ()=>ipcRenderer.invoke('paste-proxy'),
   copyVps: compact=>ipcRenderer.invoke('copy-vps',!!compact),
   saveLink: compact=>ipcRenderer.invoke('save-link',!!compact),
   install: key=>ipcRenderer.invoke('install',key),

@@ -43,6 +43,7 @@ public sealed class UiPrefs
     public bool Ru { get; set; } = true;
     public bool Light { get; set; } = false;
     public int Accent { get; set; }
+    public string[]? Favorites { get; set; }
 }
 
 public sealed record DesktopAppItem(
@@ -376,9 +377,9 @@ public sealed class ProxyEngine
         catch { }
     }
 
-    public void SaveUi(bool ru, bool light, int? accent = null)
+    public void SaveUi(bool ru, bool light, int? accent = null, string[]? favorites = null)
     {
-        Ui = new UiPrefs { Ru = ru, Light = light, Accent = accent ?? Ui.Accent };
+        Ui = new UiPrefs { Ru = ru, Light = light, Accent = accent ?? Ui.Accent, Favorites = favorites ?? Ui.Favorites };
         try { File.WriteAllText(_uiPath, JsonSerializer.Serialize(Ui)); } catch { }
     }
 

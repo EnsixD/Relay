@@ -24,8 +24,8 @@ data class Palette(
     val border: Color, val accent: Color, val action: Color, val panel: Color, val panelEnd: Color
 )
 private val night = Palette(
-    Color(0xff0d0f13), Color(0xff171a20), Color(0xfff2f4f8), Color(0xff9aa4b6),
-    Color(0xff272e39), Color(0xff98bbff), Color(0xff232936), Color(0xff191d25), Color(0xff192335)
+    Color(0xff0e0f12), Color(0xff191b20), Color(0xfff1f1f5), Color(0xffa3a5b1),
+    Color(0xff292b32), Color(0xffaabcf1), Color(0xff23252c), Color(0xff191b20), Color(0xff20222b)
 )
 private val day = Palette(
     Color(0xfff2f4f9), Color.White, Color(0xff141a25), Color(0xff536179),
@@ -38,7 +38,7 @@ data class Accent(val ru: String, val en: String, val dark: Color, val light: Co
 }
 
 val relayAccents = listOf(
-    Accent("Синий","Blue",Color(0xff9dbfff),Color(0xff245bc1)),
+    Accent("Синий","Blue",Color(0xffaabcf1),Color(0xff245bc1)),
     Accent("Мята","Mint",Color(0xff63dfbe),Color(0xff00755e)),
     Accent("Лаванда","Lavender",Color(0xffc1a8ff),Color(0xff7341bd)),
     Accent("Роза","Rose",Color(0xffffa7c4),Color(0xffb32e68)),

@@ -1,0 +1,4 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="288dp" android:height="288dp" android:gravity="center" android:drawable="@android:color/transparent"/>
+    <item android:width="84dp" android:height="84dp" android:gravity="center" android:drawable="@drawable/relay_mark"/>
+</layer-list>
