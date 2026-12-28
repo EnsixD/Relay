@@ -79,13 +79,20 @@ internal sealed class ProxyLease
         File.Move(path + ".tmp", path, true);
     }
 
-    private bool Owns(Dictionary<string, Entry?> current) =>
-        PacUrl is not null
-            ? current.GetValueOrDefault("AutoConfigURL")?.Value == PacUrl ||
-              (current.GetValueOrDefault("ProxyEnable")?.Value == "1" &&
-               current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}")
-            : current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}" &&
-              current.GetValueOrDefault("ProxyEnable")?.Value == "1";
+    // Another app can take over manual settings while leaving our PAC in place,
+    // or vice versa. Connection blobs encode both settings as a single unit.
+    internal bool Owns(string name, Dictionary<string, Entry?> current)
+    {
+        var manual = Port > 0 && current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}";
+        var pac = PacUrl != null && current.GetValueOrDefault("AutoConfigURL")?.Value == PacUrl;
+        return name switch
+        {
+            "AutoConfigURL" => pac,
+            "ProxyServer" or "ProxyOverride" or "ProxyEnable" => manual,
+            "DefaultConnectionSettings" or "SavedLegacySettings" => manual && (PacUrl == null || pac),
+            _ => EnvironmentNames.Contains(name)
+        };
+    }
 
     internal static void Apply(string path, int port, string pacUrl, Action set)
     {
@@ -98,11 +105,9 @@ internal sealed class ProxyLease
             lease = new();
         }
         var current = Snapshot();
-        bool owned = lease.Owns(current);
         foreach (var (name, value) in current)
         {
-            if (!lease.Applied.TryGetValue(name, out var saved) || saved != value ||
-                (!owned && !EnvironmentNames.Contains(name)))
+            if (!lease.Applied.TryGetValue(name, out var saved) || saved != value || !lease.Owns(name, current))
                 lease.Previous[name] = value;
         }
         lease.Port = port;
@@ -122,15 +127,13 @@ internal sealed class ProxyLease
         var lease = Load(path);
         if (lease is null) return false;
         var current = Snapshot();
-        bool owned = lease.Owns(current);
         foreach (var (group, names) in Groups)
         {
-            if (group != "Environment" && !owned) continue;
             using var key = Registry.CurrentUser.OpenSubKey(group, writable: true);
             if (key is null) continue;
             foreach (var name in names)
             {
-                if (!lease.Previous.TryGetValue(name, out var previous)) continue;
+                if (!lease.Owns(name, current) || !lease.Previous.TryGetValue(name, out var previous)) continue;
                 var value = Entry.Read(key, name);
                 if (lease.Applied.TryGetValue(name, out var expected))
                 {

@@ -254,6 +254,7 @@ public sealed class ProxyEngine
     private const int INTERNET_OPTION_REFRESH = 37;
     private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
     private const int INTERNET_OPTION_PER_CONNECTION_OPTION = 75;
+    private const int INTERNET_OPTION_PROXY_SETTINGS_CHANGED = 95;
     private const uint INTERNET_PER_CONN_FLAGS = 1;
     private const uint INTERNET_PER_CONN_PROXY_SERVER = 2;
     private const uint INTERNET_PER_CONN_PROXY_BYPASS = 3;
@@ -669,7 +670,8 @@ public sealed class ProxyEngine
             lock (_gate)
             {
                 cts.Token.ThrowIfCancellationRequested();
-                if (_shuttingDown || trial.HasExited) throw new OperationCanceledException();
+                if (_shuttingDown || !ReferenceEquals(_activeCheckCts, cts) || trial.HasExited)
+                    throw new OperationCanceledException();
                 // Keep the working session until PAC and storage both succeed.
                 try
                 {
@@ -702,21 +704,15 @@ public sealed class ProxyEngine
         }
         finally
         {
-            _activeCheckCts = null;
+            Interlocked.CompareExchange(ref _activeCheckCts, null, cts);
             cts.Dispose();
         }
     }
 
     public async Task<CheckResult> ConnectOrCheckAsync(bool persistPauseOnFailure = true, CancellationToken externalCt = default)
     {
-        if (_proxy is null) throw new InvalidOperationException("No proxy configured.");
-        var proxySnap = _proxy;
-        bool existingSession;
-        lock (_gate)
-        {
-            existingSession = !_paused && _core is { HasExited: false };
-            _paused = false;
-        }
+        var proxySnap = _proxy ?? throw new InvalidOperationException("No proxy configured.");
+        bool existingSession = false;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
         cts.CancelAfter(TimeSpan.FromSeconds(25));
         _activeCheckCts = cts;
@@ -726,7 +722,8 @@ public sealed class ProxyEngine
             lock (_gate)
             {
                 cts.Token.ThrowIfCancellationRequested();
-                if (_shuttingDown) throw new OperationCanceledException();
+                if (_shuttingDown || !ReferenceEquals(_proxy, proxySnap)) throw new OperationCanceledException();
+                existingSession = !_paused && _core is { HasExited: false };
                 _paused = false;
                 if (_core is null || _core.HasExited)
                 {
@@ -734,18 +731,18 @@ public sealed class ProxyEngine
                     {
                         try
                         {
-                            _core = StartCoreProcess(_proxy, _port);
+                            _core = StartCoreProcess(proxySnap, _port);
                         }
                         catch (InvalidOperationException)
                         {
                             _port = GetFreePort();
-                            _core = StartCoreProcess(_proxy, _port);
+                            _core = StartCoreProcess(proxySnap, _port);
                         }
                     }
                     else
                     {
                         _port = GetFreePort();
-                        _core = StartCoreProcess(_proxy, _port);
+                        _core = StartCoreProcess(proxySnap, _port);
                     }
                 }
                 port = _port;
@@ -754,7 +751,8 @@ public sealed class ProxyEngine
             lock (_gate)
             {
                 cts.Token.ThrowIfCancellationRequested();
-                if (_paused || _shuttingDown || !ReferenceEquals(_proxy, proxySnap) || _port != port)
+                if (_paused || _shuttingDown || !ReferenceEquals(_proxy, proxySnap) || _port != port ||
+                    !ReferenceEquals(_activeCheckCts, cts) || _core is not { HasExited: false })
                     throw new OperationCanceledException();
                 LastIp = res.Ip;
                 LastMs = res.Ms;
@@ -769,28 +767,25 @@ public sealed class ProxyEngine
         {
             WriteDiagnosticLog("ConnectOrCheck", _proxy, port, ex);
             // An IP-check endpoint can be unavailable while application streams are healthy.
-            if (existingSession || externalCt.IsCancellationRequested) throw;
-            if (persistPauseOnFailure)
+            lock (_gate)
             {
-                Disconnect();
-            }
-            else
-            {
-                lock (_gate)
+                if (existingSession || _shuttingDown || !ReferenceEquals(_proxy, proxySnap) ||
+                    !ReferenceEquals(_activeCheckCts, cts)) throw;
+                if (persistPauseOnFailure) Disconnect();
+                else
                 {
+                    SetSystemProxy(null);
                     StopCoreUnsafe();
                     StopWinwsUnsafe();
                     LastIp = "";
                     LastMs = 0;
-                    SetSystemProxy(null);
                 }
             }
             throw;
         }
         finally
         {
-            if (ReferenceEquals(_activeCheckCts, cts))
-                _activeCheckCts = null;
+            Interlocked.CompareExchange(ref _activeCheckCts, null, cts);
         }
     }
 
@@ -831,12 +826,13 @@ public sealed class ProxyEngine
     {
         lock (_gate)
         {
+            CancelCheck();
             _paused = true;
+            SetSystemProxy(null);
             StopCoreUnsafe();
             StopWinwsUnsafe();
             LastIp = "";
             LastMs = 0;
-            SetSystemProxy(null);
             Persist();
         }
     }
@@ -845,9 +841,10 @@ public sealed class ProxyEngine
     {
         lock (_gate)
         {
+            CancelCheck();
+            SetSystemProxy(null);
             StopCoreUnsafe();
             StopWinwsUnsafe();
-            SetSystemProxy(null);
             _proxy = null;
             _port = 0;
             _paused = false;
@@ -1225,50 +1222,44 @@ public sealed class ProxyEngine
         }
     }
 
-    private static void EnsureFirefoxSystemProxy()
+    internal static string StripLegacyFirefoxOverride(string text) =>
+        Regex.Replace(text, @"(?m)^// Managed by Relay\r?\nuser_pref\(""network\.proxy\.type"", 5\);(?:\r?\n|\z)", "");
+
+    private void RemoveLegacyFirefoxOverride()
     {
+        // Old releases appended a permanent user.js preference. Only remove that
+        // exact block. Firefox follows system settings by default.
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Mozilla", "Firefox", "Profiles");
         try
         {
-            var profilesDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Mozilla", "Firefox", "Profiles");
-            if (!Directory.Exists(profilesDir)) return;
-
-            bool firefoxRunning = Process.GetProcessesByName("firefox").Length > 0;
-            foreach (var dir in Directory.GetDirectories(profilesDir))
+            if (!Directory.Exists(root)) return;
+            foreach (var dir in Directory.GetDirectories(root))
             {
-                var prefsPath = Path.Combine(dir, "prefs.js");
-                if (!File.Exists(prefsPath)) continue;
-
-                var prefsText = File.ReadAllText(prefsPath);
-                // Only fix profiles stuck on WPAD auto-detect (4) or No proxy (0),
-                // leaving explicit Manual (1) or PAC (2) setups untouched.
-                var m = Regex.Match(prefsText, @"user_pref\(""network\.proxy\.type"",\s*([04])\);");
-                if (!m.Success) continue;
-
-                var userJsPath = Path.Combine(dir, "user.js");
-                var existing = File.Exists(userJsPath) ? File.ReadAllText(userJsPath) : "";
-                const string marker = "// Managed by Relay";
-                if (!existing.Contains(marker, StringComparison.Ordinal))
+                var path = Path.Combine(dir, "user.js");
+                if (!File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
+                    File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)) continue;
+                var text = File.ReadAllText(path, new UTF8Encoding(false, true));
+                var clean = StripLegacyFirefoxOverride(text);
+                if (clean == text) continue;
+                var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
                 {
-                    var sep = existing.Length > 0 && !existing.EndsWith('\n') ? Environment.NewLine : "";
-                    File.WriteAllText(userJsPath,
-                        existing + sep + marker + Environment.NewLine + "user_pref(\"network.proxy.type\", 5);" + Environment.NewLine);
+                    File.WriteAllText(tmp, clean);
+                    if (File.ReadAllText(path) == text) File.Move(tmp, path, true);
                 }
-                if (!firefoxRunning)
-                {
-                    var updated = Regex.Replace(prefsText,
-                        @"user_pref\(""network\.proxy\.type"",\s*[04]\);",
-                        "user_pref(\"network.proxy.type\", 5);");
-                    File.WriteAllText(prefsPath, updated);
-                }
+                finally { File.Delete(tmp); }
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            AppendCoreLog("Cannot clean up old Firefox settings: " + ex.GetType().Name);
+        }
     }
 
     private static void NotifySystemProxy()
     {
+        InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, IntPtr.Zero, 0);
         InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
         InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
         _ = Task.Run(() =>
@@ -1356,7 +1347,7 @@ public sealed class ProxyEngine
                     foreach (string name in ProxyLease.EnvironmentNames)
                         env.SetValue(name, name == "NO_PROXY" ? "localhost,127.0.0.1,::1,.local" : $"http://{endpoint}");
                 });
-                EnsureFirefoxSystemProxy();
+                RemoveLegacyFirefoxOverride();
                 NotifySystemProxy();
             }
             else if (ProxyLease.Release(lease))
@@ -1367,7 +1358,9 @@ public sealed class ProxyEngine
             {
                 // Older builds did not write a lease. An exact endpoint match is required.
                 using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
-                if (key?.GetValue("ProxyServer") as string != $"127.0.0.1:{_port}") return;
+                if (key?.GetValue("ProxyServer") as string != $"127.0.0.1:{_port}" ||
+                    key.GetValue("ProxyEnable") is not 1 ||
+                    !string.IsNullOrEmpty(key.GetValue("AutoConfigURL") as string)) return;
                 ApplyWinInetPerConnectionProxy(null);
                 using var env = Registry.CurrentUser.OpenSubKey("Environment", writable: true);
                 foreach (var name in ProxyLease.EnvironmentNames)
@@ -1391,9 +1384,9 @@ public sealed class ProxyEngine
         CancelCheck();
         lock (_gate)
         {
+            SetSystemProxy(null);
             StopCoreUnsafe();
             StopWinwsUnsafe();
-            SetSystemProxy(null);
         }
     }
 
@@ -1482,13 +1475,20 @@ public sealed class ProxyEngine
         return $"{p.Scheme}://{auth}{host}:{p.ServerPort}{(string.IsNullOrEmpty(pin) ? "" : $"#pin={pin}")}";
     }
 
-    public void OpenUrl(string raw)
+    internal static Uri WebUrl(string raw)
     {
         var url = (raw ?? "").Trim();
-        if (string.IsNullOrEmpty(url)) return;
+        if (url.Length is 0 or > 2048 || url.Any(char.IsControl) || url.Contains('\\'))
+            throw new FormatException("Invalid web address.");
         if (!url.Contains("://")) url = "https://" + url;
-        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+            || uri.UserInfo.Length != 0 || uri.Host.Length == 0 || uri.Port == 0)
+            throw new FormatException("Invalid web address.");
+        return uri;
     }
+
+    public void OpenUrl(string raw) =>
+        Process.Start(new ProcessStartInfo(WebUrl(raw).AbsoluteUri) { UseShellExecute = true });
 
     public void OpenDesktopApp(DesktopAppItem item, DetectedApp detected)
     {
@@ -1506,7 +1506,7 @@ public sealed class ProxyEngine
         var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
         bool proxyLive = _port > 0 && IsRunning && !_paused;
         bool usePerAppFlags = proxyLive && !_routes.SystemProxy;
-        if (proxyLive)
+        if (usePerAppFlags)
         {
             var url = $"http://127.0.0.1:{_port}";
             psi.Environment["HTTP_PROXY"] = url;
@@ -1515,6 +1515,14 @@ public sealed class ProxyEngine
             psi.Environment["WS_PROXY"] = url;
             psi.Environment["ALL_PROXY"] = url;
             psi.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1,.local";
+        }
+        else if (_port > 0)
+        {
+            // An instance launched while a previous lease was active may still
+            // have that endpoint in its own process environment.
+            foreach (var name in ProxyLease.EnvironmentNames)
+                if (psi.Environment.TryGetValue(name, out var value) && value == $"http://127.0.0.1:{_port}")
+                    psi.Environment.Remove(name);
         }
         if (item.Title == "Telegram" && _routes.TelegramProxy && proxyLive)
         {

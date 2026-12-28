@@ -4,6 +4,30 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using Relay;
+using Microsoft.Win32;
+
+var lease = new ProxyLease { Port = 44444, PacUrl = "http://127.0.0.1:44444/proxy.pac?v=one" };
+var current = new Dictionary<string, ProxyLease.Entry?> {
+    ["AutoConfigURL"] = new(RegistryValueKind.String, lease.PacUrl),
+    ["ProxyServer"] = new(RegistryValueKind.String, "other:8080")
+};
+if (!lease.Owns("AutoConfigURL", current) || lease.Owns("ProxyEnable", current) ||
+    lease.Owns("DefaultConnectionSettings", current)) throw new Exception("Manual proxy takeover");
+current["ProxyServer"] = new(RegistryValueKind.String, "127.0.0.1:44444");
+current["AutoConfigURL"] = new(RegistryValueKind.String, "https://other.example/proxy.pac");
+if (lease.Owns("AutoConfigURL", current) || !lease.Owns("ProxyServer", current) ||
+    lease.Owns("SavedLegacySettings", current)) throw new Exception("PAC takeover");
+const string user = "user_pref(\"network.proxy.type\", 1);\r\n";
+if (ProxyEngine.StripLegacyFirefoxOverride(user + "// Managed by Relay\r\nuser_pref(\"network.proxy.type\", 5);\r\n") != user)
+    throw new Exception("Firefox user preference was lost");
+if (ProxyEngine.WebUrl("example.org:8443/path").AbsoluteUri != "https://example.org:8443/path")
+    throw new Exception("Valid URL rejected");
+foreach (string bad in new[] {"", "file:///C:/test", "custom://host", "https://user:pass@example.com", "https://host\npath"})
+{
+    try { ProxyEngine.WebUrl(bad); throw new Exception("Invalid URL accepted"); }
+    catch (FormatException) { }
+}
+Console.WriteLine("PASS ownership, Firefox and URL checks");
 
 // No registry writes or external connections. Use WinHTTP's real PAC evaluator
 // and the packaged Go executable, including its managed reconfiguration protocol.
@@ -65,11 +89,12 @@ try
         {
             string action = Read(test);
             if (action != (proxy ? "proxy" : "direct")) throw new Exception($"Go {pass} {host}: {action}");
+            if (!OperatingSystem.IsWindows()) continue;
             string selected = Pac.Resolve(url, host);
             if (selected != (proxy ? $"127.0.0.1:{port}" : "DIRECT"))
                 throw new Exception($"WinHTTP {pass} {host}: {selected}");
         }
-        Console.WriteLine($"PASS policy {pass}: {cases.Count} routes (WinHTTP + Go)");
+        Console.WriteLine($"PASS policy {pass}: {cases.Count} routes (Go{(OperatingSystem.IsWindows() ? " + WinHTTP" : "")})");
     }
 }
 finally

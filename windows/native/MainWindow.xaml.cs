@@ -1067,7 +1067,7 @@ public partial class MainWindow : Window
                     FontSize = 14
                 };
                 btn.IsEnabled = _detectedApps is not null;
-                btn.Click += (_, _) => _engine.OpenDesktopApp(app, detected);
+                btn.Click += (_, _) => Launch(() => _engine.OpenDesktopApp(app, detected));
                 Grid.SetColumn(btn, 2); row.Children.Add(btn);
                 ServiceList.Children.Add(row);
             }
@@ -1100,7 +1100,7 @@ public partial class MainWindow : Window
                 Height = 34, MinWidth = _ru ? 104 : 92, Padding = new Thickness(12, 0, 12, 0),
                 Background = secondaryBg, Foreground = ink, FontSize = 14
             };
-            btn.Click += (_, _) => _engine.OpenUrl(site.Url);
+            btn.Click += (_, _) => Launch(() => _engine.OpenUrl(site.Url));
             Grid.SetColumn(btn, 2); row.Children.Add(btn);
             ServiceList.Children.Add(row);
         }
@@ -1253,8 +1253,19 @@ public partial class MainWindow : Window
 
     private void TabApps_Click(object sender, RoutedEventArgs e) { _webTab = false; UpdateTabAppearance(); CatalogScroll.ScrollToTop(); RenderServices(); }
     private void TabWeb_Click(object sender, RoutedEventArgs e) { _webTab = true; UpdateTabAppearance(); CatalogScroll.ScrollToTop(); RenderServices(); }
-    private void BtnOpenUrl_Click(object sender, RoutedEventArgs e) => _engine.OpenUrl(TxtWebUrl.Text);
-    private void TxtWebUrl_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Enter) _engine.OpenUrl(TxtWebUrl.Text); }
+    private void Launch(Action open)
+    {
+        try { open(); }
+        catch (Exception e) when (e is FormatException or System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            var reason = e is FormatException ? T("Укажите адрес HTTP или HTTPS.", "Enter an HTTP or HTTPS address.")
+                : T("Не удалось открыть приложение. Проверьте установку.", "Could not open the app. Check its installation.");
+            System.Windows.MessageBox.Show(this, reason, "Relay", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void BtnOpenUrl_Click(object sender, RoutedEventArgs e) => Launch(() => _engine.OpenUrl(TxtWebUrl.Text));
+    private void TxtWebUrl_KeyDown(object sender, System.Windows.Input.KeyEventArgs e) { if (e.Key == Key.Enter) Launch(() => _engine.OpenUrl(TxtWebUrl.Text)); }
 
     private void ProxyTitle_Click(object sender, MouseButtonEventArgs e) { if (!_busy) OpenEditor(); }
     private async void BtnConnect_Click(object sender, RoutedEventArgs e) => await ToggleConnectionAsync();
