@@ -1,9 +1,9 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.1/Relay-Setup-1.2.1.exe"><b>Windows</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.1/Relay-1.2.1-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.1/relay-ai-1.2.1-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.2/Relay-Setup-1.2.2.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.2/Relay-1.2.2-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.2/relay-ai-1.2.2-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
@@ -29,11 +29,11 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.2.1.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.2.2.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
 
 Relay sets the Windows system proxy, PAC and user proxy environment while connected. This lets compatible apps and CLI backends start from Explorer or a new terminal. Fully restart Codex, Antigravity and other apps after switching connections if they cache their environment. On disconnect Relay restores values it still owns.
 
-Windows also checks the connecting process for recognized games and launchers. All three builds share the exclusions in `direct-domains.json`.
+Windows and Arch Linux check the client process, known game directories and local game SDK files when the client socket is identifiable. All three builds share the exclusions in `direct-domains.json`.
 
 Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the Windows-specific client detection file is included. Check the packaged core with `dotnet run --project windows/tests -c Release -- windows/publish/relay-net.exe`.
 
@@ -42,7 +42,7 @@ Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the
 Download the Arch package from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-sudo pacman -U relay-ai-1.2.1-1-x86_64.pkg.tar.zst
+sudo pacman -U relay-ai-1.2.2-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from the application menu or run `relay-ai`. Enable **Settings → Connection → TCP redirection** in the Arch package to cover new TCP connections from open apps that ignore desktop settings. This requires nftables and polkit. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
@@ -52,13 +52,13 @@ Open **Relay** from the application menu or run `relay-ai`. Enable **Settings �
 Install the signed APK over the previous version. Android 10+ can advertise the local proxy through a system profile without routing internet packets through a tunnel. Apps that ignore the Android proxy are unaffected. Android 9 requires the optional ADB permission.
 
 ```sh
-adb install -r Relay-1.2.1-android.apk
+adb install -r Relay-1.2.2-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
 The optional ADB permission enables the global proxy when no apps are excluded. Android 10+ requires consent for the local profile when app exclusions are in use. The profile uses Android’s VPN slot and displays its icon.
 
-**Settings → Routing → Apps** lists installed packages in your Android profile, including system components. Relay uses QUERY_ALL_PACKAGES for local discovery. Games, launchers and detected payment apps are initially selected. Uncheck any to override. Tap **Done** and **Save changes**. Explicit proxies configured inside other apps, including Telegram SOCKS5, must be disabled there separately.
+**Settings → Routing → Apps** lists installed packages in your Android profile, including system components. Relay uses QUERY_ALL_PACKAGES for local discovery. Relay selects newly detected games, launchers and payment apps automatically. A manual opt-out survives restarts and reinstalls of the excluded app. New selections move to the top without moving the current view. Tap **Done** and **Save changes**. Explicit proxies configured inside other apps, including Telegram SOCKS5, must be disabled there separately.
 
 On Home, tap **Paste from clipboard** or **Enter manually**. You can also use **Import file** in the editor. Tap **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 
@@ -90,7 +90,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Disconnect and reconnect
 
-**Disconnect** stops the local proxy and keeps your saved connection. The app remembers this choice after restart. **Connect** checks the saved proxy and resumes routing. In the Linux tray, **Disconnect and quit** also exits the window and tray. Firefox launched by Relay returns to a direct connection. Restart other clients to discard old proxy flags and disable SOCKS5 inside Telegram if needed. Other VPN clients can still route traffic independently.
+**Disconnect** stops the local proxy and keeps your saved connection. The app remembers this choice after restart. **Connect** checks the saved proxy and resumes routing. In the Linux tray, **Disconnect and quit** also exits the window and tray. Relay restores the previous system settings it still owns. An existing system proxy can become active again. If a client cached the old proxy address, restart it from a fresh terminal or the system launcher. Disable manually saved SOCKS5 settings inside Telegram separately. Other VPN clients can still route traffic independently.
 
 ### Routing
 
