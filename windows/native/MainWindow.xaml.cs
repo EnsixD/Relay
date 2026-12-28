@@ -648,7 +648,7 @@ public partial class MainWindow : Window
         BypassTitle.Text = T("Российские сайты", "Russian sites");
         BypassSub.Text = T("Зоны .ru, .рф, .su и российские сервисы", ".ru, .рф, .su and Russian services");
         GamesTitle.Text = T("Игры и лаунчеры", "Games and launchers");
-        GamesSub.Text = T("Steam, Epic Games, Battle.net и другие", "Steam, Epic Games, Battle.net and more");
+        GamesSub.Text = T("Steam, Epic Games, Lesta Games, VK Play и другие", "Steam, Epic Games, Lesta Games, VK Play and more");
         RestHint.Text = T("Остальные сайты открываются через прокси.", "Other sites use the proxy.");
         DomainsHint.Text = T("Домены через запятую. Поддомены включены.", "Separate domains with commas. Includes subdomains.");
         BtnApplySettings.Content = T("Сохранить", "Save");

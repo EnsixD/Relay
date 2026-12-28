@@ -261,7 +261,7 @@ private fun Connection(s: Screen,m: RelayModel,edit: ()->Unit,moving: Boolean,ro
                         else Box(Modifier.size(8.dp).background(color,CircleShape))
                     }
                     val status=when {
-                        s.busy -> s.progress.ifBlank { s.t("Проверяем…","Checking…") }
+                        s.busy -> s.t("Проверяем…","Checking…")
                         s.paused || !s.hasProxy -> s.t("Нет подключения","Disconnected")
                         !live -> s.t("Не проверен","Unverified")
                         s.active -> s.t("Прокси Android","Android proxy")

@@ -39,7 +39,6 @@ private fun Panel(s: Screen,title: String,close: ()->Unit,secret: Boolean=false,
                     verticalArrangement=Arrangement.spacedBy(8.dp),content=body)
                 if(s.error.isNotBlank()) Text(s.error,color=MaterialTheme.colorScheme.error,fontSize=14.sp)
                 if(s.busy) {
-                    if(s.progress.isNotBlank()) Text(s.progress,fontSize=13.sp)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 footer()

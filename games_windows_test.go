@@ -9,20 +9,6 @@ import (
 	"time"
 )
 
-func TestGameImage(t *testing.T) {
-	for path, want := range map[string]bool{
-		"C:\\Lesta\\lgc.exe": true, "D:\\custom\\TANKI.EXE": true,
-		"D:\\SteamLibrary\\steamapps\\common\\App\\custom.exe": true,
-		"C:\\Program Files\\Epic Games\\Launcher\\helper.exe":  true,
-		"D:\\GamesBackup\\chrome.exe":                          false, "C:\\Tools\\steamtools.exe": false,
-		"C:\\Programs\\Discord\\Discord.exe": false,
-	} {
-		if gameImage(path) != want {
-			t.Errorf("wrong detection: %s", path)
-		}
-	}
-}
-
 func TestClientPID(t *testing.T) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -42,21 +28,6 @@ func TestClientPID(t *testing.T) {
 	got := clientPID(peer.RemoteAddr().(*net.TCPAddr).Port, peer.LocalAddr().(*net.TCPAddr).Port)
 	if int(got) != os.Getpid() {
 		t.Fatalf("socket owner %d, want %d", got, os.Getpid())
-	}
-}
-
-func TestManagedRoutingReload(t *testing.T) {
-	old := cfg
-	defer func() { cfg = old; updatedRoutes.Store(nil) }()
-	cfg = options{Port: 4321, Final: "proxy", GameBypass: true}
-	if !updateRoutes([]byte("{\"port\":4321,\"gameBypass\":true,\"final\":\"direct\",\"pac\":\"test\",\"rules\":[{\"action\":\"proxy\",\"suffix\":[\"test.com\"]}]}")) {
-		t.Fatal("reload rejected")
-	}
-	if route("other.com") != "direct" || route("A.Test.com.") != "proxy" || route("api.ipify.org") != "direct" {
-		t.Fatal("wrong policy")
-	}
-	if updateRoutes([]byte("{}")) || route("other.com") != "direct" {
-		t.Fatal("invalid update replaced policy")
 	}
 }
 

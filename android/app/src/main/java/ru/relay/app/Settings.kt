@@ -170,8 +170,8 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {},i
                                 Text(r.excluded.size.toString(),color=p.accent)
                                 Text("›",Modifier.padding(start=12.dp),color=p.muted,fontSize=22.sp)
                             }
-                            Note(s.t("Игры и приложения бесконтактной оплаты добавляются автоматически. Выбор можно изменить.",
-                                "Games and contactless payment apps are added automatically. You can change the selection."))
+                            Note(s.t("Игры, лаунчеры и платёжные приложения добавляются автоматически. Выбор можно изменить.",
+                                "Games, launchers and payment apps are added automatically. You can change the selection."))
                             if(r.excluded.isNotEmpty()) Note(if(r.system)
                                 s.t("Для исключений Android покажет значок VPN. Трафик не туннелируется.",
                                     "Android shows a VPN icon for exclusions. Traffic is not tunneled.")
@@ -240,7 +240,6 @@ fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Unit = {},i
         }
         if(s.error.isNotBlank()) Text(s.error,color=MaterialTheme.colorScheme.error,fontSize=13.sp)
         if(s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(s.progress.isNotBlank())Note(s.progress)
         AnimatedVisibility(r!=s.rules) {
             Action(s.t("Применить изменения","Apply changes"),{
                 val intent = if(r.system && r.excluded.isNotEmpty()) ProxyVpnService.prepareIntent(context) else null

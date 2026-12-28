@@ -21,7 +21,6 @@ import time
 from urllib.parse import quote, unquote, urlsplit
 
 import proxy_lease
-import routing
 import vps
 from vps import Problem
 
@@ -104,22 +103,19 @@ WEB = {
 PROBE = 'http://api.ipify.org/'
 
 DIRECT = json.loads((HERE / 'direct-domains.json').read_text(encoding='utf-8'))
+LOCAL_HOSTS = (HERE / 'local-hosts.txt').read_text(encoding='ascii').strip()
 
 DEFAULTS = dict(
     system=True,
     telegram=True,
     discordVoice=False,
-    bypass=True,
     direct='',
-    force='',
-    profile=None,
-    selective=False,
-    priority=True,
 )
 
 
 def preferences():
-    return DEFAULTS | (read(ROOT / 'routes.json') or {}) | dict(selective=False, bypass=True, profile=None, force='')
+    saved = read(ROOT / 'routes.json') or {}
+    return {key: saved.get(key, default) for key, default in DEFAULTS.items()}
 
 
 def domains(value):
@@ -416,18 +412,20 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def config(proxy, port):
-    pref = preferences()
+def config(proxy, port, pref=None):
+    pref = pref or preferences()
     bypass = DIRECT + domains(pref['direct'])
-    rules = [dict(suffix=bypass, action='direct')]
+    bypass += [name.encode('ascii').decode('idna') for name in bypass if 'xn--' in name]
+    rules = [dict(suffix=bypass, regex=[LOCAL_HOSTS], action='direct')]
     pac = (
         'function FindProxyForURL(url,host) {'
-        'host=host.toLowerCase().replace(/[.]$/,"");'
+        r'host=host.toLowerCase().replace(/^\[|\]$|[.]$/g,"");'
+        'if(/' + LOCAL_HOSTS + '/.test(host))return "DIRECT";'
         'var direct=' + json.dumps(bypass) + ';'
         'for(var i=0;i<direct.length;i++) if(host===direct[i]||dnsDomainIs(host,"."+direct[i]))return "DIRECT";'
         'return "PROXY 127.0.0.1:' + str(port) + '";}'
     )
-    return dict(port=port, proxy=proxy, rules=rules, pac=pac, strategy='AsIs', final='proxy')
+    return dict(port=port, proxy=proxy, rules=rules, pac=pac, gameBypass=True, strategy='AsIs', final='proxy')
 
 
 def local(port):
@@ -841,7 +839,7 @@ def write_diag_log(stage, proxy, port, error=None, ok=None):
                 f'hasCert={bool(proxy.get("cert"))} hasPin={bool(proxy.get("pin"))}'
             )
         lines.append(
-            f'LocalPort: {port} Selective={pref["selective"]} Bypass={pref["bypass"]} '
+            f'LocalPort: {port} '
             f'SysProxy={pref["system"]} Telegram={pref["telegram"]} DiscordVoice={pref["discordVoice"]}'
         )
         if ok:
@@ -1169,8 +1167,6 @@ def state():
     for key, (label, domain) in WEB.items():
         items.append(dict(key=key, name=label, group='web', found=browser_found, sub=domain))
     pref = preferences()
-    if pref['profile']:
-        pref['profile'] = {k: pref['profile'][k] for k in ('name', 'counts', 'final')}
     is_running = bool(live())
     is_paused = bool(settings and settings.get('paused'))
     if not is_running and not is_paused and settings and PID.exists():

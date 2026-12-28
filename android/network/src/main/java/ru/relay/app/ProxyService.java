@@ -47,7 +47,7 @@ public class ProxyService extends Service {
                 e.load(this);
                 if(stopping){e.disconnect(this);return;}
                 if(!e.wantsService()){stopSelf(id);return;}
-                e.ensure(this,null);
+                e.ensure(this);
                 if(!closing)e.syncSystem(this);
             }catch(Exception failure){
                 SystemProxy.release(this);

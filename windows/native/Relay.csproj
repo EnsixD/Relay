@@ -16,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../direct-domains.json" LogicalName="direct-domains.json" />
+    <EmbeddedResource Include="../../local-hosts.txt" LogicalName="local-hosts.txt" />
     <Resource Include="relay.ico" />
     <Resource Include="..\..\typography\font\*.ttf" Link="Fonts\%(Filename)%(Extension)" />
     <Resource Include="assets\*.png" />

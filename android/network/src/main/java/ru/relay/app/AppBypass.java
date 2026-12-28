@@ -14,6 +14,13 @@ import org.xmlpull.v1.XmlPullParser;
 
 /** Offline discovery in this Android user profile. Never send the inventory to a server. */
 final class AppBypass {
+    // Companion apps and launchers often use CATEGORY_UNDEFINED or CATEGORY_SOCIAL.
+    private static final Set<String> LAUNCHERS = new HashSet<>(Arrays.asList(
+        "com.valvesoftware.android.steam.community", "com.valvesoftware.android.steam.friendsui",
+        "com.valvesoftware.steamlink", "com.epicgames.portal", "com.epicgames.fortnite",
+        "com.lesta.tanksblitz", "com.wargaming.wot.blitz", "com.lesta.lestaid",
+        "ru.vkplay.app", "ru.vkplay.cloud", "com.blizzard.messenger", "com.riotgames.mobile.leagueconnect",
+        "com.microsoft.xboxone.smartglass", "com.playstation.mobile", "com.nintendo.znca"));
     private static final Set<String> WALLETS = new HashSet<>(Arrays.asList(
         "ru.nspk.mirpay", "com.google.android.apps.walletnfcrel", "com.samsung.android.spay",
         "com.huawei.wallet", "ru.yandex.pay", "com.cardsmobile.mw3"));
@@ -35,11 +42,13 @@ final class AppBypass {
         }
     }
 
+    @SuppressWarnings("deprecation")
     static Set<String> automatic(Context context) {
         PackageManager pm = context.getPackageManager();
         Set<String> result = new TreeSet<>();
         for (ApplicationInfo app : pm.getInstalledApplications(0)) {
-            if (WALLETS.contains(app.packageName) || app.category == ApplicationInfo.CATEGORY_GAME)
+            if (WALLETS.contains(app.packageName) || LAUNCHERS.contains(app.packageName) ||
+                    app.category == ApplicationInfo.CATEGORY_GAME || (app.flags & ApplicationInfo.FLAG_IS_GAME) != 0)
                 result.add(app.packageName);
         }
         paymentApps(pm, HostApduService.SERVICE_INTERFACE, HostApduService.SERVICE_META_DATA, result);

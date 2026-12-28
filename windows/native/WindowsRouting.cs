@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Text.Json;
 
@@ -6,13 +7,15 @@ namespace Relay;
 
 internal static class WindowsRouting
 {
-    private static readonly string[] DirectDomains = LoadDomains();
+    private static readonly string[] DirectDomains = JsonSerializer.Deserialize<string[]>(Resource("direct-domains.json"))!;
+    private static readonly string Local = Resource("local-hosts.txt").Trim();
 
-    private static string[] LoadDomains()
+    private static string Resource(string name)
     {
-        using var file = typeof(WindowsRouting).Assembly.GetManifestResourceStream("direct-domains.json")
-            ?? throw new InvalidOperationException("Missing direct domains.");
-        return JsonSerializer.Deserialize<string[]>(file)!;
+        using var file = typeof(WindowsRouting).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException("Missing routing asset " + name);
+        using var reader = new StreamReader(file);
+        return reader.ReadToEnd();
     }
 
     private static IEnumerable<string> ParseDomains(string value)
@@ -44,13 +47,7 @@ internal static class WindowsRouting
             pacRules.Add(new object[] { action == "direct" ? "DIRECT" : via, "|" + string.Join("|", suffix) + "|" });
         }
 
-        string[] local = [
-            @"^[^.:]+$", @"^(0|10|127)\.\d+\.\d+\.\d+$",
-            @"^(192\.168|169\.254|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d+\.\d+$",
-            @"^(::1?$|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)"
-        ];
-        rules.Add(new { action = "direct", regex = local });
-        Add("direct", ["localhost", "local", "lan", "home.arpa"]);
+        rules.Add(new { action = "direct", regex = new[] { Local } });
         Add("direct", DirectDomains);
         Add("direct", ParseDomains(prefs.Direct));
 
@@ -58,7 +55,7 @@ internal static class WindowsRouting
             var routes = {{JsonSerializer.Serialize(pacRules)}};
             function FindProxyForURL(url, host) {
                 host = host.toLowerCase().replace(/^\[|\]$|\.$/g, "");
-                if (/{{string.Join("|", local)}}/.test(host)) return "DIRECT";
+                if (/{{Local}}/.test(host)) return "DIRECT";
                 for (var i = 0; i < routes.length; i++) {
                     var name = host;
                     while (name) {

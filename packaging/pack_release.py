@@ -24,13 +24,14 @@ LINUX_FILES = [
     "go.mod",
     "go.sum",
     "net.go",
+    "games.go",
+    "games_test.go",
     "resume.go",
     "net_test.go",
     "test_relay.py",
     "test_vps.py",
     "relay.py",
     "proxy_lease.py",
-    "routing.py",
     "vps.py",
     "tray.py",
     "main.js",
@@ -41,7 +42,7 @@ LINUX_FILES = [
     "style.css",
     "appearance.css",
     "relay.svg",
-    "RoscomVPN.json",
+    "local-hosts.txt",
     "direct-domains.json",
     "LICENSE",
     "NOTICE.md",
@@ -82,7 +83,7 @@ def verify_apk(apk):
             name = f"{abi}/librelaynet.so"
             if z.read(f"lib/{name}") != (REPO / "android/app/src/main/jniLibs" / name).read_bytes():
                 raise ValueError(f"Stale Android core for {abi}")
-        for name in ("direct-domains.json", "Go-dependencies.txt", "Go-LICENSE", "LICENSE", "NOTICE.md", "RoscomVPN.json"):
+        for name in ("direct-domains.json", "Go-dependencies.txt", "Go-LICENSE", "LICENSE", "NOTICE.md", "local-hosts.txt"):
             if f"assets/{name}" not in z.namelist():
                 raise ValueError(f"Missing Android asset {name}")
 

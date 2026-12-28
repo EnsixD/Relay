@@ -183,7 +183,8 @@ trap - EXIT
 
 def setup(info,req,root):
     import io,ipaddress,json,tarfile,secrets,ssl
-    from routing import progress
+    def progress(label):
+        print(json.dumps(dict(progress=label, done=0, total=0)), flush=True)
     if not req.get('install'):
         raise Problem('Подтвердите установку HTTPS-прокси на VPS.')
     port=str(req.get('proxyPort',''))

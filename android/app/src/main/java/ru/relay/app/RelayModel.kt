@@ -41,7 +41,7 @@ data class Screen(
     val running: Boolean = false, val paused: Boolean = false, val permitted: Boolean = false,
     val active: Boolean = false, val vpnSupported: Boolean = false, val vpnPrepared: Boolean = false,
     val vpnActive: Boolean = false, val busy: Boolean = false, val details: String = "",
-    val error: String = "", val progress: String = "", val rules: Rules = Rules(),
+    val error: String = "", val rules: Rules = Rules(),
     val accent: Int = 0, val installed: Map<String,String> = emptyMap()
 ) {
     fun t(ruText: String,enText: String) = if (ru) ruText else enText
@@ -55,10 +55,6 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         accent=ui.getInt("accent",0).coerceIn(ru.relay.design.relayAccents.indices)))
     val screen = state.asStateFlow()
     private val current get() = state.value
-    private val progress = Routes.Progress { name, done, size ->
-        state.update { it.copy(progress = name+" · "+if(size>0) "${done*100L/size}%" else "${done/1024} KB") }
-    }
-
     init {
         viewModelScope.launch {
             val snap = withContext(Dispatchers.IO) {
@@ -67,7 +63,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 snapshot()
             }
             if(snap.hasProxy && !snap.paused && !snap.running) {
-                perform(timeoutMs=25_000L) { engine.check(app,null,progress) }
+                perform(timeoutMs=25_000L) { engine.check(app,null) }
             }
         }
     }
@@ -155,7 +151,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     }
     private fun perform(done: () -> Unit = {}, timeoutMs: Long = 0L, job: () -> JSONObject?) {
         if(current.busy) return
-        state.update { it.copy(busy=true,error="",progress="") }
+        state.update { it.copy(busy=true,error="") }
         viewModelScope.launch {
             val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
             val watchdog = if(timeoutMs > 0L) launch(Dispatchers.IO) {
@@ -180,7 +176,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
                 failure is Exception -> reason(failure)
                 else -> ""
             }
-            state.update { s -> s.copy(busy=false,progress="",
+            state.update { s -> s.copy(busy=false,
                 details=when {
                     !s.running || failure!=null -> ""
                     data?.has("ip")==true -> data.optString("ip")+" · "+data.optLong("ms")+s.t(" мс"," ms")
@@ -192,9 +188,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     fun cancelCheck() {
         viewModelScope.launch(Dispatchers.IO) { engine.abortCheck() }
     }
-    fun check() = perform(timeoutMs=25_000L) { engine.check(app,null,progress) }
+    fun check() = perform(timeoutMs=25_000L) { engine.check(app,null) }
     fun toggle() = perform(timeoutMs=if(current.paused) 25_000L else 0L) {
-        if(current.paused) engine.reconnect(app,progress)
+        if(current.paused) engine.reconnect(app)
         else { engine.disconnect(app);null }
     }
     fun forget(done: ()->Unit) = perform(done) {
@@ -218,17 +214,17 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         } catch(e: Exception) {notice(reason(e))}
     }
     fun save(value: String,scheme: String,done: ()->Unit) = perform(done, timeoutMs=25_000L) {
-        engine.check(app,Engine.parse(value,scheme),progress)
+        engine.check(app,Engine.parse(value,scheme))
     }
     fun apply(rules: Rules,done: ()->Unit) = perform(done) {
-        engine.configure(app,rules.json(),progress)
+        engine.configure(app,rules.json())
         null
     }
     fun read(uri: Uri,done: (String)->Unit) {
         viewModelScope.launch {
             try {
                 val contents = withContext(Dispatchers.IO) {
-                    app.contentResolver.openInputStream(uri)!!.use { Routes.read(it,1000000,null,"",0).toString(Charsets.UTF_8) }
+                    app.contentResolver.openInputStream(uri)!!.use { Routes.read(it,1000000).toString(Charsets.UTF_8) }
                 }
                 done(contents.trim())
             } catch(e: Exception) { notice(current.t("Не удалось прочитать файл.","Unable to read file.")) }

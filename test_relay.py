@@ -49,6 +49,27 @@ class Endpoint(socketserver.StreamRequestHandler):
 
 
 class RoutingTests(unittest.TestCase):
+    def test_core_and_pac_agree(self):
+        cases = {
+            'direct': ['localhost', 'host.lan', '10.0.0.1', '192.168.3.8', '::1', 'fc01::3',
+                       'ya.ru', 'поддомен.рф', 'xn--e1afmkfd.xn--p1ai', 'static.yastatic.net',
+                       'LGc.LESTA.RU.', 'cdn.lesta.games', 'auth.lestagames.com', 'login.p1.tanki.su',
+                       'update.korabli.su', 'tanksblitz.ru', 'store.steampowered.com', 'steamuserimages-a.akamaihd.net',
+                       'account-public-service-prod03.ol.epicgames.com', 'cdn.vkplay.live', 'vkplay.ru', 'www.mine.example'],
+            'proxy': ['notsteamcommunity.com', 'another.akamaihd.net', 'vk.com.example.org', 'tanki.su.example',
+                      'notlesta.games', 'notvkplay.live', 'lesta.games.example', 'ya.ru.example', 'api.openai.com',
+                      '1.1.1.1', '2606:4700:4700::1111', 'example.org', 'static.unknown.example']
+        }
+        config = r.config(None, 41321, {'direct': 'mine.example'})
+        hosts = cases['direct'] + cases['proxy']
+        expected = [action for action, names in cases.items() for _ in names]
+        result = sp.check_output([r.HERE / 'relay-net', 'test', *hosts], input=json.dumps(config), text=True)
+        self.assertEqual(result.splitlines(), expected)
+        if shutil.which('node'):
+            script = 'function dnsDomainIs(h,d){return h.endsWith(d)}\n' + config['pac'] + '\n' + (
+                'for(const h of process.argv.slice(1)) console.log(FindProxyForURL("",h)==="DIRECT"?"direct":"proxy")')
+            self.assertEqual(sp.check_output(['node', '-e', script, *hosts], text=True).splitlines(), expected)
+
     def test_direct_policy_survives_old_modes(self):
         old = dict(direct='example.net', force='steamcommunity.com', selective=True,
                    bypass=False, profile={'file': 'missing.json'})
@@ -87,6 +108,8 @@ class Test(unittest.TestCase):
             XDG_CONFIG_HOME=str(home / '.config'),
             XDG_DATA_HOME=str(home / '.local/share'),
         ))
+        for key in (*pl.ENV_KEYS, 'ALL_PROXY', 'all_proxy', 'NODE_USE_ENV_PROXY'):
+            os.environ.pop(key, None)
         self.enterContext(patch.object(r, 'apply_system_proxy', lambda port, extra_port=0: None))
         self.addCleanup(r.stop)
 

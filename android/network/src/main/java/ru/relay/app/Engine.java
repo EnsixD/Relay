@@ -15,7 +15,6 @@ final class Engine {
     static final String ALIAS="relay.connection";
     private volatile SharedPreferences disk;
     private volatile JSONObject proxy,prefs;
-    private volatile String profile;
     private volatile Routes routes;
     private volatile LocalProxy local;
     private volatile LocalProxy checking;
@@ -87,7 +86,6 @@ final class Engine {
         SharedPreferences store=c.getSharedPreferences("relay",Context.MODE_PRIVATE);
         prefs=new JSONObject(store.getString("prefs","{\"auto\":true,\"system\":true,\"priority\":true,\"bypass\":true,\"selective\":false,\"direct\":\"\",\"force\":\"\"}"));
         if(!prefs.has("system"))prefs.put("system",true);
-        profile="";
         secret=UUID.randomUUID().toString();
         if(store.contains("encrypted")){
             try{
@@ -130,14 +128,23 @@ final class Engine {
         byte[] encrypted=cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
         if(!disk.edit().putString("iv",Base64.getEncoder().encodeToString(cipher.getIV())).putString("encrypted",Base64.getEncoder().encodeToString(encrypted)).commit())throw new IllegalStateException();
     }
-    synchronized void configure(Context c,JSONObject req,Routes.Progress progress)throws Exception{
-        String next="";
+    private static Routes loadRoutes(Context c, JSONObject prefs) throws Exception {
+        try (var names = c.getAssets().open("direct-domains.json");
+             var local = c.getAssets().open("local-hosts.txt")) {
+            JSONArray list = new JSONArray(new String(Routes.read(names, 1000000), StandardCharsets.UTF_8));
+            List<String> domains = new ArrayList<>();
+            for (int i = 0; i < list.length(); i++) domains.add(list.getString(i));
+            return new Routes(domains, new String(Routes.read(local, 4096), StandardCharsets.US_ASCII),
+                    prefs.optString("direct"));
+        }
+    }
+    synchronized void configure(Context c,JSONObject req)throws Exception{
         JSONObject candidate=new JSONObject();
         for(String k:new String[]{"auto","direct","excluded"})candidate.put(k,req.get(k));
         candidate.put("system",req.optBoolean("system",prefs.optBoolean("system",true)));
-        Routes parsed=new Routes(c,candidate,next,progress);
+        Routes parsed=loadRoutes(c,candidate);
         if(!disk.edit().putString("prefs",candidate.toString()).commit())throw new IllegalStateException();
-        routes=parsed;profile=next;prefs=candidate;
+        routes=parsed;prefs=candidate;
         LocalProxy active=local;
         if(active!=null)active.configure(proxy,routes);
         syncService(c);
@@ -166,9 +173,9 @@ final class Engine {
     boolean telegram(){return prefs.optBoolean("auto");}
     String telegramUrl(){return "tg://socks?server=127.0.0.1&port="+port+"&user=relay&pass="+secret;}
     boolean paused(){return disk!=null&&disk.getBoolean("paused",false);}
-    synchronized int ensure(Context c,Routes.Progress progress)throws Exception{
+    synchronized int ensure(Context c)throws Exception{
         if(proxy==null||paused())throw new IllegalStateException();
-        if(routes==null)routes=new Routes(c,prefs,profile,progress);
+        if(routes==null)routes=loadRoutes(c,prefs);
         if(local==null){
             try{local=new LocalProxy(proxy,routes,port,secret,c.getApplicationInfo().nativeLibraryDir);}
             catch(BindException occupied){
@@ -180,8 +187,8 @@ final class Engine {
         }
         return local.port();
     }
-    JSONObject check(Context c,JSONObject proposed,Routes.Progress progress)throws Exception{
-        if(routes==null)routes=new Routes(c,prefs,profile,progress);
+    JSONObject check(Context c,JSONObject proposed)throws Exception{
+        if(routes==null)routes=loadRoutes(c,prefs);
         LocalProxy.CheckResult res;
         if(proposed!=null){
             LocalProxy trial=new LocalProxy(proposed,routes,0,secret,c.getApplicationInfo().nativeLibraryDir);
@@ -202,7 +209,7 @@ final class Engine {
                     adopted=true;
                 }
                 if(!adopted){
-                    ensure(c,progress);
+                    ensure(c);
                     LocalProxy active=local;
                     if(active!=null)active.takeWarmCore(trial);
                 }
@@ -210,7 +217,7 @@ final class Engine {
                 if(!adopted)trial.close();
             }
         }else{
-            ensure(c,progress);
+            ensure(c);
             syncService(c);
             LocalProxy target=local;
             checking=target;
@@ -223,10 +230,10 @@ final class Engine {
         if(proposed!=null)syncService(c);
         return new JSONObject().put("ip",res.ip).put("ms",res.ms);
     }
-    JSONObject reconnect(Context c,Routes.Progress progress)throws Exception{
+    JSONObject reconnect(Context c)throws Exception{
         if(proxy==null)throw new IllegalStateException();
         disk.edit().putBoolean("paused",false).apply();
-        try{return check(c,null,progress);}
+        try{return check(c,null);}
         catch(Exception e){disconnect(c);throw e;}
     }
     synchronized void disconnect(Context c){

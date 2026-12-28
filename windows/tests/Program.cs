@@ -44,12 +44,14 @@ try
         string url = $"http://127.0.0.1:{port}/proxy.pac?v={pass}";
         string[] direct = [
             "login.p1.tanki.su", "login.p6.tanki.su", "lesta.games", "store.steampowered.com", "steamcommunity.com",
+            "lgc.lesta.ru", "auth.lesta.games", "www.lestagames.com", "korabli.su", "tanksblitz.ru", "vkplay.live", "app.vkplay.com",
             "cdn.epicgames.com", "warface.com", "auth.riotgames.com", "example.net", "foo.example.net", "force.localtest",
             "localhost", "myhost", "test.local", "10.1.1.1", "172.31.0.1", "192.168.9.9", "127.0.0.1", "::1", "fd01::2",
             "xn--e1afmkfd.com", "пример.com"
         ];
         string[] russian = ["news.ya.ru", "vk.com", "ya.ru", "test.su", "xn--e1afmkfd.xn--p1ai", "yastatic.net"];
-        string[] rest = ["tanki.su.example.com", "notsteamcommunity.com", "example.com", "1.1.1.1", "2606:4700:4700::1111"];
+        string[] rest = ["tanki.su.example.com", "notsteamcommunity.com", "notlesta.games", "vkplay.com.example",
+                         "random.akamaihd.net", "example.com", "1.1.1.1", "2606:4700:4700::1111"];
         var cases = new Dictionary<string, bool>();
         foreach (var host in direct) cases.Add(host, false);
         foreach (var host in russian) cases.Add(host, false);
