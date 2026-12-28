@@ -122,7 +122,7 @@ def preferences():
 
 def domains(value):
     items = []
-    for item in re.split(r'[,\s]+', (value or '').strip()):
+    for item in re.split(r'[,;\s]+', (value or '').strip()):
         if not item:
             continue
         try:
@@ -449,11 +449,12 @@ def config(proxy, port, pref=None):
     bypass += [name.encode('ascii').decode('idna') for name in bypass if 'xn--' in name]
     rules = [dict(suffix=bypass, regex=[LOCAL_HOSTS], action='direct')]
     pac = (
+        'var direct=' + json.dumps(dict.fromkeys(bypass, 1), separators=(',', ':')) + ';'
         'function FindProxyForURL(url,host) {'
-        r'host=host.toLowerCase().replace(/^\[|\]$|[.]$/g,"");'
+        r'host=host.toLowerCase().replace(/[\u3002\uff0e\uff61]/g,".").replace(/^\[|\]$|[.]$/g,"");'
         'if(/' + LOCAL_HOSTS + '/.test(host))return "DIRECT";'
-        'var direct=' + json.dumps(bypass) + ';'
-        'for(var i=0;i<direct.length;i++) if(host===direct[i]||dnsDomainIs(host,"."+direct[i]))return "DIRECT";'
+        'while(host){if(Object.prototype.hasOwnProperty.call(direct,host))return "DIRECT";'
+        'var pos=host.indexOf(".");if(pos<0)break;host=host.substring(pos+1);}'
         'return "PROXY 127.0.0.1:' + str(port) + '";}'
     )
     return dict(port=port, proxy=proxy, rules=rules, pac=pac, gameBypass=True, strategy='AsIs', final='proxy')
@@ -527,7 +528,10 @@ def apply_system_proxy(port, extra_port=0):
     else:
         saved = read(SETTINGS) or {}
         target_port = extra_port or int(saved.get('port') or 0)
-        proxy_lease.release(ROOT, CONFIG, extra_port=target_port, firefox_running=running('firefox'))
+        try:
+            proxy_lease.restore_system(ROOT, CONFIG, extra_port=target_port, firefox_running=running('firefox'))
+        except OSError as exc:
+            raise Problem('Не удалось восстановить системный прокси. Повторите отключение.') from exc
 
 
 def stop():
@@ -825,7 +829,7 @@ def _run_supervisor():
                 control_path.unlink(missing_ok=True)
                 pid_path.unlink(missing_ok=True)
                 status_path.unlink(missing_ok=True)
-                proxy_lease.release(root, config_dir, extra_port=port, firefox_running=running('firefox'))
+                proxy_lease.restore_system(root, config_dir, extra_port=port, firefox_running=running('firefox'))
         except Exception:
             pass
 
@@ -1335,9 +1339,9 @@ def handle(req, lock=None):
         stop()
         return state()
     if action in ('stop', 'disconnect'):
+        stop()
         if settings:
             write(SETTINGS, json.dumps(settings | {'paused': True}))
-        stop()
         return state()
     if action == 'connect':
         if not settings:

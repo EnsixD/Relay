@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import socketserver
+import sys
 import subprocess as sp
 import tempfile
 import threading
@@ -52,12 +53,15 @@ class RoutingTests(unittest.TestCase):
     def test_core_and_pac_agree(self):
         cases = {
             'direct': ['localhost', 'host.lan', '10.0.0.1', '192.168.3.8', '::1', 'fc01::3',
-                       'ya.ru', 'поддомен.рф', 'xn--e1afmkfd.xn--p1ai', 'static.yastatic.net',
+                       'ya.ru', 'поддомен.рф', 'xn--e1afmkfd.xn--p1ai', 'static.yastatic.net', '[::1]',
+                       'Yandex。Cloud.', 'img.wildberries.com', 'x.tatar', 'cdn.ozon.global', 'static.vk.company',
+                       'client.riotcdn.net', 'blzddist1-a.akamaihd.net', 'api.minecraft-services.net',
                        'LGc.LESTA.RU.', 'cdn.lesta.games', 'auth.lestagames.com', 'login.p1.tanki.su',
                        'update.korabli.su', 'tanksblitz.ru', 'store.steampowered.com', 'steamuserimages-a.akamaihd.net',
                        'account-public-service-prod03.ol.epicgames.com', 'cdn.vkplay.live', 'vkplay.ru', 'www.mine.example'],
             'proxy': ['notsteamcommunity.com', 'another.akamaihd.net', 'vk.com.example.org', 'tanki.su.example',
                       'notlesta.games', 'notvkplay.live', 'lesta.games.example', 'ya.ru.example', 'api.openai.com',
+                      'yandex.cloud.example', 'notriotcdn.net', 'example。org', 'other.akamaized.net', 'googleapis.com',
                       '1.1.1.1', '2606:4700:4700::1111', 'example.org', 'static.unknown.example']
         }
         config = r.config(None, 41321, {'direct': 'mine.example'})
@@ -266,7 +270,7 @@ class Test(unittest.TestCase):
             self.assertEqual(r.read(r.SETTINGS)['proxy'], before['proxy'])
             with self.assertRaises(r.Problem):
                 r.handle(dict(action='check'))
-            sp.run(['/usr/bin/python3', r.HERE / 'relay.py', 'boot'], check=True)
+            sp.run([sys.executable, r.HERE / 'relay.py', 'boot'], check=True)
             self.assertFalse(r.live())
             after = r.handle(dict(action='connect'))
             self.assertFalse(after['paused'])
@@ -528,6 +532,52 @@ class ProxyLeaseTests(unittest.TestCase):
             restored_keys = restore.call_args.args[1]
             self.assertNotIn('http/host', restored_keys)
             self.assertIn('https/port', restored_keys)
+            self.assertFalse(path.exists())
+
+    def test_disconnect_retries_partial_gnome_and_kde_writes(self):
+        port = 40987
+        gn, kde = pl._dconf_values(port), pl._kde_values(port)
+        path = self.root / 'proxy-lease.json'
+        previous = {'dconf': dict.fromkeys(gn), 'kde': dict.fromkeys(kde)}
+        pl._save_lease(path, dict(port=port, previous=previous, applied={'dconf': gn, 'kde': kde}))
+        failed = set()
+        def fake_write(cmd, **kwargs):
+            if cmd[0] == 'dconf':
+                key, dest = cmd[2].removeprefix('/system/proxy/'), gn
+            else:
+                key, dest = cmd[-2], kde
+            if key in ('https/port', 'httpsProxy', 'ProxyType') and key not in failed:
+                failed.add(key)
+                raise sp.CalledProcessError(1, cmd)
+            dest[key] = None
+            return sp.CompletedProcess(cmd, 0)
+        with patch.object(pl, '_snapshot_dconf', side_effect=gn.copy), \
+             patch.object(pl, '_snapshot_kde', side_effect=lambda config: kde.copy()), \
+             patch.object(pl, '_kde_tools', return_value=('kread', 'kwrite')), \
+             patch.object(pl, '_notify_kde'), patch.object(pl.shutil, 'which', return_value='dconf'), \
+             patch.object(pl.sp, 'run', side_effect=fake_write):
+            pl.restore_system(self.root, self.config)
+        self.assertEqual(failed, {'https/port', 'httpsProxy', 'ProxyType'})
+        self.assertEqual(previous, {'dconf': gn, 'kde': kde})
+        self.assertFalse(path.exists())
+
+    def test_failed_disconnect_keeps_listener_and_lease(self):
+        path = self.root / 'proxy-lease.json'
+        pl._save_lease(path, dict(port=41000, previous={}, applied={'systemd': ['HTTP_PROXY']}))
+        with patch.multiple(r, ROOT=self.root, CONFIG=self.config, PID=self.root/'pid',
+                            SETTINGS=self.root/'settings', STATUS=self.root/'status'), \
+             patch.object(r, 'running', return_value=False), \
+             patch.object(r, '_kill_entry') as kill:
+            r.write(r.PID, json.dumps({'supervisor': {'pid': 31}, 'port': 41000}))
+            r.write(r.SETTINGS, json.dumps({'paused': False, 'port': 41000}))
+            with self.assertRaises(r.Problem):
+                r.handle({'action': 'disconnect'})
+            self.assertTrue(path.exists())
+            self.assertFalse(r.read(r.SETTINGS)['paused'])
+            kill.assert_not_called()
+            with patch.object(pl, '_snapshot_systemd_env', return_value={}):
+                r.stop()
+            kill.assert_called_once()
             self.assertFalse(path.exists())
 
     def test_fish_dynamic_hook_cleans_already_open_terminal(self):
