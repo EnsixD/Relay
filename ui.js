@@ -108,6 +108,12 @@ function populateSettings() {
   if (!p) return
   syncingWhere = true
   $('#sysProxy').checked = p.system !== false
+  $('#tcpRedirect').checked = !!p.transparent
+  $('#tcpRedirect').disabled = !p.system || (!p.redirectAvailable && !p.transparent)
+  $('#tcpSub').textContent = !p.redirectAvailable
+    ? t('Установите пакет Relay для Arch, nftables и polkit.')
+    : !p.system ? t('Сначала включите системный прокси.')
+    : t('Новые соединения открытых приложений. Требуются права администратора.')
   $('#tgProxy').checked = p.telegram !== false
   $('#discordVoice').checked = !!(p.discordVoiceActive || p.discordVoice)
   $('#discordVoiceSub').textContent = p.discordVoiceAvailable
@@ -358,6 +364,7 @@ async function applyWhere(patch, inputEl) {
 }
 
 $('#sysProxy').onchange = () => applyWhere({system: $('#sysProxy').checked}, $('#sysProxy'))
+$('#tcpRedirect').onchange = () => applyWhere({transparent: $('#tcpRedirect').checked}, $('#tcpRedirect'))
 $('#tgProxy').onchange = () => applyWhere({telegram: $('#tgProxy').checked}, $('#tgProxy'))
 $('#discordVoice').onchange = () => applyWhere({discordVoice: $('#discordVoice').checked}, $('#discordVoice'))
 $('#autoStart').onchange = () => applyWhere({auto: $('#autoStart').checked}, $('#autoStart'))

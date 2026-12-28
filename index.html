@@ -175,6 +175,12 @@
           </label>
           <div class="divider"></div>
           <label class="tick">
+            <span class="tick-icon" data-icon="route"></span>
+            <span class="tick-text"><b>Перенаправление TCP</b><small id="tcpSub">Новые соединения открытых приложений. Требуются права администратора.</small></span>
+            <input id="tcpRedirect" type="checkbox" aria-describedby="tcpSub">
+          </label>
+          <div class="divider"></div>
+          <label class="tick">
             <span class="tick-icon tick-brand"><img src="icons/telegram.svg" width="22" height="22" alt=""></span>
             <span class="tick-text"><b>Telegram</b><small>Передавать SOCKS5 при открытии</small></span>
             <input id="tgProxy" type="checkbox">
@@ -279,7 +285,7 @@
       </div>
       <div class="group-card help-card">
         <h2 data-icon="globe">Системный прокси</h2>
-        <p>При подключении Relay включает системный прокси (GNOME/GTK, KDE и systemd) без изменения ваших ярлыков. При отключении или выходе прежние настройки аккуратно восстанавливаются.</p>
+        <p>Для приложений, которые игнорируют системный прокси, включите «Перенаправление TCP». После подтверждения новые TCP-соединения пойдут через Relay. Открытые соединения сохраняют прежний маршрут до переподключения.</p>
       </div>
       <div class="group-card help-card">
         <h2 data-icon="grid">Приложения и сайты</h2>

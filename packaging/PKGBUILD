@@ -7,7 +7,7 @@ url="https://github.com/EnsixD/Relay"
 license=('PolyForm-Noncommercial-1.0.0')
 depends=('dconf' 'electron43' 'python' 'python-gobject' 'gtk3' 'libayatana-appindicator' 'python-requests' 'curl' 'openssh' 'sshpass')
 makedepends=('go')
-optdepends=('firefox: default web browser integration' 'foot: launch CLI tools in a terminal' 'libnotify: tray notifications' 'polkit: privilege prompt for optional Discord Voice bypass')
+optdepends=('firefox: default web browser integration' 'foot: launch CLI tools in a terminal' 'libnotify: tray notifications' 'polkit: authorization for TCP redirection and Discord Voice' 'nftables: TCP redirection and Discord Voice')
 options=('!strip' '!debug')
 source=("relay-${pkgver}.tar")
 sha256sums=('SKIP')
@@ -22,7 +22,7 @@ package() {
   cd "$srcdir/relay"
   local app="$pkgdir/usr/lib/relay-ai"
   install -dm755 "$app" "$pkgdir/usr/bin"
-  install -m755 Relay relay-net relay-net-arm64 packaging/discord-voice-zapret.sh "$app/"
+  install -m755 Relay relay-net relay-net-arm64 packaging/discord-voice-zapret.sh packaging/tcp_redirect.py "$app/"
   install -m644 *.js *.css relay.svg index.html local-hosts.txt direct-domains.json relay.py proxy_lease.py vps.py tray.py "$app/"
   install -Dm644 typography/font/*.ttf -t "$app/typography/font/"
   install -Dm644 typography/raw/inter_tight_license.txt -t "$pkgdir/usr/share/licenses/$pkgname/"

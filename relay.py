@@ -32,6 +32,7 @@ ROOT = CONFIG / 'relay-ai'
 SETTINGS = ROOT / 'proxy.json'
 STATUS = ROOT / 'status.json'
 PID = ROOT / 'process.json'
+REDIRECT_HELPER = Path('/usr/lib/relay-ai/tcp_redirect.py')
 RELAY_LINK_PREFIX = 'relay://v1/'
 LABEL_DIGESTS = {
     'JBEhA-ZvP8PFxwTymu8XfiGwd3TwTfprb0v2Ehk-VUQ',
@@ -107,6 +108,7 @@ LOCAL_HOSTS = (HERE / 'local-hosts.txt').read_text(encoding='ascii').strip()
 
 DEFAULTS = dict(
     system=True,
+    transparent=False,
     telegram=True,
     discordVoice=False,
     direct='',
@@ -125,6 +127,8 @@ def domains(value):
             continue
         try:
             item = item.lower().removeprefix('*.').strip('.').encode('idna').decode()
+            if 'xn--' in item:
+                item.encode('ascii').decode('idna')
         except UnicodeError:
             raise Problem('Проверьте доменное имя.') from None
         if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)*', item) or len(item) > 253:
@@ -230,17 +234,17 @@ def configure_where(req, settings):
         set_autostart(bool(req['auto']))
     if 'system' in req:
         new['system'] = bool(req['system'])
+    if 'transparent' in req:
+        new['transparent'] = bool(req['transparent'])
+        if new['transparent'] and not redirect_available():
+            raise Problem('Установите пакет Relay для Arch, nftables и polkit.')
     if 'telegram' in req:
         new['telegram'] = bool(req['telegram'])
     if 'discordVoice' in req:
         want_dv = bool(req['discordVoice'])
         set_discord_voice(want_dv)
         new['discordVoice'] = want_dv
-    if new != old:
-        write(ROOT / 'routes.json', json.dumps(new))
-        current = live()
-        if current and settings and not settings.get('paused'):
-            apply_system_proxy(current['port'] if new['system'] else None)
+    save_routes(old, new, settings)
 
 
 def configure(req, settings):
@@ -252,16 +256,43 @@ def configure(req, settings):
         new['system'] = bool(req['system'])
     if 'telegram' in req:
         new['telegram'] = bool(req['telegram'])
-    if new != old:
-        write(ROOT / 'routes.json', json.dumps(new))
-        if settings and not settings.get('paused'):
+    save_routes(old, new, settings)
+
+
+def redirect_available():
+    return REDIRECT_HELPER.is_file() and all(shutil.which(x) for x in ('pkexec', 'nft', 'systemd-run'))
+
+
+def redirect_enabled(pref):
+    return pref['system'] and pref['transparent']
+
+
+def save_routes(old, new, settings):
+    if new == old:
+        return
+    path = ROOT / 'routes.json'
+    write(path, json.dumps(new))
+    current = live()
+    if not current or not settings or settings.get('paused'):
+        return
+    try:
+        if redirect_enabled(old) != redirect_enabled(new):
             stop()
-            try:
-                ensure(settings)
-            except Exception:
-                write(ROOT / 'routes.json', json.dumps(old))
-                ensure(settings)
-                raise
+            ensure(settings)
+        else:
+            if old['direct'] != new['direct']:
+                with socket.socket(socket.AF_UNIX) as control:
+                    control.settimeout(4)
+                    control.connect(str(ROOT / 'routes.sock'))
+                    if control.recv(1) != b'1':
+                        raise Problem('Не удалось обновить правила.')
+            if old['system'] != new['system']:
+                apply_system_proxy(current['port'] if new['system'] else None)
+    except Exception:
+        write(path, json.dumps(old))
+        stop()
+        ensure(settings)
+        raise
 
 
 def expand_relay_link(value):
@@ -491,7 +522,8 @@ def _kill_entry(entry, allowed_exes=None, wait_sec=2.0):
 
 def apply_system_proxy(port, extra_port=0):
     if port:
-        proxy_lease.apply(ROOT, CONFIG, HOME, port, firefox_running=running('firefox'))
+        proxy_lease.apply(ROOT, CONFIG, HOME, port, firefox_running=running('firefox'),
+                          desktop_only=redirect_enabled(preferences()))
     else:
         saved = read(SETTINGS) or {}
         target_port = extra_port or int(saved.get('port') or 0)
@@ -501,6 +533,7 @@ def apply_system_proxy(port, extra_port=0):
 def stop():
     record = read(PID) or {}
     rec_port = int(record.get('port') or 0)
+    apply_system_proxy(None, extra_port=rec_port)
     sup = record.get('supervisor')
     if sup:
         _kill_entry(sup)
@@ -508,7 +541,6 @@ def stop():
         _kill_entry(entry, {str(HERE / 'relay-net')}, wait_sec=1.5)
     PID.unlink(missing_ok=True)
     STATUS.unlink(missing_ok=True)
-    apply_system_proxy(None, extra_port=rec_port)
 
 
 def _is_tray_alive(root):
@@ -545,7 +577,7 @@ def _any_owner_alive(root):
     return _is_tray_alive(root) or _is_ui_alive(root)
 
 
-def _spawn_managed_core(core_bin, payload, log_path):
+def _spawn_managed_core(core_bin, payload, log_path, scoped=False):
     """Spawn `relay-net managed`, keep stdin open as a lease, and wait for `READY <port>`."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_file = os.fdopen(
@@ -553,8 +585,11 @@ def _spawn_managed_core(core_bin, payload, log_path):
         'wb',
     )
     try:
+        cmd = [str(core_bin), 'managed']
+        if scoped:
+            cmd = ['systemd-run', '--user', '--scope', '--quiet', '--slice=relayai.slice', *cmd]
         proc = sp.Popen(
-            [str(core_bin), 'managed'],
+            cmd,
             stdin=sp.PIPE,
             stdout=sp.PIPE,
             stderr=log_file,
@@ -589,14 +624,11 @@ def _spawn_managed_core(core_bin, payload, log_path):
             if b'\n' in buf:
                 line = buf.split(b'\n', 1)[0].strip()
                 if line == expected and proc.poll() is None:
-                    try:
-                        proc.stdout.close()
-                    except OSError:
-                        pass
                     return proc
                 break
         raise Problem('Не удалось запустить прокси. Проверьте конфигурацию и локальный порт.')
     except BaseException:
+        proc.stdout.close()
         try:
             if proc.stdin:
                 proc.stdin.close()
@@ -614,6 +646,7 @@ def _spawn_managed_core(core_bin, payload, log_path):
 def _close_managed_core(proc):
     if proc is None:
         return
+    proc.stdout.close()
     try:
         if proc.stdin:
             proc.stdin.close()
@@ -628,6 +661,32 @@ def _close_managed_core(proc):
         except sp.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def _redirect(port):
+    if not redirect_available():
+        raise Problem('Установите пакет Relay для Arch, nftables и polkit.')
+    helper = sp.Popen(['/usr/bin/pkexec', str(REDIRECT_HELPER), str(port)],
+                      stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    with helper.stdout:
+        if select.select([helper.stdout], [], [], 90)[0] and helper.stdout.readline() == b'READY\n':
+            return helper
+    helper.stdin.close()
+    raise Problem('Не удалось включить перенаправление TCP. Проверьте разрешение и nftables.')
+
+
+def _reload_routes(core, payload):
+    updated = config(None, payload['port'])
+    data = b'routes ' + json.dumps(updated).encode() + b'\n'
+    if len(data) >= 4 << 20:
+        return False
+    core.stdin.write(data)
+    core.stdin.flush()
+    if not select.select([core.stdout], [], [], 3)[0] or core.stdout.readline() != b'ROUTES OK\n':
+        return False
+    updated.pop('proxy')
+    payload.update(updated)
+    return True
 
 
 def _run_supervisor():
@@ -666,9 +725,16 @@ def _run_supervisor():
     signal.signal(signal.SIGINT, on_term)
     signal.signal(signal.SIGUSR1, on_usr1)
 
-    core = None
+    core = redirect = None
+    control = socket.socket(socket.AF_UNIX)
+    control_path = root / 'routes.sock'
     try:
+        control_path.unlink(missing_ok=True)
+        control.bind(str(control_path))
+        control.listen(1)
         core = _spawn_managed_core(core_bin, payload, log_path)
+        if payload.get('transparent'):
+            redirect = _redirect(port)
         write(
             pid_path,
             json.dumps(dict(port=port, supervisor=process(os.getpid()), children=[process(core.pid)])),
@@ -676,7 +742,10 @@ def _run_supervisor():
         sys.stdout.write(f'READY {port}\n')
         sys.stdout.flush()
     except BaseException as exc:
+        if redirect:
+            redirect.stdin.close()
         _close_managed_core(core)
+        control_path.unlink(missing_ok=True)
         sys.stdout.write(f'ERR {exc}\n')
         sys.stdout.flush()
         sys.exit(1)
@@ -695,6 +764,8 @@ def _run_supervisor():
     owner_lost_at = None
     try:
         while not shutting_down:
+            if redirect and redirect.poll() is not None:
+                break
             if watch_owners:
                 if _any_owner_alive(root):
                     owner_lost_at = None
@@ -732,15 +803,29 @@ def _run_supervisor():
                     )
                 except BaseException:
                     break
-            time.sleep(0.15)
+            if select.select([control], [], [], 0.1)[0]:
+                conn, _ = control.accept()
+                with conn:
+                    try:
+                        conn.sendall(b'1' if _reload_routes(core, payload) else b'0')
+                    except (OSError, ValueError, Problem):
+                        pass
     finally:
+        control.close()
+        if redirect:
+            redirect.stdin.close()
+            try:
+                redirect.wait(timeout=1)
+            except sp.TimeoutExpired:
+                pass
         _close_managed_core(core)
         try:
             current = read(pid_path)
             if current and (current.get('supervisor') or {}).get('pid') == os.getpid():
+                control_path.unlink(missing_ok=True)
                 pid_path.unlink(missing_ok=True)
                 status_path.unlink(missing_ok=True)
-                proxy_lease.release(root, config_dir, extra_port=port)
+                proxy_lease.release(root, config_dir, extra_port=port, firefox_running=running('firefox'))
         except Exception:
             pass
 
@@ -764,8 +849,15 @@ def start(proxy, port, watch_owners=None, owner_grace=1.2):
         watch_owners=bool(watch_owners),
         owner_grace=float(owner_grace),
     )
+    cmd = [sys.executable, str(HERE / 'relay.py'), 'supervise']
+    capture = redirect_enabled(preferences())
+    if capture:
+        if not redirect_available():
+            raise Problem('Установите пакет Relay для Arch, nftables и polkit.')
+        spec['payload']['transparent'] = True
+        cmd = ['systemd-run', '--user', '--scope', '--quiet', '--slice=relayai.slice', *cmd]
     proc = sp.Popen(
-        [sys.executable, str(HERE / 'relay.py'), 'supervise'],
+        cmd,
         stdin=sp.PIPE,
         stdout=sp.PIPE,
         stderr=sp.DEVNULL,
@@ -775,7 +867,7 @@ def start(proxy, port, watch_owners=None, owner_grace=1.2):
         proc.stdin.write(json.dumps(spec).encode('utf-8'))
         proc.stdin.close()
         expected = f'READY {port}'.encode('ascii')
-        deadline = time.monotonic() + 6.0
+        deadline = time.monotonic() + (100 if capture else 6)
         buf = b''
         fd = proc.stdout.fileno()
         while time.monotonic() < deadline:
@@ -789,6 +881,8 @@ def start(proxy, port, watch_owners=None, owner_grace=1.2):
             buf += chunk
             if b'\n' in buf:
                 line = buf.split(b'\n', 1)[0].strip()
+                if capture and line.startswith(b'ERR '):
+                    raise Problem('Не удалось включить перенаправление TCP. Проверьте разрешение и nftables.')
                 if line == expected:
                     proc.stdout.close()
                     try:
@@ -867,8 +961,12 @@ def ensure(settings):
     if not current or current['port'] != port:
         stop()
         start(settings['proxy'], port)
-        pref = preferences()
-        apply_system_proxy(port if pref['system'] else None)
+        try:
+            if preferences()['system']:
+                apply_system_proxy(port)
+        except Exception:
+            stop()
+            raise
     return port
 
 
@@ -881,7 +979,6 @@ def probe(port):
             if warm:
                 result = warm
         if result:
-            write(STATUS, json.dumps(dict(ip=result['ip'], ms=result['ms'], port=port)))
             return result
     raise Problem('Прокси не ответил. Проверьте адрес, протокол и пароль.')
 
@@ -890,7 +987,7 @@ def probe_url(port, url):
     begin = time.monotonic()
     res = sp.run(
         ['/usr/bin/curl', '-q', '--fail', '--silent', '--connect-timeout', '8', '--max-time', '22',
-         '--max-filesize', '128', '--noproxy', '', '--proxy', local(port),
+         '--max-filesize', '128', '--noproxy', '', '--proxy', local(port), '--proxy-header', 'X-Relay-Probe: 1',
          '-w', '\n%{time_connect} %{time_starttransfer}', url],
         stdout=sp.PIPE,
         stderr=sp.DEVNULL,
@@ -918,7 +1015,8 @@ def save(proxy, old):
     port = free_port()
     if proxy['server'] in ('localhost', LOCAL) and proxy['server_port'] == port:
         raise Problem('Адрес совпадает с локальным портом Relay.')
-    trial = _spawn_managed_core(HERE / 'relay-net', config(proxy, port), ROOT / 'relay-net.log')
+    trial = _spawn_managed_core(HERE / 'relay-net', config(proxy, port), ROOT / 'relay-net.log',
+                                scoped=bool(live() and redirect_enabled(preferences())))
     try:
         result = probe(port)
     except Exception as exc:
@@ -1026,6 +1124,18 @@ def _proxy_env(port):
     return env
 
 
+def desktop_env(port):
+    env = os.environ.copy()
+    if not port:
+        return env
+    # An Electron or tray parent started during a lease keeps its original
+    # environment even after systemd has been restored.
+    for key in (*proxy_lease.ENV_KEYS, 'ALL_PROXY', 'all_proxy'):
+        if env.get(key) == local(port):
+            del env[key]
+    return env
+
+
 def _exe_argv(exe):
     if exe.startswith('flatpak:'):
         return ['flatpak', 'run', exe.split(':', 1)[1]]
@@ -1036,7 +1146,7 @@ def browser_open_command(url, port):
     ff = binary('firefox')
     pref = preferences()
     # When system proxy is enabled, let Firefox follow dconf dynamically instead of freezing env vars.
-    env = os.environ.copy() if pref['system'] else _proxy_env(port)
+    env = desktop_env(port) if pref['system'] else _proxy_env(port)
     if ff:
         return [*_exe_argv(ff), '-new-tab', url], env
     opener = shutil.which('xdg-open')
@@ -1054,24 +1164,24 @@ def command(key, port, args):
     pref = preferences()
     argv = _exe_argv(exe)
     if key == 'firefox':
-        env = os.environ.copy() if pref['system'] else _proxy_env(port)
+        env = desktop_env(port) if pref['system'] else _proxy_env(port)
         target = args if args else (['-new-tab', 'about:newtab'] if running('firefox') else [])
         return [*argv, *target], env
     if key == 'telegram':
-        env = os.environ.copy()
+        env = desktop_env(port)
         if args and args != ['--']:
             return [*argv, *args], env
         if port and pref['telegram']:
             return [*argv, '--', f'tg://socks?server={LOCAL}&port={port}'], env
         return argv, env
     if key in CLI_KEYS:
-        return [*argv, *args], _proxy_env(port)
+        return [*argv, *args], desktop_env(port) if redirect_enabled(pref) else _proxy_env(port)
     if key not in APPS:
         raise Problem('Неизвестная программа.')
     if not port or pref['system']:
         # With system proxy active, avoid freezing ephemeral port env vars into long-lived GUI daemons
         # (like Codex Desktop / Electron) so they immediately switch back when Relay disconnects.
-        return [*argv, *args], os.environ.copy()
+        return [*argv, *args], desktop_env(port)
     env = _proxy_env(port)
     url = local(port)
     flags = (
@@ -1186,6 +1296,7 @@ def state():
         running=is_running,
         prefs=pref | dict(
             auto=autostart().is_file(),
+            redirectAvailable=bool(redirect_available()),
             discordVoiceAvailable=discord_voice_available(),
             discordVoiceActive=discord_voice_active(),
         ),
@@ -1198,7 +1309,24 @@ def state():
     )
 
 
-def handle(req):
+def check_current(port, lock=None):
+    # Release the RPC lock while waiting for the network. A disconnect or a
+    # newer connection must win over the result of this check.
+    before = live()
+    if lock:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    try:
+        result = probe(port)
+    finally:
+        if lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+    if not before or before != live():
+        raise Problem('Подключение изменилось во время проверки.')
+    write(STATUS, json.dumps(result | {'port': port}))
+    return result
+
+
+def handle(req, lock=None):
     settings = read(SETTINGS)
     action = req['action']
     key = req.get('key')
@@ -1215,14 +1343,17 @@ def handle(req):
         if not settings:
             raise Problem('Сначала добавьте прокси.')
         active = settings | {'paused': False}
+        existing = live()
+        attempt = None
         try:
             port = ensure(active)
-            result = probe(port)
+            attempt = live()
+            result = check_current(port, lock)
             write(SETTINGS, json.dumps(active))
             write_diag_log('connect', active['proxy'], port, ok=result)
         except Exception as exc:
             write_diag_log('connect', active['proxy'], active.get('port', 0), error=exc)
-            if settings.get('paused'):
+            if not existing and attempt and live() == attempt:
                 stop()
             raise
         return state() | result
@@ -1245,7 +1376,7 @@ def handle(req):
         result = save(parse(req['value'], req['scheme']), settings)
     elif action == 'check':
         # A failed IP query must not disconnect unrelated sessions or persist a user pause.
-        result = probe(ensure(settings))
+        result = check_current(ensure(settings), lock)
     elif action == 'open':
         result.update(launch(key, settings))
     elif action == 'open_url':
@@ -1286,15 +1417,24 @@ def main():
                 if settings and not settings.get('paused'):
                     active = settings | {'paused': False}
                     for delay in (0, 3, 6, 10, 15):
+                        attempt = None
                         try:
                             if delay:
+                                fcntl.flock(lock, fcntl.LOCK_UN)
                                 time.sleep(delay)
-                            probe(ensure(active))
+                                fcntl.flock(lock, fcntl.LOCK_EX)
+                                if read(SETTINGS) != settings or live():
+                                    return
+                            port = ensure(active)
+                            attempt = live()
+                            check_current(port, lock)
                             write(SETTINGS, json.dumps(active))
                             return
                         except Problem:
+                            if read(SETTINGS) != settings or attempt != live():
+                                return
                             stop()
-                            if delay == 15:
+                            if delay == 15 or redirect_enabled(preferences()):
                                 return
                 return
             if sys.argv[1:] == ['stop-runtime']:
@@ -1304,7 +1444,7 @@ def main():
                 cleanup_legacy_hooks()
                 return
             if rpc:
-                print(json.dumps(handle(json.load(sys.stdin))))
+                print(json.dumps(handle(json.load(sys.stdin), lock)))
                 return
             raise Problem('Использование: relay.py rpc | boot | stop-runtime | copy-vps')
     except (Problem, OSError, KeyError, ValueError, TypeError, sp.SubprocessError) as exc:

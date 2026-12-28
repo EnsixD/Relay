@@ -25,6 +25,10 @@ LINUX_FILES = [
     "go.sum",
     "net.go",
     "games.go",
+    "games_linux.go",
+    "games_socket_test.go",
+    "transparent_linux.go",
+    "transparent_linux_test.go",
     "games_test.go",
     "resume.go",
     "net_test.go",
@@ -52,6 +56,7 @@ LINUX_FILES = [
     "packaging/build_core.py",
     "packaging/relay-ai.desktop",
     "packaging/discord-voice-zapret.sh",
+    "packaging/tcp_redirect.py",
 ]
 
 

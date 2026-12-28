@@ -1,4 +1,4 @@
-// Relay is an explicit application proxy. It never opens a virtual network device.
+// Relay serves explicit proxies and optional redirected TCP on Linux.
 package main
 
 import (
@@ -60,6 +60,7 @@ type options struct {
 	Rules                []rule
 	Final, Strategy, PAC string
 	GameBypass           bool
+	Transparent          bool
 }
 
 var cfg options
@@ -410,6 +411,7 @@ func lookup(host string) []netip.Addr {
 // Managed Windows clients replace immutable rules without dropping open streams.
 var updatedRoutes atomic.Pointer[options]
 var gameClient = func(net.Conn) bool { return false }
+var redirectedTCP func(net.Conn) bool
 
 func routingOptions() *options {
 	if r := updatedRoutes.Load(); r != nil {
@@ -1000,7 +1002,6 @@ func dial(host string, port int, client net.Conn, probe bool) (net.Conn, io.Read
 	if len(host) == 0 || len(host) > 253 || port < 1 || port > 65535 || strings.ContainsAny(host, "\r\n\t /@?#%\\") {
 		return nil, nil
 	}
-	dst := net.JoinHostPort(host, strconv.Itoa(port))
 	if cfg.Remote {
 		c := dialPublic(context.Background(), host, port)
 		return c, c
@@ -1014,6 +1015,11 @@ func dial(host string, port int, client net.Conn, probe bool) (net.Conn, io.Read
 			action = "direct"
 		}
 	}
+	return dialRoute(host, port, action)
+}
+
+func dialRoute(host string, port int, action string) (net.Conn, io.Reader) {
+	dst := net.JoinHostPort(host, strconv.Itoa(port))
 	switch action {
 	case "direct":
 		c, _ := net.DialTimeout("tcp", dst, 12*time.Second)
@@ -2624,6 +2630,9 @@ func handle(c net.Conn) {
 	defer c.Close()
 	tuneTCP(c)
 	c.SetDeadline(time.Now().Add(25 * time.Second))
+	if cfg.Transparent && redirectedTCP != nil && redirectedTCP(c) {
+		return
+	}
 	limit := &io.LimitedReader{R: c, N: 65536}
 	br := bufio.NewReaderSize(limit, 64*1024)
 	prefix, e := br.Peek(1)
@@ -2775,6 +2784,10 @@ func handle(c net.Conn) {
 		}
 		return
 	}
+	bridge(c, br, peer, in)
+}
+
+func bridge(c net.Conn, br io.Reader, peer net.Conn, in io.Reader) {
 	var clientHalfClosed atomic.Bool
 	go func() {
 		relayStream(peer, br, nil, nil)
@@ -2931,6 +2944,9 @@ func main() {
 	check(decoder.Decode(&cfg))
 	child := len(os.Args) > 1 && os.Args[1] == "child"
 	managed := len(os.Args) > 1 && os.Args[1] == "managed"
+	if cfg.Transparent && (!managed || redirectedTCP == nil) {
+		os.Exit(1)
+	}
 	if managed && (cfg.Remote || cfg.Port < 1 || cfg.Port > 65535) {
 		os.Exit(1)
 	}
@@ -3012,6 +3028,12 @@ func main() {
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	check(err)
+	if cfg.Transparent {
+		v6, err := net.Listen("tcp6", "[::1]:"+strconv.Itoa(cfg.Port))
+		check(err)
+		defer v6.Close()
+		go acceptClients(v6)
+	}
 	if child || managed {
 		// The parent keeps stdin open. EOF also covers abrupt process death.
 		// READY is written only once the real listener owns the requested port.
@@ -3036,6 +3058,10 @@ func main() {
 			l.Close()
 		}()
 	}
+	acceptClients(l)
+}
+
+func acceptClients(l net.Listener) {
 	for {
 		c, e := l.Accept()
 		if e != nil {

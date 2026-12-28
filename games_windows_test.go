@@ -3,10 +3,7 @@ package main
 import (
 	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestClientPID(t *testing.T) {
@@ -28,58 +25,5 @@ func TestClientPID(t *testing.T) {
 	got := clientPID(peer.RemoteAddr().(*net.TCPAddr).Port, peer.LocalAddr().(*net.TCPAddr).Port)
 	if int(got) != os.Getpid() {
 		t.Fatalf("socket owner %d, want %d", got, os.Getpid())
-	}
-}
-
-// Test the actual socket-to-image lookup using a renamed copy of this test
-// program, not a game installation or a real game server.
-func TestGameClientSocket(t *testing.T) {
-	if addr := os.Getenv("RELAY_TEST_LOCAL_SOCKET"); addr != "" {
-		c, err := net.DialTimeout("tcp4", addr, 3*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(5 * time.Second))
-		if _, err := c.Read(make([]byte, 1)); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "Tanki.exe")
-	if err := os.WriteFile(path, b, 0700); err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	l.SetDeadline(time.Now().Add(5 * time.Second))
-	cmd := exec.Command(path, "-test.run=^TestGameClientSocket$")
-	cmd.Env = append(os.Environ(), "RELAY_TEST_LOCAL_SOCKET="+l.Addr().String())
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer cmd.Process.Kill()
-	peer, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Close()
-	if !gameClient(peer) {
-		t.Error("game socket not recognized")
-	}
-	peer.Write([]byte{1})
-	if err := cmd.Wait(); err != nil {
-		t.Fatal(err)
 	}
 }

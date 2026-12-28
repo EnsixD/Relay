@@ -1,4 +1,12 @@
 const english={
+  "Подключение изменилось во время проверки.":"Connection changed during the check.",
+  "Перенаправление TCP":"TCP redirection",
+  "Сначала включите системный прокси.":"Enable the system proxy first.",
+  "Новые соединения открытых приложений. Требуются права администратора.":"New connections in open apps. Requires administrator approval.",
+  "Установите пакет Relay для Arch, nftables и polkit.":"Install the Relay Arch package, nftables and polkit.",
+  "Не удалось включить перенаправление TCP. Проверьте разрешение и nftables.":"Could not redirect TCP. Check authorization and nftables.",
+  "Не удалось обновить правила.":"Could not update routing rules.",
+  "Для приложений, которые игнорируют системный прокси, включите «Перенаправление TCP». После подтверждения новые TCP-соединения пойдут через Relay. Открытые соединения сохраняют прежний маршрут до переподключения.":"Enable TCP redirection for apps that ignore the system proxy. After approval, Relay handles new TCP connections. Existing connections keep their route until they reconnect.",
   "Открыто в текущем Firefox. Чтобы применить прокси, один раз закройте Firefox полностью и запустите через Relay.":"Opened in the current Firefox. Quit Firefox once and launch it through Relay to apply the proxy.",
   "Сайты открываются в новых вкладках вашего Firefox.":"Sites open in new tabs in your regular Firefox profile.",
   "Установите dconf для управления прокси браузера.":"Install dconf to manage the browser proxy.",

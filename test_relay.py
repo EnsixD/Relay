@@ -170,6 +170,13 @@ class Test(unittest.TestCase):
                 r.handle(dict(action='check'))
             stop.assert_not_called()
 
+    def test_disconnect_wins_over_late_success(self):
+        with patch.object(r, 'live', side_effect=[{'port': 41321}, None]), \
+             patch.object(r, 'probe', return_value={'ip': '192.0.2.1', 'ms': 1}):
+            with self.assertRaises(r.Problem):
+                r.check_current(41321)
+        self.assertFalse(r.STATUS.exists())
+
     def test_proxy_and_supervisor_recovery(self):
         r.write(r.ROOT / 'routes.json', json.dumps(dict(force='relay.invalid')))
         server = self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL, 0), Endpoint))
@@ -271,6 +278,26 @@ class Test(unittest.TestCase):
         st_rt = r.handle(dict(action='stop-runtime'))
         self.assertFalse(st_rt['running'])
         self.assertFalse(st_rt['paused'])
+
+    def test_reload_keeps_port_and_core_and_updates_pac(self):
+        proxy = r.parse('127.0.0.1:9')
+        port = r.free_port()
+        r.write(r.SETTINGS, json.dumps(dict(proxy=proxy, port=port)))
+        r.start(proxy, port)
+        before = r.live()
+        r.handle(dict(action='preferences', direct='custom-local.example'))
+        self.assertEqual(r.live(), before)
+        pac = sp.check_output(['curl', '-qsSf', '--noproxy', '*', r.local(port) + '/proxy.pac'])
+        self.assertIn(b'custom-local.example', pac)
+        self.assertNotIn(b'password', pac)
+
+    def test_desktop_drops_only_inherited_relay_endpoint(self):
+        with patch.dict(os.environ, HTTPS_PROXY=r.local(43123), https_proxy=r.local(43123),
+                        HTTP_PROXY='http://elsewhere:8080'):
+            env = r.desktop_env(43123)
+            self.assertNotIn('HTTPS_PROXY', env)
+            self.assertNotIn('https_proxy', env)
+            self.assertEqual(env['HTTP_PROXY'], 'http://elsewhere:8080')
 
     def test_normalize_web_url(self):
         self.assertEqual(r.normalize_web_url('example.org'), 'https://example.org')
@@ -474,6 +501,34 @@ class ProxyLeaseTests(unittest.TestCase):
         self.assertIn('HTTP_PROXY', unset_calls)
         self.assertIn('NO_PROXY', unset_calls)
         self.assertNotIn('HTTPS_PROXY', unset_calls)
+
+    def test_transparent_mode_never_freezes_proxy_in_environment(self):
+        with patch.object(pl, '_snapshot_dconf', return_value=None), \
+             patch.object(pl, '_snapshot_kde', return_value=None), \
+             patch.object(pl, '_snapshot_systemd_env', return_value={}), \
+             patch.object(pl.sp, 'run') as command:
+            pl.apply(self.root, self.config, self.home, 45454, desktop_only=True)
+            self.assertFalse((self.root / 'proxy.env').exists())
+            command.assert_not_called()
+            pl.release(self.root, self.config)
+            command.assert_not_called()
+
+    def test_partial_takeover_and_delayed_restore(self):
+        current = pl._dconf_values(41555)
+        previous = {k: None for k in current}
+        current['http/port'] = '3128'
+        path = self.root / 'proxy-lease.json'
+        pl._save_lease(path, dict(port=41555, previous={'dconf': previous},
+                                  applied={'dconf': pl._dconf_values(41555)}))
+        with patch.object(pl, '_snapshot_dconf', side_effect=[None, current]), \
+             patch.object(pl, '_restore_dconf') as restore:
+            pl.release(self.root, self.config)
+            self.assertTrue(path.exists())
+            pl.release(self.root, self.config)
+            restored_keys = restore.call_args.args[1]
+            self.assertNotIn('http/host', restored_keys)
+            self.assertIn('https/port', restored_keys)
+            self.assertFalse(path.exists())
 
     def test_fish_dynamic_hook_cleans_already_open_terminal(self):
         if not shutil.which('fish'):

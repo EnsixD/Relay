@@ -29,6 +29,7 @@ DCONF_KEYS = (
     'ignore-hosts',
     'http/host',
     'http/port',
+    'http/use-authentication',
     'https/host',
     'https/port',
     'socks/host',
@@ -72,8 +73,7 @@ def _save_lease(path: Path, lease: dict):
 def _dconf_read(key: str):
     r = sp.run(['dconf', 'read', '/system/proxy/' + key],
                stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=3)
-    if r.returncode != 0:
-        return None
+    r.check_returncode()
     val = r.stdout.decode('utf-8', errors='replace').strip()
     return val if val else None
 
@@ -97,21 +97,22 @@ def _owns_dconf(current: dict, port: int) -> bool:
     )
 
 
+def _dconf_values(port):
+    values = {'mode': "'manual'", 'use-same-proxy': 'true',
+              'ignore-hosts': "['localhost', '127.0.0.1', '::1', '*.local']",
+              'http/use-authentication': 'false'}
+    for protocol in ('http', 'https', 'socks'):
+        values[protocol + '/host'] = "'127.0.0.1'"
+        values[protocol + '/port'] = str(port)
+    return values
+
+
 def _apply_dconf(port: int) -> bool:
-    if not shutil.which('dconf'):
-        return False
-    contents = (
-        "[/]\n"
-        "mode='manual'\n"
-        "use-same-proxy=true\n"
-        "ignore-hosts=['localhost', '127.0.0.1', '::1', '*.local']\n"
-        "[http]\n"
-        "host='127.0.0.1'\n"
-        f"port={port}\n"
-        "[https]\n"
-        "host='127.0.0.1'\n"
-        f"port={port}\n"
-    )
+    groups = {}
+    for key, value in _dconf_values(port).items():
+        group, _, name = key.rpartition('/')
+        groups.setdefault(group or '/', []).append(f'{name}={value}\n')
+    contents = ''.join(f'[{group}]\n' + ''.join(lines) for group, lines in groups.items())
     try:
         r = sp.run(['dconf', 'load', '/system/proxy/'],
                    input=contents.encode('utf-8'),
@@ -127,7 +128,7 @@ def _restore_dconf(previous: dict, applied: dict, current: dict):
     for key in DCONF_KEYS:
         if key not in previous:
             continue
-        if key in applied and current.get(key) != applied[key]:
+        if key not in applied or current.get(key) != applied[key] or current.get(key) == previous[key]:
             continue
         prev_val = previous[key]
         try:
@@ -150,14 +151,16 @@ def _kde_tools():
 
 def _snapshot_kde(config_dir: Path):
     kread, kwrite = _kde_tools()
-    if not (kread and kwrite and (config_dir / 'kioslaverc').exists()):
+    desktop = os.environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+    if not (kread and kwrite and ('KDE' in desktop or (config_dir / 'kioslaverc').exists())):
         return None
     result = {}
     try:
         for key in KDE_KEYS:
             r = sp.run([kread, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key],
                        stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=3)
-            val = r.stdout.decode('utf-8', errors='replace').strip() if r.returncode == 0 else ''
+            r.check_returncode()
+            val = r.stdout.decode('utf-8', errors='replace').strip()
             result[key] = val if val != '' else None
         return result
     except (OSError, sp.SubprocessError):
@@ -170,21 +173,31 @@ def _owns_kde(current: dict, port: int) -> bool:
     return current.get('ProxyType') == '1' and current.get('httpProxy') == f'http://127.0.0.1:{port}'
 
 
+def _notify_kde():
+    if shutil.which('dbus-send'):
+        try:
+            sp.run(['dbus-send', '--session', '--type=signal', '/KIO/Scheduler',
+                    'org.kde.KIO.Scheduler.reparseSlaveConfiguration', 'string:'],
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=2)
+        except (OSError, sp.SubprocessError):
+            pass
+
+
+def _kde_values(port):
+    url = f'http://127.0.0.1:{port}'
+    return {'httpProxy': url, 'httpsProxy': url, 'NoProxyFor': 'localhost,127.0.0.1,::1', 'ProxyType': '1'}
+
+
 def _apply_kde(port: int) -> bool:
     _, kwrite = _kde_tools()
     if not kwrite:
         return False
-    url = f'http://127.0.0.1:{port}'
-    values = {
-        'ProxyType': '1',
-        'httpProxy': url,
-        'httpsProxy': url,
-        'NoProxyFor': 'localhost,127.0.0.1,::1',
-    }
+    values = _kde_values(port)
     try:
         for key, val in values.items():
             sp.run([kwrite, '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val],
-                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3, check=True)
+        _notify_kde()
         return True
     except (OSError, sp.SubprocessError):
         return False
@@ -197,7 +210,7 @@ def _restore_kde(previous: dict, applied: dict, current: dict):
     for key in KDE_KEYS:
         if key not in previous:
             continue
-        if key in applied and current.get(key) != applied[key]:
+        if key not in applied or current.get(key) != applied[key] or current.get(key) == previous[key]:
             continue
         prev_val = previous[key]
         try:
@@ -209,6 +222,7 @@ def _restore_kde(previous: dict, applied: dict, current: dict):
                        stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
         except (OSError, sp.SubprocessError):
             pass
+    _notify_kde()
 
 
 def _snapshot_systemd_env():
@@ -229,7 +243,7 @@ def _snapshot_systemd_env():
         return None
 
 
-def _cleanup_legacy_systemd_env(config_dir: Path, ports: set[int]):
+def _cleanup_legacy_systemd_env(config_dir: Path, ports: set[int], owned=None):
     """Remove any legacy environment.d/90-relay-proxy.conf and any stale Relay-owned systemd user env."""
     env_file = config_dir / 'environment.d/90-relay-proxy.conf'
     file_vals = {}
@@ -259,13 +273,13 @@ def _cleanup_legacy_systemd_env(config_dir: Path, ports: set[int]):
             continue
         if k.lower() == 'no_proxy':
             continue
-        if val in urls or (k in file_vals and file_vals[k] == val):
+        if (val in urls and (owned is None or k in owned)) or file_vals.get(k) == val:
             to_unset.append(k)
             proxy_matched = True
     if proxy_matched:
         for nk in ('NO_PROXY', 'no_proxy'):
             val = cur.get(nk)
-            if val == NO_PROXY_VALUE or (nk in file_vals and file_vals[nk] == val):
+            if nk in file_vals and file_vals[nk] == val:
                 to_unset.append(nk)
     if to_unset and shutil.which('systemctl'):
         try:
@@ -297,7 +311,7 @@ def _fish_hook_script(env_path: Path) -> str:
         + "            if not set -q __relay_active\n"
         + "                set -g __relay_active 1\n"
         + "                for k in $__relay_proxy_keys NODE_USE_ENV_PROXY\n"
-        + "                    if set -q $k\n"
+        + "                    if set -q $k; and test \"$$k\" != \"$_url\"\n"
         + "                        set -g \"__relay_prev_$k\" $$k\n"
         + "                        set -g \"__relay_had_$k\" 1\n"
         + "                    else\n"
@@ -408,6 +422,8 @@ def ensure_firefox_system_proxy(home: Path, firefox_running: bool = False):
     Returns list of profile paths modified so release() can cleanly revert user.js.
     """
     modified = []
+    if firefox_running:
+        return modified
     roots = (
         home / '.mozilla/firefox',
         home / '.var/app/org.mozilla.firefox/.mozilla/firefox',
@@ -455,10 +471,11 @@ def _restore_firefox_profiles(entries: list, firefox_running: bool = False):
         user_js = prof / 'user.js'
         try:
             if user_js.is_file() and not user_js.is_symlink():
-                cleaned = _strip_relay_firefox_block(user_js.read_text(errors='ignore'))
+                original = user_js.read_text(errors='ignore')
+                cleaned = _strip_relay_firefox_block(original)
                 if not cleaned.strip() and not had_user_js:
                     user_js.unlink(missing_ok=True)
-                else:
+                elif cleaned != original:
                     user_js.write_text(cleaned, encoding='utf-8')
         except OSError:
             pass
@@ -486,7 +503,8 @@ def _merge_previous(prev_group: dict, applied_group: dict, current_group: dict, 
     return merged
 
 
-def apply(root: Path, config_dir: Path, home: Path, port: int, firefox_running: bool = False):
+def apply(root: Path, config_dir: Path, home: Path, port: int, firefox_running: bool = False,
+          desktop_only: bool = False):
     """Apply Relay's local proxy cleanly while recording previous desktop settings in a lease."""
     lease_path = root / 'proxy-lease.json'
     lease = _load_lease(lease_path) or {'port': 0, 'previous': {}, 'applied': {}}
@@ -495,7 +513,7 @@ def apply(root: Path, config_dir: Path, home: Path, port: int, firefox_running: 
     applied = lease.get('applied') or {}
 
     # Scrub any legacy static systemd/environment.d proxy left by older versions.
-    _cleanup_legacy_systemd_env(config_dir, {prev_port, port} - {0})
+    _cleanup_legacy_systemd_env(config_dir, {prev_port} - {0}, applied.get('systemd'))
 
     # 1. GNOME / GTK dconf (live-watched by Firefox, Chromium, Electron, Codex Desktop, etc.)
     cur_dconf = _snapshot_dconf()
@@ -522,31 +540,32 @@ def apply(root: Path, config_dir: Path, home: Path, port: int, firefox_running: 
     # Preserve existing Firefox rollback entries across port updates.
     ff_entries = list(previous.get('firefox') or [])
 
-    lease = {'port': port, 'previous': previous, 'applied': {}}
-    _save_lease(lease_path, lease)
-
+    # Record intended changes before writes, so a crash cannot lose the rollback.
     new_applied = {}
-    if cur_dconf is not None and _apply_dconf(port):
-        snap = _snapshot_dconf()
-        if snap is not None:
-            new_applied['dconf'] = snap
-    if cur_kde is not None and _apply_kde(port):
-        snap = _snapshot_kde(config_dir)
-        if snap is not None:
-            new_applied['kde'] = snap
+    if cur_dconf is not None:
+        new_applied['dconf'] = _dconf_values(port)
+    if cur_kde is not None:
+        new_applied['kde'] = _kde_values(port)
+    env = None if desktop_only else _snapshot_systemd_env()
+    new_applied['systemd'] = [name for name in ENV_KEYS if env is not None and
+                              name.lower() != 'no_proxy' and env.get(name.lower()) is None
+                              and env.get(name.upper()) is None]
+    lease = {'port': port, 'previous': previous, 'applied': new_applied}
+    _save_lease(lease_path, lease)
+    if cur_dconf is not None:
+        _apply_dconf(port)
+    if cur_kde is not None:
+        _apply_kde(port)
+    if desktop_only:
+        return
 
-    # New systemd-activated desktop apps and their CLI children can ignore
-    # GNOME/KDE. Only fill unset variables. Release checks the exact endpoint.
-    env = _snapshot_systemd_env()
-    if env is not None:
-        values = [f'{name}=http://127.0.0.1:{port}' for name in ENV_KEYS
-                  if name.lower() != 'no_proxy' and env.get(name) is None]
-        if values:
-            try:
-                sp.run(['systemctl', '--user', 'set-environment', *values],
-                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
-            except (OSError, sp.SubprocessError):
-                pass
+    if new_applied['systemd']:
+        values = [f'{name}=http://127.0.0.1:{port}' for name in new_applied['systemd']]
+        try:
+            sp.run(['systemctl', '--user', 'set-environment', *values],
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=3)
+        except (OSError, sp.SubprocessError):
+            pass
 
     # 3. Dynamic self-cleaning terminal proxy files (Fish conf.d + proxy.env)
     _write_shell_env(root, port)
@@ -581,7 +600,8 @@ def release(root: Path, config_dir: Path, extra_port: int = 0, firefox_running: 
         (root / ephemeral).unlink(missing_ok=True)
 
     lease_port = int(lease.get('port') or 0) if lease else 0
-    _cleanup_legacy_systemd_env(config_dir, {p for p in (lease_port, extra_port) if p})
+    _cleanup_legacy_systemd_env(config_dir, {p for p in (lease_port, extra_port) if p},
+                                (lease or {}).get('applied', {}).get('systemd'))
 
     if lease is None:
         return False
@@ -590,21 +610,50 @@ def release(root: Path, config_dir: Path, extra_port: int = 0, firefox_running: 
     applied = lease.get('applied') or {}
     restored = False
 
+    pending = set()
     if 'dconf' in previous and 'dconf' in applied:
         cur_dconf = _snapshot_dconf()
-        if cur_dconf is not None and _owns_dconf(cur_dconf, lease_port):
-            _restore_dconf(previous['dconf'], applied['dconf'], cur_dconf)
+        if cur_dconf is None:
+            pending.add('dconf')
+        else:
+            owned = _owns_dconf(cur_dconf, lease_port)
+            # Treat a host and its port as a pair when another client takes over.
+            keys = {}
+            for key, val in applied['dconf'].items():
+                protocol, _, field = key.partition('/')
+                if not field:
+                    if owned:
+                        keys[key] = val
+                elif (cur_dconf.get(protocol + '/host') == "'127.0.0.1'" and
+                      cur_dconf.get(protocol + '/port') == str(lease_port)):
+                    keys[key] = val
+            if keys:
+                _restore_dconf(previous['dconf'], keys, cur_dconf)
             restored = True
 
     if 'kde' in previous and 'kde' in applied:
         cur_kde = _snapshot_kde(config_dir)
-        if cur_kde is not None and _owns_kde(cur_kde, lease_port):
-            _restore_kde(previous['kde'], applied['kde'], cur_kde)
+        if cur_kde is None:
+            pending.add('kde')
+        else:
+            keys = applied['kde'] if _owns_kde(cur_kde, lease_port) else {
+                k: v for k, v in applied['kde'].items() if k in ('httpProxy', 'httpsProxy')}
+            _restore_kde(previous['kde'], keys, cur_kde)
             restored = True
 
     if previous.get('firefox'):
         _restore_firefox_profiles(previous['firefox'], firefox_running=firefox_running)
+        if firefox_running:
+            pending.add('firefox')
         restored = True
 
-    lease_path.unlink(missing_ok=True)
+    if pending:
+        for name in ('dconf', 'kde', 'firefox'):
+            if name not in pending:
+                applied.pop(name, None)
+                previous.pop(name, None)
+        applied['systemd'] = []
+        _save_lease(lease_path, lease)
+    else:
+        lease_path.unlink(missing_ok=True)
     return restored
