@@ -20,7 +20,13 @@ final class AppBypass {
         "com.valvesoftware.steamlink", "com.epicgames.portal", "com.epicgames.fortnite",
         "com.lesta.tanksblitz", "com.wargaming.wot.blitz", "com.lesta.lestaid",
         "ru.vkplay.app", "ru.vkplay.cloud", "com.blizzard.messenger", "com.riotgames.mobile.leagueconnect",
-        "com.microsoft.xboxone.smartglass", "com.playstation.mobile", "com.nintendo.znca"));
+        "com.microsoft.xboxone.smartglass", "com.playstation.mobile", "com.nintendo.znca",
+        "com.google.android.play.games", "com.samsung.android.game.gamehome",
+        "com.microsoft.xcloud", "com.nvidia.geforcenow", "com.playstation.remoteplay",
+        "com.mojang.minecraftpe", "net.kdt.pojavlaunch", "com.roblox.client",
+        "com.blizzard.wtcg.hearthstone", "com.supercell.clashofclans", "com.supercell.brawlstars",
+        "com.supercell.clashroyale", "com.tencent.ig", "com.activision.callofduty.shooter",
+        "com.miHoYo.GenshinImpact", "com.HoYoverse.hkrpgoversea", "com.HoYoverse.Nap"));
     private static final Set<String> WALLETS = new HashSet<>(Arrays.asList(
         "ru.nspk.mirpay", "com.google.android.apps.walletnfcrel", "com.samsung.android.spay",
         "com.huawei.wallet", "ru.yandex.pay", "com.cardsmobile.mw3"));
@@ -43,10 +49,12 @@ final class AppBypass {
     }
 
     @SuppressWarnings("deprecation")
-    static Set<String> automatic(Context context) {
+    static Set<String> automatic(Context context, Set<String> installed) {
         PackageManager pm = context.getPackageManager();
         Set<String> result = new TreeSet<>();
         for (ApplicationInfo app : pm.getInstalledApplications(0)) {
+            if (app.packageName.equals(context.getPackageName())) continue;
+            installed.add(app.packageName);
             if (WALLETS.contains(app.packageName) || LAUNCHERS.contains(app.packageName) ||
                     app.category == ApplicationInfo.CATEGORY_GAME || (app.flags & ApplicationInfo.FLAG_IS_GAME) != 0)
                 result.add(app.packageName);

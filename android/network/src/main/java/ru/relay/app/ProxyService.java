@@ -10,6 +10,15 @@ import java.util.concurrent.*;
 public class ProxyService extends Service {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile boolean closing;
+    private final BroadcastReceiver packages = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent intent) {
+            if (closing || (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction()) &&
+                    intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))) return;
+            worker.execute(() -> {
+                if (!closing) Engine.instance.refreshExclusions(ProxyService.this);
+            });
+        }
+    };
     private final ConnectivityManager.NetworkCallback networks=new ConnectivityManager.NetworkCallback(){
         private Network previous;
         @Override public void onAvailable(Network network){
@@ -24,6 +33,10 @@ public class ProxyService extends Service {
     @Override public void onCreate(){
         super.onCreate();
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks);
+        IntentFilter filter = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        filter.addDataScheme("package");
+        registerReceiver(packages, filter);
     }
     static void start(Context c){
         c.startForegroundService(new Intent(c,ProxyService.class));
@@ -46,10 +59,14 @@ public class ProxyService extends Service {
                 if(closing)return;
                 e.load(this);
                 if(stopping){e.disconnect(this);return;}
-                if(!e.wantsService()){stopSelf(id);return;}
-                e.ensure(this);
-                if(!closing)e.syncSystem(this);
+                synchronized(e){
+                    if(closing)return;
+                    if(!e.wantsService()){stopSelf(id);return;}
+                    e.ensure(this);
+                    if(!closing)e.syncSystem(this);
+                }
             }catch(Exception failure){
+                if(closing || "proxy-release".equals(failure.getMessage()))return;
                 SystemProxy.release(this);
                 stopSelf(id);
             }
@@ -58,9 +75,14 @@ public class ProxyService extends Service {
     }
     @Override public void onDestroy(){
         closing=true;
+        unregisterReceiver(packages);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks);
         worker.shutdownNow();
-        SystemProxy.release(this);
+        // A queued onDestroy from disconnect must not clear a newer connection.
+        Engine e=Engine.instance;
+        synchronized(e){
+            if(!e.wantsService())SystemProxy.release(this);
+        }
         super.onDestroy();
     }
     public static class Boot extends BroadcastReceiver {

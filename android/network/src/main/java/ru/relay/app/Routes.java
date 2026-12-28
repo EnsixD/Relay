@@ -13,7 +13,7 @@ final class Routes {
     Routes(Collection<String> domains, String localPattern, String custom) {
         local = Pattern.compile(localPattern.trim());
         direct.addAll(domains);
-        for (String part : custom.toLowerCase(Locale.ROOT).split("[,\\s]+")) {
+        for (String part : custom.toLowerCase(Locale.ROOT).split("[,;\\s]+")) {
             if (part.isEmpty()) continue;
             String name = part.replaceFirst("^\\*\\.", "").replaceFirst("\\.$", "");
             String ascii = IDN.toASCII(name, IDN.USE_STD3_ASCII_RULES);
@@ -24,9 +24,9 @@ final class Routes {
 
     String choose(String hostname) {
         String host = hostname.toLowerCase(Locale.ROOT);
-        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (host.indexOf(':') < 0) host = IDN.toASCII(host);
-        if (host.equals("api.ipify.org") || host.equals("checkip.amazonaws.com")) return "proxy";
+        else if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1,host.length()-1);
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
         if (local.matcher(host).matches()) return "direct";
         for (;;) {
             if (direct.contains(host)) return "direct";

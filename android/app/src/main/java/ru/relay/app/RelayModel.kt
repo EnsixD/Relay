@@ -58,7 +58,20 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         accent=ui.getInt("accent",0).coerceIn(ru.relay.design.relayAccents.indices)))
     val screen = state.asStateFlow()
     private val current get() = state.value
+    // Pulling down the notification shade need not pause the activity. Observe
+    // service-side disconnects even when Android never calls onResume again.
+    private val connection = app.getSharedPreferences("relay",Context.MODE_PRIVATE)
+    private val connectionChanged = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == "paused" && prefs.getBoolean("paused",false) && current.ready) {
+            viewModelScope.launch(Dispatchers.IO) { snapshot() }
+        }
+    }
+    override fun onCleared() {
+        connection.unregisterOnSharedPreferenceChangeListener(connectionChanged)
+        super.onCleared()
+    }
     init {
+        connection.registerOnSharedPreferenceChangeListener(connectionChanged)
         viewModelScope.launch {
             val snap = withContext(Dispatchers.IO) {
                 engine.load(app)
@@ -237,9 +250,12 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     fun save(value: String,scheme: String,done: ()->Unit) = perform(done, timeoutMs=25_000L) {
         engine.check(app,Engine.parse(value,scheme))
     }
-    fun apply(rules: Rules,done: ()->Unit) = perform(done) {
-        engine.configure(app,rules.json())
-        null
+    fun apply(rules: Rules,done: ()->Unit) {
+        val previous = current.rules.excluded
+        perform(done) {
+            engine.configure(app,rules.json().put("previousExcluded",org.json.JSONArray(previous)))
+            null
+        }
     }
     fun read(uri: Uri,done: (String)->Unit) {
         viewModelScope.launch {

@@ -96,26 +96,37 @@ final class Engine {
             }catch(Exception e){proxy=null;port=0;}
         }
         disk=store;
+        // A killed process may leave a global :port preference even though no
+        // saved connection will be restarted (paused, deleted or unreadable).
+        if(!wantsService()||!prefs.optBoolean("system"))SystemProxy.release(c);
         refreshExclusions(c);
     }
 
-    // Only add a payment service or game on first discovery. Clearing a checkbox
-    // remains effective across restarts, package updates and unrelated settings edits.
+    private static List<String> packages(JSONArray values) {
+        List<String> result = new ArrayList<>();
+        if (values != null) for (int i=0; i<values.length(); i++) {
+            String pkg=values.optString(i);
+            if (!pkg.isEmpty()) result.add(pkg);
+        }
+        return result;
+    }
+
     synchronized void refreshExclusions(Context c) {
         if(!ProxyVpnService.supported() || disk==null)return;
         try {
-            Set<String> known=new HashSet<>(disk.getStringSet("seenAutomatic",Collections.emptySet()));
-            Set<String> fresh=AppBypass.automatic(c);
-            fresh.removeAll(known);
-            if(fresh.isEmpty())return;
-            known.addAll(fresh);
+            Set<String> installed = new HashSet<>();
+            Set<String> automatic = AppBypass.automatic(c,installed);
+            Set<String> known = disk.getStringSet("seenAutomatic",Collections.emptySet());
+            Set<String> missing = disk.getStringSet("missingExclusions",Collections.emptySet());
+            List<String> chosen = packages(prefs.optJSONArray("excluded"));
+            chosen.remove(c.getPackageName());
+            Exclusions next = new Exclusions(chosen,missing,known,installed,automatic);
+            if (next.active.equals(packages(prefs.optJSONArray("excluded"))) &&
+                next.seen.equals(known) && next.dormant.equals(missing)) return;
             JSONObject updated=new JSONObject(prefs.toString());
-            JSONArray apps=updated.optJSONArray("excluded");
-            if(apps==null)apps=new JSONArray();
-            for(int i=0;i<apps.length();i++)fresh.remove(apps.optString(i));
-            for(String name:fresh)apps.put(name);
-            updated.put("excluded",apps);
-            if(disk.edit().putString("prefs",updated.toString()).putStringSet("seenAutomatic",known).commit()){
+            updated.put("excluded",new JSONArray(next.active));
+            if(disk.edit().putString("prefs",updated.toString()).putStringSet("seenAutomatic",next.seen)
+                    .putStringSet("missingExclusions",next.dormant).commit()){
                 prefs=updated;
                 if(local!=null)syncSystem(c);
             }
@@ -140,9 +151,14 @@ final class Engine {
     }
     synchronized void configure(Context c,JSONObject req)throws Exception{
         JSONObject candidate=new JSONObject();
-        for(String k:new String[]{"auto","direct","excluded"})candidate.put(k,req.get(k));
+        for(String k:new String[]{"auto","direct"})candidate.put(k,req.get(k));
+        List<String> edited = packages(req.getJSONArray("excluded"));
+        if (req.has("previousExcluded")) edited = Exclusions.merge(edited,
+            packages(req.getJSONArray("previousExcluded")),packages(prefs.optJSONArray("excluded")));
+        candidate.put("excluded",new JSONArray(edited));
         candidate.put("system",req.optBoolean("system",prefs.optBoolean("system",true)));
         Routes parsed=loadRoutes(c,candidate);
+        if(!candidate.optBoolean("system")&&!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
         if(!disk.edit().putString("prefs",candidate.toString()).commit())throw new IllegalStateException();
         routes=parsed;prefs=candidate;
         LocalProxy active=local;
@@ -164,7 +180,7 @@ final class Engine {
             ProxyService.start(c);
             if(local!=null)syncSystem(c);
         }else{
-            SystemProxy.release(c);
+            if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
             c.stopService(new Intent(c,ProxyService.class));
         }
     }
@@ -183,7 +199,7 @@ final class Engine {
         if(local==null){
             try{local=new LocalProxy(proxy,routes,port,secret,c.getApplicationInfo().nativeLibraryDir);}
             catch(BindException occupied){
-                SystemProxy.release(c);
+                if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
                 LocalProxy fresh=new LocalProxy(proxy,routes,0,secret,c.getApplicationInfo().nativeLibraryDir);
                 try{save(proxy,fresh.port());}catch(Exception failure){fresh.close();throw failure;}
                 local=fresh;port=fresh.port();
@@ -241,7 +257,7 @@ final class Engine {
     }
     synchronized void disconnect(Context c){
         if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
-        c.getSharedPreferences("relay",Context.MODE_PRIVATE).edit().putBoolean("paused",true).apply();
+        if(!disk.edit().putBoolean("paused",true).commit())throw new IllegalStateException("pause");
         stop();
         c.stopService(new Intent(c,ProxyService.class));
     }
@@ -264,7 +280,7 @@ final class Engine {
         disk.edit().remove("encrypted").remove("iv").remove("paused").commit();
         secret=UUID.randomUUID().toString();proxy=null;port=0;
     }
-    JSONObject state(Context c,JSONObject result)throws Exception{
+    synchronized JSONObject state(Context c,JSONObject result)throws Exception{
         result.put("permitted",SystemProxy.permitted(c)).put("systemActive",systemActive(c))
               .put("vpnSupported",ProxyVpnService.supported()).put("vpnPrepared",ProxyVpnService.prepared(c))
               .put("vpnActive",local!=null&&ProxyVpnService.isActive(port))

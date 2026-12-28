@@ -1,6 +1,7 @@
 package ru.relay.app
 
 import android.content.pm.ApplicationInfo
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -21,6 +22,12 @@ import ru.relay.design.*
 
 private data class Entry(val info: ApplicationInfo, val label: String, val iconKey: Int?) {
     val id get() = info.packageName
+}
+
+// Keep the alphabetical order of unselected rows, including ties and filtered results.
+private fun orderedApps(matches: List<Entry>, selection: List<String>): List<Entry> {
+    val rank = selection.withIndex().associate { it.value to it.index }
+    return matches.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
 }
 
 @Composable
@@ -45,12 +52,13 @@ private fun AppIcon(entry: Entry) {
 @Composable
 internal fun AppExclusions(s: Screen, initial: List<String>, dismiss: ()->Unit, save: (List<String>)->Unit) {
     val pm = LocalContext.current.packageManager
+    val ownPackage = LocalContext.current.packageName
     val p = Colors.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded=true)
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     var query by rememberSaveable { mutableStateOf("") }
-    var selected by remember { mutableStateOf(initial) }
+    var selected by rememberSaveable { mutableStateOf(ArrayList(initial.distinct())) }
     var failed by remember { mutableStateOf(false) }
     val entries by produceState<List<Entry>?>(null) {
         value = withContext(Dispatchers.IO) {
@@ -64,7 +72,7 @@ internal fun AppExclusions(s: Screen, initial: List<String>, dismiss: ()->Unit, 
                 }
                 val standard=signature(pm.defaultActivityIcon)
                 @Suppress("DEPRECATION")
-                val packages = pm.getInstalledApplications(0).map { app ->
+                val packages = pm.getInstalledApplications(0).filterNot { it.packageName == ownPackage }.map { app ->
                     ensureActive()
                     val iconKey = when {
                         app.icon == 0 || app.icon == android.R.drawable.sym_def_app_icon -> standard
@@ -81,17 +89,40 @@ internal fun AppExclusions(s: Screen, initial: List<String>, dismiss: ()->Unit, 
         }
         failed = value == null
     }
-    val rows = remember(entries,selected,query) {
-        val rank = selected.withIndex().associate { it.value to it.index }
-        entries.orEmpty().filter { it.label.contains(query.trim(),true) || it.id.contains(query.trim(),true) }
-            .sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+    val matches = remember(entries,query) {
+        val needle = query.trim()
+        entries.orEmpty().filter { it.label.contains(needle,true) || it.id.contains(needle,true) }
     }
-    ModalBottomSheet(onDismissRequest=dismiss, sheetState=sheet, containerColor=p.surface,
+    val rows = remember(matches,selected) { orderedApps(matches,selected) }
+    val checkedIds = remember(selected) { selected.toSet() }
+    fun toggle(id: String, on: Boolean) {
+        val next = ArrayList(selected)
+        next.remove(id)
+        if (on) next.add(0,id)
+        val first = scroll.firstVisibleItemIndex
+        val offset = scroll.firstVisibleItemScrollOffset
+        val anchor = rows.getOrNull(first)?.id
+        // LazyColumn would follow the key all the way to its new rank if the
+        // first (possibly clipped) row was tapped. Pin its slot in that case.
+        val target = when {
+            first == 0 && offset == 0 -> 0
+            anchor == null || anchor == id -> first
+            else -> orderedApps(matches,next).indexOfFirst { it.id == anchor }.coerceAtLeast(0)
+        }
+        selected = next
+        scroll.requestScrollToItem(target,offset)
+    }
+    // Scrolling back to the pinned apps must not drag the sheet away and lose the draft.
+    ModalBottomSheet(onDismissRequest=dismiss, sheetState=sheet, sheetGesturesEnabled=false,
+        dragHandle=null, containerColor=p.surface,
         contentColor=p.ink,shape=RoundedCornerShape(topStart=26.dp,topEnd=26.dp)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).imePadding().padding(horizontal=18.dp)) {
-            Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.padding(top=10.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                IconButton(onClick=dismiss) {
+                    Glyph(R.drawable.vad_arrow_left,s.t("Назад","Back"),23,p.ink)
+                }
                 Text(s.t("Приложения","Apps"),Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.Bold)
-                if(selected.isNotEmpty()) TextButton(onClick={ selected=emptyList(); scroll.requestScrollToItem(0) }) {
+                if(selected.isNotEmpty()) TextButton(onClick={ selected=arrayListOf(); scroll.requestScrollToItem(0) }) {
                     Text(s.t("Сбросить","Reset"),color=p.accent)
                 }
             }
@@ -107,13 +138,12 @@ internal fun AppExclusions(s: Screen, initial: List<String>, dismiss: ()->Unit, 
                     rows.isEmpty() -> Note(s.t("Ничего не найдено","No matches"))
                     else -> LazyColumn(Modifier.fillMaxSize(),state=scroll) {
                         items(rows,key={it.id}) { app ->
-                            val checked=app.id in selected
-                            Row(Modifier.animateItem().fillMaxWidth()
-                                .background(if(checked)p.accent.copy(.10f) else Color.Transparent,RoundedCornerShape(14.dp))
-                                .toggleable(checked,role=Role.Checkbox) { on ->
-                                    selected=if(on) listOf(app.id)+selected else selected-app.id
-                                    if(on) scroll.requestScrollToItem(0)
-                                }.padding(start=10.dp,end=12.dp,top=10.dp,bottom=10.dp),
+                            val checked=app.id in checkedIds
+                            val tint by animateColorAsState(if(checked)p.accent.copy(.10f) else Color.Transparent,label="selected")
+                            Row(Modifier.fillMaxWidth()
+                                .background(tint,RoundedCornerShape(14.dp))
+                                .toggleable(checked,role=Role.Checkbox) { on -> toggle(app.id,on) }
+                                .padding(start=10.dp,end=12.dp,top=10.dp,bottom=10.dp),
                                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                 AppIcon(app)
                                 Column(Modifier.weight(1f)) {

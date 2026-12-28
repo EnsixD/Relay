@@ -53,14 +53,16 @@ public class ProxyVpnService extends VpnService {
     static boolean matches(int port, org.json.JSONArray apps) {
         synchronized (LOCK) {
             if (!isActive(port) || activeApps.size() != (apps == null ? 0 : apps.length())) return false;
-            for (int i = 0; i < activeApps.size(); i++)
-                if (!activeApps.get(i).equals(apps.optString(i))) return false;
-            return true;
+            java.util.ArrayList<String> expected = new java.util.ArrayList<>();
+            for (int i = 0; i < activeApps.size(); i++) expected.add(apps.optString(i));
+            java.util.Collections.sort(expected);
+            return activeApps.equals(expected);
         }
     }
 
     public static boolean start(Context c, int port, java.util.ArrayList<String> apps) {
         if (!prepared(c) || port <= 0) return false;
+        java.util.Collections.sort(apps);
         synchronized (LOCK) {
             // Cancel older queued starts, including an A -> B -> A change.
             int request = ++revision;

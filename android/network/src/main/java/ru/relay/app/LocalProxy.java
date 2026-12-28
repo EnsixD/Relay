@@ -739,7 +739,7 @@ final class LocalProxy implements Closeable {
     }
     private Socket connect(String target,int port,int connectMs,int readMs,boolean isCheck)throws Exception{
         JSONObject proxy=this.proxy;
-        String route=routes.choose(target);
+        String route=isCheck?"proxy":routes.choose(target);
         if("block".equals(route))throw new IOException();
         boolean direct="direct".equals(route);
         String host=direct?target:proxy.getString("server");

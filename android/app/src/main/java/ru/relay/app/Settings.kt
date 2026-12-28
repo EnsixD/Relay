@@ -78,7 +78,14 @@ internal fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Un
     var telegram by rememberSaveable { mutableStateOf(s.rules.telegram) }
     var direct by rememberSaveable { mutableStateOf(s.rules.direct) }
     var apps by rememberSaveable { mutableStateOf(ArrayList(s.rules.excluded)) }
+    var previousApps by rememberSaveable { mutableStateOf(ArrayList(s.rules.excluded)) }
     var showApps by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(s.rules.excluded,showApps) {
+        if (!showApps && previousApps != s.rules.excluded) {
+            apps = ArrayList(Exclusions.merge(apps,previousApps,s.rules.excluded))
+            previousApps = ArrayList(s.rules.excluded)
+        }
+    }
     var input by rememberSaveable { mutableStateOf("") }
     val pendingSites=remember(direct,input) { if(input.isBlank())direct else mergeDomains(direct,input) }
     val draft=when(tab) {

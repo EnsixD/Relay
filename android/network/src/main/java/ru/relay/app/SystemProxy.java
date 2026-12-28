@@ -44,6 +44,9 @@ final class SystemProxy {
         if(excluded!=null)for(int i=0;i<excluded.length();i++)apps.add(excluded.optString(i));
         // A global HTTP proxy outranks a per-network proxy, even for excluded UIDs.
         if(!apps.isEmpty()||!permitted(c)){
+            // An install can add the first game while Relay is in the background.
+            // Keep the existing global proxy until the user grants profile consent.
+            if(!ProxyVpnService.prepared(c))return false;
             if(lease(c).contains("owner")&&!release(c))return false;
             if(!empty(raw(c))){
                 ProxyVpnService.stop(c);
@@ -76,12 +79,18 @@ final class SystemProxy {
         String ours=store.getString("owner",null);
         if(ours==null)return true;
         try{
-            if(ours.equals(raw(c))){
+            String current=raw(c);
+            int port=Integer.parseInt(ours.substring(ours.lastIndexOf(':')+1));
+            if(ours.equals(current)||(empty(current)&&globalActive(c,port))){
                 if(!permitted(c))return false;
                 // Android's proxy observer requires an explicit :0 to clear its in-memory proxy.
                 if(!Settings.Global.putString(c.getContentResolver(),Settings.Global.HTTP_PROXY,":0"))return false;
+                // Keep our lease and listener until ConnectivityService has
+                // consumed the change. Another proxy taking over is also fine.
+                for(int i=0;i<20&&globalActive(c,port);i++)android.os.SystemClock.sleep(20);
+                if(ours.equals(raw(c))||globalActive(c,port))return false;
             }
             return store.edit().clear().commit();
-        }catch(SecurityException denied){return false;}
+        }catch(SecurityException | NumberFormatException denied){return false;}
     }
 }
