@@ -86,8 +86,8 @@ fun Help(s: Screen,close: ()->Unit) {
                 "Russian sites and games connect directly. Add apps and domains in Routing. Subdomains are included."))
         }
         Answer(3,R.drawable.vad_cable,s.t("Зачем значок VPN?","Why is there a VPN icon?")) {
-            Note(s.t("Локальный профиль Android задаёт прокси для совместимых приложений без туннелирования. Прямые UDP-соединения Relay не перехватывает.",
-                "The local Android profile sets a proxy for supported apps without tunneling. Relay does not intercept direct UDP connections."))
+            Note(s.t("Локальный профиль Android задаёт прокси для совместимых приложений без общего туннелирования и отдельно направляет трафик Facebook и Messenger через прокси.",
+                "The local Android profile sets a proxy for supported apps without full tunneling and routes Facebook and Messenger traffic through the proxy."))
         }
         Answer(4,R.drawable.logo_telegram,s.t("Как настроить Telegram?","How do I set up Telegram?")) {
             Note(s.t("Включите Telegram в разделе «Подключение» и откройте его из Relay. Подтвердите SOCKS5. После отключения Relay выключите прокси в Telegram.",

@@ -11,6 +11,8 @@ const brands = {
   'telegram': 'telegram',
   'webtelegram': 'telegram',
   'youtube': 'youtube',
+  'facebook': 'facebook',
+  'messenger': 'messenger',
   'instagram': 'instagram-icon',
   'x': 'x_dark',
   'reddit': 'reddit',

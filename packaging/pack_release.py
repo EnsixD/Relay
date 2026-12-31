@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent if HERE.name == "packaging" else HERE.parent / "Relay"
 DIST = REPO.parent / "dist"
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 RELEASE = f"Relay-{VERSION}"
 LINUX_EXEC_NAMES = {"Relay", "relay-net", "relay-net-arm64", "discord-voice-zapret.sh", "build.sh"}
 
@@ -24,6 +24,8 @@ LINUX_FILES = [
     "go.mod",
     "go.sum",
     "net.go",
+    "meta.go",
+    "meta_test.go",
     "games.go",
     "games_linux.go",
     "games_linux_test.go",
@@ -151,8 +153,9 @@ Portable Linux with the dependencies in packaging/PKGBUILD
   cd {RELEASE}-linux
   ./Relay
 
-Windows, Android and Linux use a proxy. Applications that ignore system proxy
-settings may require their own configuration. Android app exclusions require\na local Android VPN profile without traffic tunneling.
+Windows, Android and Linux use a proxy with scoped Meta/Facebook routing and
+QUIC-to-TCP fallback (no full-device 0.0.0.0/0 tunnel). Applications that ignore
+system proxy settings may require their own configuration or the platform helper.
 """.encode())
     archive = stage / f"{RELEASE}-all-platforms.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:

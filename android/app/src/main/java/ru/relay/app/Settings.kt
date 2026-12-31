@@ -107,7 +107,7 @@ internal fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Un
             m.notice(s.t("Проверьте домен. Введите его без протокола и пути.","Enter a domain without protocol or path."))
             return
         }
-        val intent=if(draft.system && draft.excluded.isNotEmpty()) ProxyVpnService.prepareIntent(ctx) else null
+        val intent=if(draft.system && s.vpnSupported) ProxyVpnService.prepareIntent(ctx) else null
         if(intent!=null) consent.launch(intent) else m.apply(draft,close)
     }
     val title=when(tab) {
@@ -150,16 +150,14 @@ private fun ConnectionSection(s: Screen, r: Rules,setSystem:(Boolean)->Unit,setT
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             SettingTitle(s.t("Доступ Android","Android access"))
             SettingGroup {
-                val needsProfile=s.vpnSupported && (!s.permitted || r.excluded.isNotEmpty())
+                val needsProfile=s.vpnSupported
                 val text=when {
                     needsProfile && !s.vpnPrepared && !s.running ->
                         s.t("При первом подключении Android запросит разрешение для локального профиля.",
                             "Android will ask for local profile access on the first connection.")
-                    r.excluded.isNotEmpty() -> s.t("Исключения работают через локальный профиль Android.",
-                        "App exclusions use a local Android profile.")
+                    needsProfile -> s.t("Локальный профиль Android задаёт прокси без общего туннелирования и отдельно проводит трафик Facebook и Messenger.",
+                        "The local Android profile sets the proxy without full tunneling and routes Facebook and Messenger traffic.")
                     s.permitted -> s.t("Системный прокси разрешён через ADB.","System proxy access granted via ADB.")
-                    s.vpnSupported -> s.t("Android показывает значок VPN для локального профиля. Туннелирование выключено.",
-                        "Android shows a VPN icon for the local profile. Tunneling is off.")
                     else -> s.t("Разрешите системный прокси с компьютера через ADB.","Grant system proxy access via ADB.")
                 }
                 SettingRow(R.drawable.vad_cable,when {
@@ -175,7 +173,7 @@ private fun ConnectionSection(s: Screen, r: Rules,setSystem:(Boolean)->Unit,setT
                     Action(s.t("Разрешить доступ","Allow access"),requestVpn,
                         Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,bottom=14.dp),enabled=!s.busy)
                 }
-                if(s.rules.system && s.running && !s.active && s.permitted && r.excluded.isEmpty())
+                if(s.rules.system && s.running && !s.active && !s.vpnSupported && s.permitted && r.excluded.isEmpty())
                     Text(s.t("Проверьте, не задан ли другой прокси.","Check for another configured proxy."),
                         Modifier.padding(14.dp),color=Colors.current.muted,fontSize=13.sp)
             }
@@ -271,8 +269,8 @@ private fun RoutingSection(s: Screen,r: Rules,input: String,type:(String)->Unit,
     }
     Note(s.t("Остальные сайты открываются через прокси.","Other sites use the proxy."))
     if(r.excluded.isNotEmpty()) Note(if(r.system)
-        s.t("Для исключений Android показывает значок VPN. Трафик не туннелируется.",
-            "Android shows a VPN icon for exclusions. Traffic is not tunneled.")
+        s.t("Для исключений и Facebook Android показывает значок VPN. Общий трафик не туннелируется.",
+            "Android shows a VPN icon for exclusions and Facebook routing. General traffic is not tunneled.")
         else s.t("Чтобы применить исключения, включите прокси Android.","Enable Android proxy to use exclusions."))
 }
 

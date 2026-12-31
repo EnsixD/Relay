@@ -10,8 +10,10 @@ import android.system.OsConstants;
 import java.io.IOException;
 
 /**
- * Proxy-only VpnService (Android 10+ / API 29+): advertises 127.0.0.1:<port> via
- * LinkProperties.HttpProxy with NO 0.0.0.0/0 internet route and NO IP packet tunneling.
+ * Hybrid proxy-first VpnService (Android 10+ / API 29+): advertises 127.0.0.1:<port> via
+ * LinkProperties.HttpProxy with NO 0.0.0.0/0 full-device tunnel, plus scoped routes only for
+ * Meta/Facebook IP prefixes so native messaging transports (WCCConnectionMEM, DGWClient, TigonMNS)
+ * that ignore Android HTTP proxy still route through Relay.
  */
 public class ProxyVpnService extends VpnService {
     private static final String ACTION_APPLY = "ru.relay.app.VPN_APPLY";
@@ -21,6 +23,7 @@ public class ProxyVpnService extends VpnService {
 
     private static volatile ProxyVpnService instance;
     private static volatile ParcelFileDescriptor tun;
+    private static volatile MetaTun bridge;
     private static volatile int activePort;
     private static volatile java.util.List<String> activeApps = java.util.Collections.emptyList();
 
@@ -47,7 +50,8 @@ public class ProxyVpnService extends VpnService {
     }
 
     public static boolean isActive(int port) {
-        return port > 0 && tun != null && activePort == port;
+        MetaTun current = bridge;
+        return port > 0 && tun != null && current != null && !current.isClosed() && activePort == port;
     }
 
     static boolean matches(int port, org.json.JSONArray apps) {
@@ -104,6 +108,11 @@ public class ProxyVpnService extends VpnService {
     private static void closeTunLocked() {
         activePort = 0;
         activeApps = java.util.Collections.emptyList();
+        MetaTun currentBridge = bridge;
+        bridge = null;
+        if (currentBridge != null) {
+            currentBridge.close();
+        }
         ParcelFileDescriptor current = tun;
         tun = null;
         if (current != null) {
@@ -129,7 +138,7 @@ public class ProxyVpnService extends VpnService {
             }
             java.util.ArrayList<String> apps = intent.getStringArrayListExtra("apps");
             if (apps == null) apps = new java.util.ArrayList<>();
-            if (tun != null && activePort == port && apps.equals(activeApps)) {
+            if (tun != null && bridge != null && !bridge.isClosed() && activePort == port && apps.equals(activeApps)) {
                 return START_STICKY;
             }
             ParcelFileDescriptor next = establishProxyOnly(port, apps);
@@ -138,10 +147,22 @@ public class ProxyVpnService extends VpnService {
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
+            MetaTun nextBridge;
+            try {
+                nextBridge = new MetaTun(next.getFileDescriptor(), port);
+            } catch (Throwable failed) {
+                try { next.close(); } catch (IOException ignored) {}
+                closeTunLocked();
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            MetaTun oldBridge = bridge;
             ParcelFileDescriptor old = tun;
             activeApps = apps;
             tun = next;
+            bridge = nextBridge;
             activePort = port;
+            if (oldBridge != null) oldBridge.close();
             if (old != null) {
                 try { old.close(); } catch (IOException ignored) {}
             }
@@ -156,9 +177,23 @@ public class ProxyVpnService extends VpnService {
             b.setSession("Relay");
             b.setMtu(1500);
             b.addAddress("10.255.255.2", 32);
-            // Single dummy host route only — no 0.0.0.0/0 capture and no packet tunneling.
-            // Apps read 127.0.0.1:<port> from ConnectivityManager.getDefaultProxy().
+            boolean hasIpv6 = false;
+            try {
+                b.addAddress("fd00:7265:6c61:79::2", 128);
+                hasIpv6 = true;
+            } catch (Throwable ignored) {}
+            // No 0.0.0.0/0 or ::/0 full-device tunnel: general apps use LinkProperties.HttpProxy,
+            // while scoped Meta/Facebook prefixes route into MetaTun for non-proxy-aware messaging.
             b.addRoute("10.255.255.2", 32);
+            for (MetaRoutes.Prefix p : MetaRoutes.IPV4) {
+                b.addRoute(p.address, p.prefixLength);
+            }
+            if (hasIpv6) {
+                for (MetaRoutes.Prefix p : MetaRoutes.IPV6) {
+                    try { b.addRoute(p.address, p.prefixLength); }
+                    catch (Throwable ignored) { /* Skip IPv6 prefix if kernel rejects it. */ }
+                }
+            }
             b.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             b.allowBypass();
             b.allowFamily(OsConstants.AF_INET);

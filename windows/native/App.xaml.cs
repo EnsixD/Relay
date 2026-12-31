@@ -41,7 +41,10 @@ public partial class App : System.Windows.Application
         {
             int proxyPort = (e.Args.Length >= 4 && int.TryParse(e.Args[3], out int pp)) ? pp : 0;
             string? proxyHost = e.Args.Length >= 5 ? e.Args[4] : null;
-            ProxyEngine.RunWinwsHost(parentPid, e.Args[2], proxyPort, proxyHost);
+            int localPort = (e.Args.Length >= 6 && int.TryParse(e.Args[5], out int lp)) ? lp : 0;
+            string mode = e.Args.Length >= 7 ? e.Args[6] : "discord";
+            string? msixCsv = e.Args.Length >= 8 ? e.Args[7] : null;
+            ProxyEngine.RunWinwsHost(parentPid, e.Args[2], proxyPort, proxyHost, localPort, mode, msixCsv);
             Environment.Exit(0);
             return;
         }

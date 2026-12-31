@@ -86,13 +86,19 @@ func handleRedirect(c net.Conn) bool {
 	ip, port := dst.Addr().String(), int(dst.Port())
 	action := route(ip)
 	var reader io.Reader = c
-	if cfg.GameBypass && linuxGame(c.RemoteAddr().(*net.TCPAddr).AddrPort(), dst) {
+	if isMetaAddr(dst.Addr()) {
+		action = "proxy"
+	} else if cfg.GameBypass && linuxGame(c.RemoteAddr().(*net.TCPAddr).AddrPort(), dst) {
 		action = "direct"
 	} else if port == 80 || port == 443 || port == 8080 || port == 8443 {
 		name, replay := webHost(c)
 		reader = replay
-		if name != "" && route(name) == "direct" {
-			action = "direct"
+		if name != "" {
+			if isMetaHost(name) {
+				action = "proxy"
+			} else if route(name) == "direct" {
+				action = "direct"
+			}
 		}
 	}
 	peer, in := dialRoute(ip, port, action)

@@ -24,7 +24,7 @@ final class LocalProxy implements Closeable {
     private final Set<Socket> sockets=ConcurrentHashMap.newKeySet();
     private final Set<Socket> checkSockets=ConcurrentHashMap.newKeySet();
     private final ExecutorService pool=Executors.newCachedThreadPool();
-    private final Semaphore slots=new Semaphore(96);
+    private final Semaphore slots=new Semaphore(256);
     private JSONObject tlsConfig;
     private SSLContext tlsCtx;
     private synchronized SSLContext tlsContext(JSONObject config)throws Exception{
@@ -219,7 +219,7 @@ final class LocalProxy implements Closeable {
         proxy=p;routes=rules;secret=token;
         server=new ServerSocket();
         server.setReuseAddress(true);
-        try{server.bind(new InetSocketAddress(LOCAL,port),96);}
+        try{server.bind(new InetSocketAddress(LOCAL,port),128);}
         catch(IOException e){server.close();pool.shutdownNow();throw e;}
         pool.execute(()->{
             while(!server.isClosed())try{

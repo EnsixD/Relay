@@ -48,8 +48,9 @@ internal static class WindowsRouting
         }
 
         rules.Add(new { action = "direct", regex = new[] { Local } });
-        Add("direct", DirectDomains);
-        Add("direct", ParseDomains(prefs.Direct));
+        Add("proxy", MetaRoutes.MetaDomains);
+        Add("direct", DirectDomains.Where(h => !MetaRoutes.IsMetaHost(h)));
+        Add("direct", ParseDomains(prefs.Direct).Where(h => !MetaRoutes.IsMetaHost(h)));
 
         var pac = $$"""
             var routes = {{JsonSerializer.Serialize(pacRules)}};

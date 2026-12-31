@@ -9,6 +9,6 @@
   <ItemGroup>
     <EmbeddedResource Include="../../direct-domains.json" LogicalName="direct-domains.json" />
     <EmbeddedResource Include="../../local-hosts.txt" LogicalName="local-hosts.txt" />
-    <Compile Include="../native/ProxyEngine.cs;../native/ProxyLease.cs;../native/WindowsRouting.cs" />
+    <Compile Include="../native/ProxyEngine.cs;../native/ProxyLease.cs;../native/WindowsRouting.cs;../native/MetaRoutes.cs;../native/MetaDivert.cs" />
   </ItemGroup>
 </Project>

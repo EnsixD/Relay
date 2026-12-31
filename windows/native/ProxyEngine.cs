@@ -32,6 +32,7 @@ public sealed class RoutingPrefs
     [JsonPropertyName("system")] public bool SystemProxy { get; set; } = true;
     [JsonPropertyName("telegram")] public bool TelegramProxy { get; set; } = true;
     [JsonPropertyName("discordVoice")] public bool DiscordVoice { get; set; } = true;
+    [JsonPropertyName("metaRouting")] public bool MetaRouting { get; set; } = true;
     [JsonPropertyName("bypass")] public bool Bypass { get; set; } = true;
     [JsonPropertyName("selective")] public bool Selective { get; set; } = false;
     [JsonPropertyName("force")] public string Force { get; set; } = "";
@@ -121,6 +122,14 @@ public sealed class ProxyEngine
                 [Path.Combine(local, "Discord", "Update.exe")],
                 [],
                 "assets/logo_discord.png"),
+            new("Facebook", "https://www.facebook.com/",
+                [],
+                ["FACEBOOK.FACEBOOK_"],
+                "assets/logo_facebook.png"),
+            new("Messenger", "https://www.messenger.com/",
+                [Path.Combine(local, "Programs", "Messenger", "Messenger.exe")],
+                ["FACEBOOK.317180B0BB486_", "Facebook.Messenger_"],
+                "assets/logo_messenger.png"),
             new("Firefox", "https://www.mozilla.org/firefox/new/",
                 [Path.Combine(pf, "Mozilla Firefox", "firefox.exe"), Path.Combine(pf86, "Mozilla Firefox", "firefox.exe")],
                 ["Mozilla.Firefox_"],
@@ -140,6 +149,8 @@ public sealed class ProxyEngine
         new("Telegram", "web.telegram.org", "assets/logo_telegram.png"),
         new("Discord", "discord.com/app", "assets/logo_discord.png"),
         new("YouTube", "www.youtube.com", "assets/logo_youtube.png"),
+        new("Facebook", "www.facebook.com", "assets/logo_facebook.png"),
+        new("Messenger", "www.messenger.com", "assets/logo_messenger.png"),
         new("Instagram", "www.instagram.com", "assets/logo_instagram.png"),
         new("Perplexity", "www.perplexity.ai", "assets/logo_perplexity.png"),
         new("Grok", "grok.com", "assets/logo_grok", Mono: true),
@@ -161,6 +172,7 @@ public sealed class ProxyEngine
 
     private volatile Process? _core;
     private Process? _winws;
+    private MetaDivert? _metaDivert;
     private string? _winwsStopFile;
     private string? _winwsTarget;
     private int _port;
@@ -522,7 +534,7 @@ public sealed class ProxyEngine
             sb.AppendLine($"Status: {(ex is null ? "OK" : "FAILED")}");
             if (proxy is not null)
                 sb.AppendLine($"Upstream: scheme={proxy.Scheme} port={proxy.ServerPort} hasCert={!string.IsNullOrEmpty(proxy.Cert)} hasPin={!string.IsNullOrEmpty(proxy.Pin)}");
-            sb.AppendLine($"LocalPort: {port} Selective={_routes.Selective} Bypass={_routes.Bypass} SysProxy={_routes.SystemProxy} Winws={_routes.DiscordVoice} WinwsActive={IsWinwsRunning}");
+            sb.AppendLine($"LocalPort: {port} Selective={_routes.Selective} Bypass={_routes.Bypass} SysProxy={_routes.SystemProxy} Winws={_routes.DiscordVoice} Meta={_routes.MetaRouting} WinwsActive={IsWinwsRunning}");
             if (ok is not null)
                 sb.AppendLine($"Result: ms={ok.Ms}");
             if (ex is not null)
@@ -693,7 +705,7 @@ public sealed class ProxyEngine
                 LastMs = res.Ms;
             }
             WriteDiagnosticLog("SaveAndConnect", proposed, trialPort, null, res);
-            if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, proposed.Server, requireCore: true, waitReady: false));
+            if (_routes.DiscordVoice || _routes.MetaRouting) _ = Task.Run(() => EnsureWinwsStarted(proposed.ServerPort, proposed.Server, requireCore: true, waitReady: false));
             return res;
         }
         catch (Exception ex)
@@ -761,7 +773,7 @@ public sealed class ProxyEngine
                 if (!existingSession) SetSystemProxy(_routes.SystemProxy ? port : null);
             }
             WriteDiagnosticLog("ConnectOrCheck", _proxy, port, null, res);
-            if (_routes.DiscordVoice) _ = Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, proxySnap.Server, requireCore: true, waitReady: false));
+            if (_routes.DiscordVoice || _routes.MetaRouting) _ = Task.Run(() => EnsureWinwsStarted(proxySnap.ServerPort, proxySnap.Server, requireCore: true, waitReady: false));
             return res;
         }
         catch (Exception ex)
@@ -894,7 +906,7 @@ public sealed class ProxyEngine
             }
             if (live && _proxy is not null)
             {
-                wantWinws = _routes.DiscordVoice;
+                wantWinws = _routes.DiscordVoice || _routes.MetaRouting;
                 proxyPort = _proxy.ServerPort;
                 proxyHost = _proxy.Server;
                 if (!wantWinws) StopWinwsUnsafe();
@@ -1006,29 +1018,43 @@ public sealed class ProxyEngine
     private void EnsureWinwsStarted(int proxyPort, string? proxyHost = null, bool requireCore = true, bool waitReady = false)
     {
         var winwsExe = Path.Combine(_winwsDir, "winws2.exe");
-        if (!File.Exists(winwsExe)) return;
+        var divertDll = Path.Combine(_winwsDir, "WinDivert.dll");
+        bool wantDiscord = _routes.DiscordVoice && File.Exists(winwsExe);
+        bool wantMeta = _routes.MetaRouting && File.Exists(divertDll);
+        if (!wantDiscord && !wantMeta) return;
 
         var safeHost = (!string.IsNullOrWhiteSpace(proxyHost) && IPAddress.TryParse(proxyHost.Trim(), out var parsedIp))
             ? parsedIp.ToString()
             : "";
-        var targetKey = $"{safeHost}:{proxyPort}";
 
         bool elevated = IsElevated();
         string? stopFile = null;
         bool restarted = false;
+        int localPort;
+        string mode;
+        string targetKey;
         lock (_gate)
         {
-            if (_shuttingDown || !_routes.DiscordVoice) return;
+            wantDiscord = _routes.DiscordVoice && File.Exists(winwsExe);
+            wantMeta = _routes.MetaRouting && File.Exists(divertDll);
+            if (_shuttingDown || (!wantDiscord && !wantMeta)) return;
             if (requireCore && (_paused || _core is null || _core.HasExited ||
                 _proxy is null || _proxy.Server != proxyHost || _proxy.ServerPort != proxyPort)) return;
-            if (_winws is null && _winwsStopFile is not null && _winwsTarget == targetKey) return;
-            if (_winws is { HasExited: false })
+            localPort = _port;
+            if (wantMeta && localPort is < 1 or > 65535) wantMeta = false;
+            if (!wantDiscord && !wantMeta) return;
+            mode = (wantDiscord, wantMeta) switch { (true, true) => "both", (true, false) => "discord", _ => "meta" };
+            targetKey = $"{safeHost}:{proxyPort}:{localPort}:{mode}";
+
+            if (_winws is null && _metaDivert is null && _winwsStopFile is not null && _winwsTarget == targetKey) return;
+            bool hasLive = _winws is { HasExited: false } || _metaDivert is not null;
+            if (hasLive)
             {
                 if (string.Equals(_winwsTarget, targetKey, StringComparison.Ordinal)) return;
                 StopWinwsUnsafe();
                 restarted = true;
             }
-            else
+            else if (wantDiscord && !wantMeta)
             {
                 try { if (Process.GetProcessesByName("winws2").Length > 0) return; } catch { }
             }
@@ -1042,29 +1068,44 @@ public sealed class ProxyEngine
             }
         }
 
+        string[] metaFamilies = wantMeta ? MetaRoutes.FindMetaMsixFamilies() : [];
+
         lock (_gate)
         {
-            if (_shuttingDown || !_routes.DiscordVoice) return;
+            wantDiscord = _routes.DiscordVoice && File.Exists(winwsExe);
+            wantMeta = _routes.MetaRouting && File.Exists(divertDll) && _port is >= 1 and <= 65535;
+            if (_shuttingDown || (!wantDiscord && !wantMeta)) return;
             if (requireCore && (_paused || _core is null || _core.HasExited ||
                 _proxy is null || _proxy.Server != proxyHost || _proxy.ServerPort != proxyPort)) return;
-            if (_winws is { HasExited: false }) return;
-            try { if (Process.GetProcessesByName("winws2").Length > 0) return; } catch { }
+            if (_winws is { HasExited: false } || _metaDivert is not null) return;
+            localPort = _port;
+            mode = (wantDiscord, wantMeta) switch { (true, true) => "both", (true, false) => "discord", _ => "meta" };
+            targetKey = $"{safeHost}:{proxyPort}:{localPort}:{mode}";
 
             if (elevated)
             {
-                try
+                if (wantMeta)
                 {
-                    var psi = new ProcessStartInfo(winwsExe, BuildWinwsArgs())
-                    {
-                        WorkingDirectory = _winwsDir,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                    };
-                    _winws = Process.Start(psi);
-                    _winwsStopFile = null;
-                    _winwsTarget = targetKey;
+                    MetaRoutes.EnsureStoreLoopbackExempt(metaFamilies);
+                    _metaDivert = MetaDivert.TryStart(_winwsDir, localPort, safeHost, out var metaErr);
+                    if (metaErr is not null) AppendCoreLog("MetaDivert: " + metaErr);
                 }
-                catch { }
+                if (wantDiscord)
+                {
+                    try
+                    {
+                        var psi = new ProcessStartInfo(winwsExe, BuildWinwsArgs())
+                        {
+                            WorkingDirectory = _winwsDir,
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                        };
+                        _winws = Process.Start(psi);
+                    }
+                    catch { }
+                }
+                _winwsStopFile = null;
+                _winwsTarget = targetKey;
                 if (waitReady) Thread.Sleep(500);
                 return;
             }
@@ -1075,14 +1116,15 @@ public sealed class ProxyEngine
             _winwsTarget = targetKey;
         }
 
-        // Launch an invisible elevated Relay helper outside _gate so UAC never blocks the UI thread.
+        // Launch a single invisible elevated Relay helper outside _gate so UAC never blocks the UI thread.
         try
         {
             var selfExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Relay.exe");
-            var hostArg = string.IsNullOrEmpty(safeHost) ? "" : $" \"{safeHost}\"";
+            var hostArg = string.IsNullOrEmpty(safeHost) ? "-" : safeHost;
+            var famArg = metaFamilies.Length == 0 ? "-" : string.Join(',', metaFamilies);
             var psi = new ProcessStartInfo(selfExe)
             {
-                Arguments = $"--winws-host {Environment.ProcessId} \"{stopFile}\" {proxyPort}{hostArg}",
+                Arguments = $"--winws-host {Environment.ProcessId} \"{stopFile}\" {proxyPort} \"{hostArg}\" {localPort} {mode} \"{famArg}\"",
                 WorkingDirectory = AppContext.BaseDirectory,
                 UseShellExecute = true,
                 Verb = "runas",
@@ -1091,7 +1133,7 @@ public sealed class ProxyEngine
             var host = Process.Start(psi);
             lock (_gate)
             {
-                if (_shuttingDown || !_routes.DiscordVoice || _winwsStopFile != stopFile || (requireCore && (_paused || _core is null)))
+                if (_shuttingDown || (!_routes.DiscordVoice && !_routes.MetaRouting) || _winwsStopFile != stopFile || (requireCore && (_paused || _core is null)))
                 {
                     try { if (stopFile is not null) File.WriteAllText(stopFile, "stop"); } catch { }
                     host?.Dispose();
@@ -1099,7 +1141,7 @@ public sealed class ProxyEngine
                 }
                 _winws = host;
             }
-            if (waitReady)
+            if (waitReady && wantDiscord)
             {
                 for (int i = 0; i < 20; i++)
                 {
@@ -1111,7 +1153,7 @@ public sealed class ProxyEngine
         }
         catch (Win32Exception)
         {
-            // User declined UAC prompt — Relay HTTP/HTTPS proxy continues working normally.
+            // User declined UAC prompt — Relay HTTP/HTTPS/PAC proxy continues working normally.
             lock (_gate) { if (_winwsStopFile == stopFile) { _winwsStopFile = null; _winwsTarget = null; } }
         }
         catch
@@ -1128,6 +1170,11 @@ public sealed class ProxyEngine
             _winwsStopFile = null;
         }
         _winwsTarget = null;
+        if (_metaDivert is not null)
+        {
+            try { _metaDivert.Dispose(); } catch { }
+            _metaDivert = null;
+        }
         if (_winws is not null)
         {
             try
@@ -1144,13 +1191,13 @@ public sealed class ProxyEngine
         }
     }
 
-    // Elevated background helper: runs winws2.exe invisibly and terminates it automatically
-    // when Relay exits. Shared driver services belong to the system.
-    public static void RunWinwsHost(int parentPid, string stopFilePath, int proxyPort = 0, string? proxyHost = null)
+    // Elevated background helper: hosts winws2.exe (Discord Voice) and/or MetaDivert (scoped
+    // Meta-only TCP/QUIC bridge) invisibly and tears both down automatically when Relay exits.
+    public static void RunWinwsHost(int parentPid, string stopFilePath, int proxyPort = 0, string? proxyHost = null,
+        int localPort = 0, string mode = "discord", string? msixFamiliesCsv = null)
     {
         var winwsDir = Path.Combine(AppContext.BaseDirectory, "winws");
         var winwsExe = Path.Combine(winwsDir, "winws2.exe");
-        if (!File.Exists(winwsExe)) return;
 
         string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "relay-ai");
         if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(stopFilePath)), dataRoot, StringComparison.OrdinalIgnoreCase) ||
@@ -1167,34 +1214,75 @@ public sealed class ProxyEngine
         }
         catch { parent?.Dispose(); return; }
 
+        if (proxyHost == "-") proxyHost = null;
+        bool wantDiscord = mode is "discord" or "both" or "";
+        bool wantMeta = mode is "meta" or "both";
+
         Process? proc = null;
+        MetaDivert? metaDivert = null;
         try
         {
-            var args = BuildWinwsArgs();
-            var psi = new ProcessStartInfo(winwsExe, args)
-            {
-                WorkingDirectory = winwsDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true,
-            };
-            proc = Process.Start(psi);
-            if (proc is null) return;
             var errLines = new List<string>();
-            proc.ErrorDataReceived += (_, e) =>
+            if (wantMeta && localPort is >= 1 and <= 65535)
             {
-                if (!string.IsNullOrWhiteSpace(e.Data) && errLines.Count < 20)
-                    lock (errLines) errLines.Add(e.Data);
-            };
-            proc.BeginErrorReadLine();
+                var families = new HashSet<string>(MetaRoutes.FindMetaMsixFamilies(), StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(msixFamiliesCsv) && msixFamiliesCsv != "-")
+                {
+                    foreach (var f in msixFamiliesCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        families.Add(f);
+                }
+                MetaRoutes.EnsureStoreLoopbackExempt(families);
+                metaDivert = MetaDivert.TryStart(winwsDir, localPort, proxyHost, out var metaErr);
+                if (metaErr is not null)
+                    lock (errLines) errLines.Add("MetaDivert: " + metaErr);
+            }
 
-            while (!proc.HasExited)
+            if (wantDiscord && File.Exists(winwsExe))
+            {
+                var args = BuildWinwsArgs();
+                var psi = new ProcessStartInfo(winwsExe, args)
+                {
+                    WorkingDirectory = winwsDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                };
+                proc = Process.Start(psi);
+                if (proc is not null)
+                {
+                    proc.ErrorDataReceived += (_, e) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.Data) && errLines.Count < 20)
+                            lock (errLines) errLines.Add(e.Data);
+                    };
+                    proc.BeginErrorReadLine();
+                }
+            }
+
+            if (proc is null && metaDivert is null)
+            {
+                if (errLines.Count > 0)
+                {
+                    try
+                    {
+                        var logDir = Path.GetDirectoryName(stopFilePath);
+                        if (!string.IsNullOrEmpty(logDir))
+                            File.WriteAllLines(Path.Combine(logDir, "winws-last.log"), errLines);
+                    }
+                    catch { }
+                }
+                return;
+            }
+
+            while (true)
             {
                 if (File.Exists(stopFilePath)) break;
                 try { if (parent.HasExited) break; } catch { break; }
+                bool discordDead = proc is null || proc.HasExited;
+                if (discordDead && metaDivert is null) break;
                 Thread.Sleep(200);
             }
-            if (proc.HasExited && errLines.Count > 0)
+            if (errLines.Count > 0)
             {
                 try
                 {
@@ -1208,6 +1296,7 @@ public sealed class ProxyEngine
         catch { }
         finally
         {
+            try { metaDivert?.Dispose(); } catch { }
             try
             {
                 if (proc is { HasExited: false })
@@ -1559,7 +1648,7 @@ public sealed class ProxyEngine
                 psi.ArgumentList.Add($"--proxy-server=http://127.0.0.1:{_port}");
             }
         }
-        else if (usePerAppFlags && item.Title is "Antigravity" or "Antigravity IDE" or "Cursor" or "Claude" or "ChatGPT" or "Codex")
+        else if (usePerAppFlags && item.Title is "Antigravity" or "Antigravity IDE" or "Cursor" or "Claude" or "ChatGPT" or "Codex" or "Facebook" or "Messenger")
         {
             psi.ArgumentList.Add($"--proxy-server=http://127.0.0.1:{_port}");
             psi.ArgumentList.Add("--disable-quic");

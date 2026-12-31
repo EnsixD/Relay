@@ -811,7 +811,7 @@ public partial class MainWindow : Window
                 b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 Add(list,b,10);
             }
-            Explain("Relay   ·   Windows   ·   1.2.2");
+            Explain("Relay   ·   Windows   ·   1.2.3");
             return;
         }
         if (_page == "look")
@@ -871,6 +871,7 @@ public partial class MainWindow : Window
         var sys = Toggle(T("Системный прокси","System proxy"),routes.SystemProxy);
         var tg = Toggle("Telegram",routes.TelegramProxy);
         var discord = Toggle(T("Голосовые каналы Discord","Discord voice"),routes.DiscordVoice);
+        var meta = Toggle(T("Facebook и Messenger (все приложения)","Facebook & Messenger (all apps)"),routes.MetaRouting);
         bool autoStart=ProxyEngine.IsAutoStartEnabled();
         var startup = Toggle(T("Запускать вместе с Windows","Launch on Windows startup"),autoStart);
         var domains=Input(routes.Direct);
@@ -878,8 +879,8 @@ public partial class MainWindow : Window
         if (rules)
         {
             Heading(T("Прямое подключение","Direct connection"));
-            Explain(T("Российские сайты, игры и лаунчеры (Steam, Epic Games, Lesta Games, VK Play) уже открываются напрямую. Укажите дополнительные домены по одному на строке.",
-                "Russian sites, games and launchers (Steam, Epic Games, Lesta Games, VK Play) already connect directly. Add extra domains, one per line."));
+            Explain(T("Российские сайты, игры и лаунчеры (Steam, Epic Games, Lesta Games, VK Play) уже открываются напрямую. Facebook и Messenger всегда идут через прокси. Укажите дополнительные домены по одному на строке.",
+                "Russian sites, games and launchers (Steam, Epic Games, Lesta Games, VK Play) already connect directly. Facebook and Messenger always use the proxy. Add extra domains, one per line."));
             domains.Height=170; domains.AcceptsReturn=true; domains.TextWrapping=TextWrapping.Wrap;
             domains.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
             domains.Padding=new Thickness(12,10,12,10);
@@ -887,7 +888,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            foreach (var item in new[]{sys,tg,discord,startup})
+            foreach (var item in new[]{sys,tg,discord,meta,startup})
                 Add(list,new Border { Background=Surface, CornerRadius=new CornerRadius(11), Padding=new Thickness(14,8,14,8),Child=item },7);
             if (_engine.Port>0) Explain($"127.0.0.1:{_engine.Port}");
         }
@@ -895,7 +896,7 @@ public partial class MainWindow : Window
         var save=ActionButton(T("Применить","Apply"),async ()=>
         {
             var next=new RoutingPrefs { SystemProxy=sys.IsChecked==true, TelegramProxy=tg.IsChecked==true,
-                DiscordVoice=discord.IsChecked==true, Direct=domains.Text };
+                DiscordVoice=discord.IsChecked==true, MetaRouting=meta.IsChecked==true, Direct=domains.Text };
             bool launch=startup.IsChecked==true;
             hint.Text=T("Сохраняем…","Saving…");
             list.IsEnabled=false;

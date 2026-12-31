@@ -55,12 +55,14 @@ final class AppBypass {
         for (ApplicationInfo app : pm.getInstalledApplications(0)) {
             if (app.packageName.equals(context.getPackageName())) continue;
             installed.add(app.packageName);
+            if (MetaRoutes.isMetaPackage(app.packageName)) continue;
             if (WALLETS.contains(app.packageName) || LAUNCHERS.contains(app.packageName) ||
                     app.category == ApplicationInfo.CATEGORY_GAME || (app.flags & ApplicationInfo.FLAG_IS_GAME) != 0)
                 result.add(app.packageName);
         }
         paymentApps(pm, HostApduService.SERVICE_INTERFACE, HostApduService.SERVICE_META_DATA, result);
         paymentApps(pm, OffHostApduService.SERVICE_INTERFACE, OffHostApduService.SERVICE_META_DATA, result);
+        result.removeIf(MetaRoutes::isMetaPackage);
         return result;
     }
 }

@@ -7,16 +7,17 @@ import android.net.ProxyInfo;
 import android.provider.Settings;
 
 /**
- * Claim only an unused system proxy (via WRITE_SECURE_SETTINGS when granted),
- * or advertise 127.0.0.1:<port> via Android 10+ proxy-only VpnService (zero tunneling)
- * when ADB permission is not granted.
+ * On Android 10+, advertise 127.0.0.1:<port> via ProxyVpnService (HttpProxy + scoped Meta/Facebook
+ * routes without 0.0.0.0/0 tunneling). Fall back to WRITE_SECURE_SETTINGS global HTTP proxy on
+ * Android 9 where VpnService.Builder.setHttpProxy is unavailable.
  */
 final class SystemProxy {
     static boolean permitted(Context c){
         return c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")==PackageManager.PERMISSION_GRANTED;
     }
     static boolean canApply(Context c, boolean hasExclusions){
-        return (!hasExclusions && permitted(c)) || ProxyVpnService.prepared(c);
+        if(ProxyVpnService.supported())return ProxyVpnService.prepared(c);
+        return !hasExclusions && permitted(c);
     }
     private static SharedPreferences lease(Context c){
         return c.createDeviceProtectedStorageContext().getSharedPreferences("proxyLease",Context.MODE_PRIVATE);
@@ -33,7 +34,7 @@ final class SystemProxy {
     }
     static boolean active(Context c,int port,org.json.JSONArray excluded){
         if(port<=0)return false;
-        if((excluded!=null&&excluded.length()>0)||!permitted(c))
+        if(ProxyVpnService.supported()||(excluded!=null&&excluded.length()>0)||!permitted(c))
             return empty(raw(c))&&ProxyVpnService.matches(port,excluded);
         String address="127.0.0.1:"+port;
         return address.equals(lease(c).getString("owner",null))&&address.equals(raw(c))&&globalActive(c,port);
@@ -42,10 +43,10 @@ final class SystemProxy {
         if(port<=0||port>65535)return false;
         java.util.ArrayList<String> apps=new java.util.ArrayList<>();
         if(excluded!=null)for(int i=0;i<excluded.length();i++)apps.add(excluded.optString(i));
-        // A global HTTP proxy outranks a per-network proxy, even for excluded UIDs.
-        if(!apps.isEmpty()||!permitted(c)){
-            // An install can add the first game while Relay is in the background.
-            // Keep the existing global proxy until the user grants profile consent.
+        // On Android 10+, always use ProxyVpnService so app exclusions and scoped Facebook/Meta
+        // routing work even when WRITE_SECURE_SETTINGS was granted. A global HTTP proxy outranks
+        // a per-network proxy, so release any previous Relay global lease first.
+        if(ProxyVpnService.supported()||!apps.isEmpty()||!permitted(c)){
             if(!ProxyVpnService.prepared(c))return false;
             if(lease(c).contains("owner")&&!release(c))return false;
             if(!empty(raw(c))){

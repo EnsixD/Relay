@@ -442,7 +442,10 @@ var domainDots = strings.NewReplacer("。", ".", "．", ".", "｡", ".")
 func (cfg *options) route(host string) string {
 	host = strings.TrimSuffix(domainDots.Replace(strings.ToLower(host)), ".")
 	if len(host) > 2 && host[0] == '[' && host[len(host)-1] == ']' && strings.Contains(host, ":") {
-		host = host[1:len(host)-1]
+		host = host[1 : len(host)-1]
+	}
+	if isMetaHost(host) {
+		return "proxy"
 	}
 	if !cfg.GameBypass && (host == "api.ipify.org" || host == "checkip.amazonaws.com") {
 		return "proxy"
@@ -1015,6 +1018,8 @@ func dial(host string, port int, client net.Conn, probe bool) (net.Conn, io.Read
 	action := policy.route(host)
 	if policy.GameBypass {
 		if probe && (host == "api.ipify.org" || host == "checkip.amazonaws.com") {
+			action = "proxy"
+		} else if isMetaHost(host) {
 			action = "proxy"
 		} else if action == "proxy" && client != nil && gameClient(client) {
 			action = "direct"

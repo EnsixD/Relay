@@ -1,9 +1,9 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.2/Relay-Setup-1.2.2.exe"><b>Windows</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.2/Relay-1.2.2-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.2/relay-ai-1.2.2-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.3/Relay-Setup-1.2.3.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.3/Relay-1.2.3-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.3/relay-ai-1.2.3-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
   <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
 </p>
 
@@ -29,9 +29,11 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.2.2.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.2.3.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
 
 Relay sets the Windows system proxy, PAC and user proxy environment while connected. This lets compatible apps and CLI backends start from Explorer or a new terminal. Fully restart Codex, Antigravity and other apps after switching connections if they cache their environment. On disconnect Relay restores values it still owns.
+
+For **Facebook and Messenger**, Relay keeps all Meta domains and verified Meta IP ranges on the proxy at all times (never bypassed by game rules or exclusions). With **Settings → Connection → Facebook & Messenger (all apps)** enabled (on by default), the elevated WinDivert helper also grants AppContainer loopback exemption to installed Microsoft Store Facebook/Messenger apps and intercepts raw outbound Meta TCP and QUIC UDP 443 traffic (no full-device tunnel) so native messaging always routes through Relay.
 
 Windows and Arch Linux check the client process, known game directories and local game SDK files when the client socket is identifiable. All three builds share the exclusions in `direct-domains.json`.
 
@@ -42,17 +44,17 @@ Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the
 Download the Arch package from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-sudo pacman -U relay-ai-1.2.2-1-x86_64.pkg.tar.zst
+sudo pacman -U relay-ai-1.2.3-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from the application menu or run `relay-ai`. Enable **Settings → Connection → TCP redirection** in the Arch package to cover new TCP connections from open apps that ignore desktop settings. This requires nftables and polkit. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
 
 ### Android · 9 and newer
 
-Install the signed APK over the previous version. Android 10+ can advertise the local proxy through a system profile without routing internet packets through a tunnel. Apps that ignore the Android proxy are unaffected. Android 9 requires the optional ADB permission.
+Install the signed APK over the previous version. Android 10+ uses a local proxy profile (`setHttpProxy`) paired with scoped Meta-only routing (verified Meta IPv4/IPv6 ranges + QUIC UDP 443 fallback, with no `0.0.0.0/0` full-device tunnel) so both proxy-aware apps and native Facebook/Messenger messaging always work through Relay. Android 9 requires the optional ADB permission.
 
 ```sh
-adb install -r Relay-1.2.2-android.apk
+adb install -r Relay-1.2.3-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
@@ -83,7 +85,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 ### Linux behavior
 
 - **System proxy** applies Relay to GNOME, KDE and Firefox, fills unset systemd user proxy variables and maintains the Fish shell hook. New processes can inherit the proxy. Restart apps that cache the environment after connecting or disconnecting.
-- **TCP redirection** uses a temporary nftables table scoped to the current user. This mode avoids adding static proxy environment variables. A separate systemd slice keeps Relay connections outside the redirect. It leaves local networks, TCP port 53 and UDP (including QUIC) alone. Existing direct streams keep their original path. Disconnect closes Relay streams and removes the redirect.
+- **TCP redirection** uses a temporary nftables table scoped to the current user. This mode avoids adding static proxy environment variables. A separate systemd slice keeps Relay connections outside the redirect. It leaves local networks, TCP port 53 and non-Meta UDP alone, while rejecting UDP 443 exclusively for verified Meta IPv4/IPv6 prefixes (`icmpx port-unreachable`) so Facebook and Messenger QUIC traffic immediately falls back to proxied TCP. Existing direct streams keep their original path. Disconnect closes Relay streams and removes the redirect.
 - **Apps & Terminal** auto-detects installed desktop clients (including `/opt` and Flatpak) and terminal CLI tools (`Codex CLI`, `Claude Code`, `Antigravity CLI`, `Gemini CLI`) live and launches them directly with the local proxy. **Telegram** receives the local SOCKS5 link when **Telegram** is enabled in **Settings → Connection**.
 - **Web** opens chosen services or any custom URL in Firefox (falling back to `xdg-open`). Closing the window leaves the supervised `relay-net` core and tray icon running.
 - **Discord Voice (zapret)** is an optional UDP bypass in **Settings → Connection** when `nfqws`/`nfqws2` and `nftables` are installed.
@@ -94,7 +96,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Routing
 
-Relay sends compatible traffic through the proxy by default. Russian domain zones, listed Russian services, game and launcher domains, and your own exclusions go direct. Add extra domains in **Settings → Rules** on desktop or **Settings → Routing → Websites** on Android. Subdomains are included. No external routing profile is needed. A shared suffix list and local-address rules cover all three clients. Only full domain labels match. Steam, Epic Games, VK Play and Lesta Games are among the game exclusions. Unknown domains use the proxy. Encrypted or missing server names can limit domain detection for redirected connections.
+Relay sends compatible traffic through the proxy by default. Russian domain zones, listed Russian services, game and launcher domains, and your own exclusions go direct. Facebook and Messenger domains and verified Meta IP ranges always route through the proxy and are never bypassed by game rules. Add extra domains in **Settings → Rules** on desktop or **Settings → Routing → Websites** on Android. Subdomains are included. No external routing profile is needed. A shared suffix list and local-address rules cover all three clients. Only full domain labels match. Steam, Epic Games, VK Play and Lesta Games are among the game exclusions. Unknown domains use the proxy. Encrypted or missing server names can limit domain detection for redirected connections.
 
 ### Your own VPS · Linux only
 

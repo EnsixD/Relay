@@ -62,9 +62,12 @@ class RoutingTests(unittest.TestCase):
             'proxy': ['notsteamcommunity.com', 'another.akamaihd.net', 'vk.com.example.org', 'tanki.su.example',
                       'notlesta.games', 'notvkplay.live', 'lesta.games.example', 'ya.ru.example', 'api.openai.com',
                       'yandex.cloud.example', 'notriotcdn.net', 'example。org', 'other.akamaized.net', 'googleapis.com',
-                      '1.1.1.1', '2606:4700:4700::1111', 'example.org', 'static.unknown.example']
+                      '1.1.1.1', '2606:4700:4700::1111', 'example.org', 'static.unknown.example',
+                      'www.facebook.com', 'edge-chat.facebook.com', 'chat-e2ee-mini.facebook.com',
+                      'www.messenger.com', 'static.xx.fbcdn.net', 'lookaside.fbsbx.com',
+                      '57.144.244.1', '157.240.0.6', '2a03:2880:f11c:8083:face:b00c:0:25de']
         }
-        config = r.config(None, 41321, {'direct': 'mine.example'})
+        config = r.config(None, 41321, {'direct': 'mine.example, facebook.com, fbcdn.net'})
         hosts = cases['direct'] + cases['proxy']
         expected = [action for action, names in cases.items() for _ in names]
         result = sp.check_output([r.HERE / 'relay-net', 'test', *hosts], input=json.dumps(config), text=True)
@@ -84,8 +87,29 @@ class RoutingTests(unittest.TestCase):
         names = policy['rules'][0]['suffix']
         for name in ('example.net', 'vk.com', 'ru', 'xn--p1ai', 'steamcommunity.com', 'epicgames.com'):
             self.assertIn(name, names)
-        for name in ('chatgpt.com', 'antigravity.google', 'googleapis.com'):
+        for name in ('chatgpt.com', 'antigravity.google', 'googleapis.com', 'facebook.com', 'messenger.com'):
             self.assertNotIn(name, names)
+
+    def test_tcp_redirect_meta_quic_rules(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('tcp_redirect', r.HERE / 'packaging/tcp_redirect.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        nft = mod.rules(1000, 41321, 'user.slice/user-1000.slice/user@1000.service/relayai.slice')
+        self.assertIn('flags owner;', nft)
+        self.assertIn('set meta_v4 {', nft)
+        self.assertIn('set meta_v6 {', nft)
+        self.assertIn('flags interval;', nft)
+        self.assertIn('auto-merge;', nft)
+        self.assertIn('chain meta_quic {', nft)
+        self.assertIn('meta l4proto != udp return', nft)
+        self.assertIn('udp dport != 443 return', nft)
+        self.assertIn('ip daddr @meta_v4 reject with icmpx type port-unreachable', nft)
+        self.assertIn('ip6 daddr @meta_v6 reject with icmpx type port-unreachable', nft)
+        self.assertEqual(len(mod.META_IPV4), 25)
+        self.assertEqual(len(mod.META_IPV6), 4)
+        self.assertIn('57.144.0.0/14', nft)
+        self.assertIn('2a03:2880::/29', nft)
 
 
 class Test(unittest.TestCase):

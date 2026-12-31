@@ -93,6 +93,8 @@ WEB = {
     'webtelegram': ('Telegram', 'web.telegram.org'),
     'webdiscord': ('Discord', 'discord.com/app'),
     'youtube': ('YouTube', 'www.youtube.com'),
+    'facebook': ('Facebook', 'www.facebook.com'),
+    'messenger': ('Messenger', 'www.messenger.com'),
     'instagram': ('Instagram', 'www.instagram.com'),
     'perplexity': ('Perplexity', 'www.perplexity.ai'),
     'grok': ('Grok', 'grok.com'),
@@ -105,6 +107,32 @@ PROBE = 'http://api.ipify.org/'
 
 DIRECT = json.loads((HERE / 'direct-domains.json').read_text(encoding='utf-8'))
 LOCAL_HOSTS = (HERE / 'local-hosts.txt').read_text(encoding='ascii').strip()
+META_DOMAINS = (
+    'facebook.com',
+    'messenger.com',
+    'fbcdn.net',
+    'fbsbx.com',
+    'fb.com',
+    'fb.me',
+    'facebook.net',
+    'meta.com',
+    'm.me',
+    'tfbnw.net',
+    'workplace.com',
+    'accountkit.com',
+)
+_META_DOMAIN_SET = frozenset(META_DOMAINS)
+
+
+def _is_meta_domain(name):
+    host = (name or '').strip().lower().strip('.')
+    while host:
+        if host in _META_DOMAIN_SET:
+            return True
+        if '.' not in host:
+            break
+        host = host.split('.', 1)[1]
+    return False
 
 DEFAULTS = dict(
     system=True,
@@ -445,14 +473,17 @@ def free_port():
 
 def config(proxy, port, pref=None):
     pref = pref or preferences()
-    bypass = DIRECT + domains(pref['direct'])
+    bypass = [name for name in (DIRECT + domains(pref['direct'])) if not _is_meta_domain(name)]
     bypass += [name.encode('ascii').decode('idna') for name in bypass if 'xn--' in name]
     rules = [dict(suffix=bypass, regex=[LOCAL_HOSTS], action='direct')]
     pac = (
+        'var meta=' + json.dumps(dict.fromkeys(META_DOMAINS, 1), separators=(',', ':')) + ';'
         'var direct=' + json.dumps(dict.fromkeys(bypass, 1), separators=(',', ':')) + ';'
         'function FindProxyForURL(url,host) {'
         r'host=host.toLowerCase().replace(/[\u3002\uff0e\uff61]/g,".").replace(/^\[|\]$|[.]$/g,"");'
         'if(/' + LOCAL_HOSTS + '/.test(host))return "DIRECT";'
+        'var cur=host;while(cur){if(Object.prototype.hasOwnProperty.call(meta,cur))return "PROXY 127.0.0.1:' + str(port) + '";'
+        'var mp=cur.indexOf(".");if(mp<0)break;cur=cur.substring(mp+1);}'
         'while(host){if(Object.prototype.hasOwnProperty.call(direct,host))return "DIRECT";'
         'var pos=host.indexOf(".");if(pos<0)break;host=host.substring(pos+1);}'
         'return "PROXY 127.0.0.1:' + str(port) + '";}'

@@ -104,7 +104,7 @@ Process Start(string mode, IEnumerable<string> names)
 }
 
 var prefs = new RoutingPrefs {
-    Direct = "https://example.net/path, *.force.localtest, пример.com",
+    Direct = "https://example.net/path, *.force.localtest, пример.com, facebook.com, fbcdn.net",
     Force = "tanki.su, steamcommunity.com, ya.ru, force.localtest, force.test, warface.com"
 };
 var upstream = new ProxyConfig("http", "127.0.0.1", 1, "", "");
@@ -139,7 +139,9 @@ try
         foreach (var host in direct) cases.Add(host, false);
         foreach (var host in russian) cases.Add(host, false);
         foreach (var host in rest) cases.Add(host, true);
-        foreach (var host in new[] {"force.test", "abc.force.test", "www.youtube.com", "chatgpt.com", "auth.openai.com", "api.openai.com", "antigravity.google", "daily-cloudcode-pa.googleapis.com"}) cases.Add(host, true);
+        foreach (var host in new[] {"force.test", "abc.force.test", "www.youtube.com", "chatgpt.com", "auth.openai.com", "api.openai.com", "antigravity.google", "daily-cloudcode-pa.googleapis.com",
+                                    "www.facebook.com", "edge-chat.facebook.com", "chat-e2ee-mini.facebook.com", "www.messenger.com", "static.xx.fbcdn.net", "lookaside.fbsbx.com",
+                                    "57.144.244.1", "157.240.0.6", "2a03:2880:f11c:8083:face:b00c:0:25de"}) cases.Add(host, true);
 
         using var test = Start("test", cases.Keys);
         test.StandardInput.WriteLine(config);
@@ -160,6 +162,269 @@ finally
 {
     core.StandardInput.Close();
     if (!core.WaitForExit(3000)) core.Kill();
+}
+
+// Verify MetaRoutes, WinDivert 2.2 ABI/filter compilation, and full MetaPacketBridge TCP/QUIC state machine.
+if (Marshal.SizeOf<MetaDivert.WinDivertAddress>() != 80)
+    throw new Exception("WinDivertAddress ABI size mismatch: " + Marshal.SizeOf<MetaDivert.WinDivertAddress>());
+var winwsDir = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(exe)!, "winws"));
+if (!Directory.Exists(winwsDir))
+    winwsDir = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(exe)!, "..", "winws"));
+if (OperatingSystem.IsWindows() && File.Exists(Path.Combine(winwsDir, "WinDivert.dll")))
+{
+    string flt = MetaRoutes.BuildWinDivertFilter("192.0.2.10");
+    if (!MetaDivert.VerifyFilterCompiles(winwsDir, flt))
+        throw new Exception("WinDivert filter failed to compile");
+    Console.WriteLine($"PASS WinDivert 2.2 ABI (80 B) & Meta filter compile ({flt.Length} chars)");
+}
+MetaBridgeChecks.RunAll();
+Console.WriteLine("PASS MetaPacketBridge (split PQ SNI, port 5222, IPv6, ICMPv4/v6 QUIC fallback, stateless RST)");
+
+static class MetaBridgeChecks
+{
+    public static void RunAll()
+    {
+        if (!MetaRoutes.IsMetaHost("edge-chat.facebook.com") || !MetaRoutes.IsMetaHost("57.144.244.1") ||
+            !MetaRoutes.IsMetaHost("2a03:2880:f11c:8083:face:b00c:0:25de") ||
+            MetaRoutes.IsMetaHost("vk.com") || MetaRoutes.IsMetaHost("1.1.1.1"))
+            throw new Exception("MetaRoutes prefix/domain mismatch");
+
+        using var mockProxy = new TcpListener(IPAddress.Loopback, 0);
+        mockProxy.Start();
+        int mockPort = ((IPEndPoint)mockProxy.LocalEndpoint).Port;
+        var connectTargets = new System.Collections.Concurrent.ConcurrentBag<string>();
+        using var cts = new CancellationTokenSource();
+        var acceptTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await mockProxy.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+                _ = Task.Run(async () =>
+                {
+                    using (client)
+                    {
+                        client.NoDelay = true;
+                        var stream = client.GetStream();
+                        var hdr = new List<byte>();
+                        var b = new byte[1];
+                        while (hdr.Count < 4096)
+                        {
+                            int r = await stream.ReadAsync(b);
+                            if (r <= 0) return;
+                            hdr.Add(b[0]);
+                            int c = hdr.Count;
+                            if (c >= 4 && hdr[c - 4] == '\r' && hdr[c - 3] == '\n' && hdr[c - 2] == '\r' && hdr[c - 1] == '\n')
+                                break;
+                        }
+                        var firstLine = Encoding.ASCII.GetString(hdr.ToArray()).Split('\r')[0];
+                        var parts = firstLine.Split(' ');
+                        if (parts.Length >= 2 && parts[0] == "CONNECT") connectTargets.Add(parts[1]);
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n"));
+                        var buf = new byte[8192];
+                        while (true)
+                        {
+                            int n = await stream.ReadAsync(buf);
+                            if (n <= 0) break;
+                            await stream.WriteAsync(buf.AsMemory(0, n));
+                        }
+                    }
+                });
+            }
+        });
+
+        var inbox = new System.Collections.Concurrent.BlockingCollection<byte[]>();
+        using var bridge = new MetaPacketBridge(mockPort, (pkt, len, _, _, _) =>
+        {
+            var copy = new byte[len];
+            Buffer.BlockCopy(pkt, 0, copy, 0, len);
+            inbox.Add(copy);
+        });
+
+        byte[] clientV4 = [192, 168, 1, 50];
+        byte[] metaV4 = [57, 144, 244, 1];
+        byte[] clientV6 = IPAddress.Parse("2001:db8::1").GetAddressBytes();
+        byte[] metaV6 = IPAddress.Parse("2a03:2880:f11c:8083:face:b00c:0:25de").GetAddressBytes();
+
+        // 1. IPv4 UDP 443 QUIC -> ICMPv4 Type 3 Code 3 Port Unreachable
+        bridge.HandleOutbound(BuildUdpV4(clientV4, 51000, metaV4, 443, new byte[20]), 1, 0);
+        if (!inbox.TryTake(out var icmp4, 1000) || (icmp4[0] >> 4) != 4 || icmp4[9] != 1 || icmp4[20] != 3 || icmp4[21] != 3)
+            throw new Exception("Missing ICMPv4 Port Unreachable for QUIC");
+
+        // 2. IPv6 UDP 443 QUIC -> ICMPv6 Type 1 Code 4 Port Unreachable
+        bridge.HandleOutbound(BuildUdpV6(clientV6, 51001, metaV6, 443, new byte[20]), 1, 0);
+        if (!inbox.TryTake(out var icmp6, 1000) || (icmp6[0] >> 4) != 6 || icmp6[6] != 58 || icmp6[40] != 1 || icmp6[41] != 4)
+            throw new Exception("Missing ICMPv6 Port Unreachable for QUIC");
+
+        // 3. Stateless RST on stale non-SYN packet
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51002, metaV4, 443, 1000, 2000, 0x10, []), 1, 0);
+        if (!inbox.TryTake(out var rst, 1000) || (rst[33] & 0x04) == 0)
+            throw new Exception("Missing stateless RST");
+
+        // 4. Split 1700-byte PQ TLS ClientHello SNI ("edge-mqtt.facebook.com") -> CONNECT by SNI + echo
+        byte[] ch = BuildClientHello("edge-mqtt.facebook.com", 1700);
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51003, metaV4, 443, 5000, 0, 0x02, []), 1, 0);
+        if (!inbox.TryTake(out var synAck, 1500) || (synAck[33] & 0x12) != 0x12)
+            throw new Exception("Missing SYN-ACK");
+        uint srvSeq = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(synAck.AsSpan(24, 4)) + 1;
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51003, metaV4, 443, 5001, srvSeq, 0x10, []), 1, 0);
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51003, metaV4, 443, 5001, srvSeq, 0x18, ch[..1000]), 1, 0);
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51003, metaV4, 443, 6001, srvSeq, 0x18, ch[1000..]), 1, 0);
+        var echoed = CollectEcho(inbox, bridge, clientV4, 51003, metaV4, 443, 5001 + (uint)ch.Length, ch.Length, false);
+        if (!echoed.SequenceEqual(ch)) throw new Exception("Split PQ ClientHello echo mismatch");
+        if (!connectTargets.Contains("edge-mqtt.facebook.com:443"))
+            throw new Exception("Expected CONNECT edge-mqtt.facebook.com:443, got: " + string.Join(", ", connectTargets));
+
+        // 5. Port 5222 (Meta Noise/MQTT) piggybacked on 3rd ACK -> CONNECT 57.144.244.1:5222
+        byte[] noise = Encoding.ASCII.GetBytes("META-NOISE-HELLO-5222");
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51004, metaV4, 5222, 9000, 0, 0x02, []), 1, 0);
+        if (!inbox.TryTake(out var sa2, 1500) || (sa2[33] & 0x12) != 0x12)
+            throw new Exception("Missing SYN-ACK for 5222");
+        uint srvSeq2 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(sa2.AsSpan(24, 4)) + 1;
+        bridge.HandleOutbound(BuildTcpV4(clientV4, 51004, metaV4, 5222, 9001, srvSeq2, 0x18, noise), 1, 0);
+        var echoed2 = CollectEcho(inbox, bridge, clientV4, 51004, metaV4, 5222, 9001 + (uint)noise.Length, noise.Length, false);
+        if (!echoed2.SequenceEqual(noise)) throw new Exception("Port 5222 echo mismatch");
+        if (!connectTargets.Contains("57.144.244.1:5222"))
+            throw new Exception("Expected CONNECT 57.144.244.1:5222");
+
+        // 6. IPv6 TCP to Meta IPv6
+        byte[] v6Data = Encoding.ASCII.GetBytes("META-IPV6-PING");
+        bridge.HandleOutbound(BuildTcpV6(clientV6, 51005, metaV6, 5222, 7000, 0, 0x02, []), 1, 0);
+        if (!inbox.TryTake(out var sa3, 1500) || (sa3[53] & 0x12) != 0x12)
+            throw new Exception("Missing IPv6 SYN-ACK");
+        uint srvSeq3 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(sa3.AsSpan(44, 4)) + 1;
+        bridge.HandleOutbound(BuildTcpV6(clientV6, 51005, metaV6, 5222, 7001, srvSeq3, 0x18, v6Data), 1, 0);
+        var echoed3 = CollectEcho(inbox, bridge, clientV6, 51005, metaV6, 5222, 7001 + (uint)v6Data.Length, v6Data.Length, true);
+        if (!echoed3.SequenceEqual(v6Data)) throw new Exception("IPv6 TCP echo mismatch");
+
+        cts.Cancel();
+        mockProxy.Stop();
+        try { acceptTask.Wait(500); } catch { }
+    }
+
+    private static byte[] CollectEcho(System.Collections.Concurrent.BlockingCollection<byte[]> inbox, MetaPacketBridge bridge,
+        byte[] srcIp, int srcPort, byte[] dstIp, int dstPort, uint cliNextSeq, int wantLen, bool v6)
+    {
+        var got = new MemoryStream();
+        var deadline = Environment.TickCount64 + 4000;
+        while (got.Length < wantLen && Environment.TickCount64 < deadline)
+        {
+            if (!inbox.TryTake(out var pkt, 200)) continue;
+            int ipLen = v6 ? 40 : (pkt[0] & 0x0F) * 4;
+            int tcpOff = ((pkt[ipLen + 12] >> 4) & 0x0F) * 4;
+            int dataLen = pkt.Length - ipLen - tcpOff;
+            if (dataLen > 0)
+            {
+                got.Write(pkt, ipLen + tcpOff, dataLen);
+                uint seq = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(pkt.AsSpan(ipLen + 4, 4)) + (uint)dataLen;
+                var ack = v6
+                    ? BuildTcpV6(srcIp, srcPort, dstIp, dstPort, cliNextSeq, seq, 0x10, [])
+                    : BuildTcpV4(srcIp, srcPort, dstIp, dstPort, cliNextSeq, seq, 0x10, []);
+                bridge.HandleOutbound(ack, 1, 0);
+            }
+        }
+        return got.ToArray();
+    }
+
+    private static byte[] BuildClientHello(string sni, int totalTarget)
+    {
+        byte[] host = Encoding.ASCII.GetBytes(sni);
+        using var ext = new MemoryStream();
+        int padLen = Math.Max(100, totalTarget - 120 - host.Length);
+        // Padding extension (21) before SNI to simulate post-quantum keyshare pushing SNI past 1400 B
+        ext.Write([0x00, 0x15, (byte)(padLen >> 8), (byte)(padLen & 0xFF)]);
+        ext.Write(new byte[padLen]);
+        // SNI extension (0)
+        int sniListLen = 3 + host.Length;
+        int sniExtLen = 2 + sniListLen;
+        ext.Write([0x00, 0x00, (byte)(sniExtLen >> 8), (byte)(sniExtLen & 0xFF), (byte)(sniListLen >> 8), (byte)(sniListLen & 0xFF), 0x00, (byte)(host.Length >> 8), (byte)(host.Length & 0xFF)]);
+        ext.Write(host);
+        byte[] exts = ext.ToArray();
+        using var hs = new MemoryStream();
+        hs.Write([0x03, 0x03]); // TLS 1.2
+        hs.Write(new byte[32]); // random
+        hs.WriteByte(0); // sid
+        hs.Write([0x00, 0x02, 0x13, 0x01]); // cipher suite
+        hs.Write([0x01, 0x00]); // compression
+        hs.Write([(byte)(exts.Length >> 8), (byte)(exts.Length & 0xFF)]);
+        hs.Write(exts);
+        byte[] body = hs.ToArray();
+        var rec = new byte[5 + 4 + body.Length];
+        int recLen = 4 + body.Length;
+        rec[0] = 0x16; rec[1] = 0x03; rec[2] = 0x01;
+        rec[3] = (byte)(recLen >> 8); rec[4] = (byte)(recLen & 0xFF);
+        rec[5] = 0x01;
+        rec[6] = (byte)(body.Length >> 16); rec[7] = (byte)(body.Length >> 8); rec[8] = (byte)(body.Length & 0xFF);
+        Buffer.BlockCopy(body, 0, rec, 9, body.Length);
+        return rec;
+    }
+
+    private static byte[] BuildUdpV4(byte[] src, int sp, byte[] dst, int dp, byte[] payload)
+    {
+        int len = 28 + payload.Length;
+        var p = new byte[len];
+        p[0] = 0x45;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(2, 2), (ushort)len);
+        p[8] = 64; p[9] = 17;
+        src.CopyTo(p, 12); dst.CopyTo(p, 16);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(20, 2), (ushort)sp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(22, 2), (ushort)dp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(24, 2), (ushort)(8 + payload.Length));
+        payload.CopyTo(p, 28);
+        return p;
+    }
+
+    private static byte[] BuildUdpV6(byte[] src, int sp, byte[] dst, int dp, byte[] payload)
+    {
+        int plen = 8 + payload.Length;
+        var p = new byte[40 + plen];
+        p[0] = 0x60;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(4, 2), (ushort)plen);
+        p[6] = 17; p[7] = 64;
+        src.CopyTo(p, 8); dst.CopyTo(p, 24);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(40, 2), (ushort)sp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(42, 2), (ushort)dp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(44, 2), (ushort)plen);
+        payload.CopyTo(p, 48);
+        return p;
+    }
+
+    private static byte[] BuildTcpV4(byte[] src, int sp, byte[] dst, int dp, uint seq, uint ack, byte flags, byte[] payload)
+    {
+        int len = 40 + payload.Length;
+        var p = new byte[len];
+        p[0] = 0x45;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(2, 2), (ushort)len);
+        p[8] = 64; p[9] = 6;
+        src.CopyTo(p, 12); dst.CopyTo(p, 16);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(20, 2), (ushort)sp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(22, 2), (ushort)dp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(p.AsSpan(24, 4), seq);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(p.AsSpan(28, 4), ack);
+        p[32] = 0x50; p[33] = flags;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(34, 2), 65535);
+        payload.CopyTo(p, 40);
+        return p;
+    }
+
+    private static byte[] BuildTcpV6(byte[] src, int sp, byte[] dst, int dp, uint seq, uint ack, byte flags, byte[] payload)
+    {
+        int plen = 20 + payload.Length;
+        var p = new byte[40 + plen];
+        p[0] = 0x60;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(4, 2), (ushort)plen);
+        p[6] = 6; p[7] = 64;
+        src.CopyTo(p, 8); dst.CopyTo(p, 24);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(40, 2), (ushort)sp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(42, 2), (ushort)dp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(p.AsSpan(44, 4), seq);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(p.AsSpan(48, 4), ack);
+        p[52] = 0x50; p[53] = flags;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(54, 2), 65535);
+        payload.CopyTo(p, 60);
+        return p;
+    }
 }
 
 static class Pac

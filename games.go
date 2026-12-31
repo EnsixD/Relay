@@ -11,8 +11,9 @@ import (
 func nonGame(name string) bool {
 	switch name {
 	case "chrome", "chrome.exe", "chrome_proxy.exe", "chromium", "chromium.exe", "firefox", "firefox.exe",
-		"msedge.exe", "opera.exe", "brave.exe", "browser.exe", "vivaldi.exe", "discord", "discord.exe",
-		"telegram", "telegram.exe", "telegram-desktop", "code", "code.exe", "curl", "curl.exe":
+		"msedge.exe", "msedgewebview2.exe", "opera.exe", "brave.exe", "browser.exe", "vivaldi.exe", "discord", "discord.exe",
+		"telegram", "telegram.exe", "telegram-desktop", "facebook", "facebook.exe", "messenger", "messenger.exe",
+		"caprine", "caprine.exe", "ferdium", "ferdium.exe", "code", "code.exe", "curl", "curl.exe":
 		return true
 	}
 	return false

@@ -24,6 +24,8 @@ val services = listOf(
     Service("Discord","discord.com/app","com.discord",R.drawable.logo_discord),
     Service("YouTube","www.youtube.com","com.google.android.youtube",R.drawable.logo_youtube),
     Service("Instagram","www.instagram.com","com.instagram.android",R.drawable.logo_instagram),
+    Service("Facebook","www.facebook.com","com.facebook.katana",R.drawable.logo_facebook),
+    Service("Messenger","www.messenger.com","com.facebook.orca",R.drawable.logo_messenger),
     Service("Perplexity","www.perplexity.ai","ai.perplexity.app.android",R.drawable.logo_perplexity),
     Service("Grok","grok.com","ai.x.grok",R.drawable.logo_grok),
     Service("DeepSeek","chat.deepseek.com","com.deepseek.chat",R.drawable.logo_deepseek),
@@ -96,7 +98,12 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         val installed=mutableMapOf<String,String>()
         val icons=mutableMapOf<String,ImageBitmap>()
         for(item in services) {
-            val names=if(item.title=="Telegram") listOf(item.pkg,item.pkg+".web") else listOf(item.pkg)
+            val names=when(item.title) {
+                "Telegram" -> listOf(item.pkg,item.pkg+".web")
+                "Facebook" -> listOf(item.pkg,"com.facebook.lite")
+                "Messenger" -> listOf(item.pkg,"com.facebook.mlite")
+                else -> listOf(item.pkg)
+            }
             val component=names.firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it)?.component } ?: continue
             installed[item.pkg]=component.packageName
             val bitmap=runCatching {

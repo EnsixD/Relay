@@ -16,6 +16,8 @@
         <package android:name="org.telegram.messenger"/><package android:name="org.telegram.messenger.web"/>
         <package android:name="com.discord"/><package android:name="com.google.android.youtube"/>
         <package android:name="com.instagram.android"/><package android:name="com.twitter.android"/><package android:name="com.reddit.frontpage"/>
+        <package android:name="com.facebook.katana"/><package android:name="com.facebook.lite"/>
+        <package android:name="com.facebook.orca"/><package android:name="com.facebook.mlite"/>
     </queries>
     <application android:allowBackup="false" android:label="Relay" android:icon="@drawable/relay" android:theme="@style/Relay" android:hardwareAccelerated="true" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:theme="@style/RelayLaunch" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|uiMode">
