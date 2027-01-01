@@ -60,6 +60,7 @@ type options struct {
 	Rules                []rule
 	Final, Strategy, PAC string
 	GameBypass           bool
+	GeoProfile           bool
 	Transparent          bool
 }
 
@@ -426,9 +427,7 @@ func updateRoutes(data []byte) bool {
 		(next.Final != "proxy" && next.Final != "direct") || next.PAC == "" {
 		return false
 	}
-	for i := range next.Rules {
-		next.Rules[i].init()
-	}
+	next.prepareRoutes()
 	updatedRoutes.Store(&next)
 	return true
 }
@@ -470,6 +469,9 @@ func (cfg *options) route(host string) string {
 				return r.Action
 			}
 		}
+	}
+	if cfg.GeoProfile && sharedGeo().direct(host, ips) {
+		return "direct"
 	}
 	return cfg.Final
 }
@@ -2964,9 +2966,7 @@ func main() {
 		os.Exit(1)
 	}
 	check(initPinnedCert())
-	for i := range cfg.Rules {
-		cfg.Rules[i].init()
-	}
+	cfg.prepareRoutes()
 	if len(os.Args) > 1 && os.Args[1] == "test" {
 		for _, h := range os.Args[2:] {
 			fmt.Println(route(h))

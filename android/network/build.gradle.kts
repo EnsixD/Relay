@@ -19,6 +19,7 @@ val sharedAssets = tasks.register<Sync>("sharedAssets") {
     from(rootProject.file("..")) {
         include("LICENSE", "NOTICE.md", "local-hosts.txt", "direct-domains.json")
     }
+    from(rootProject.file("../routing")) { include("routing.bin", "*.txt") }
     from(rootProject.file("../icons")) { include("*LICENSE", "SOURCES.md") }
     from(rootProject.file("../docs/Apache-2.0.txt"))
     from(rootProject.file("../docs")) { include("Go-LICENSE", "Go-dependencies.txt") }

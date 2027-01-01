@@ -16,6 +16,7 @@ final class Engine {
     private volatile SharedPreferences disk;
     private volatile JSONObject proxy,prefs;
     private volatile Routes routes;
+    private GeoRules geo;
     private volatile LocalProxy local;
     private volatile LocalProxy checking;
     private volatile int port;
@@ -120,13 +121,14 @@ final class Engine {
             Set<String> missing = disk.getStringSet("missingExclusions",Collections.emptySet());
             List<String> chosen = packages(prefs.optJSONArray("excluded"));
             chosen.remove(c.getPackageName());
-            Exclusions next = new Exclusions(chosen,missing,known,installed,automatic);
-            if (next.active.equals(packages(prefs.optJSONArray("excluded"))) &&
+            boolean migrate = !disk.getBoolean("appDefaultsV2",false);
+            Exclusions next = new Exclusions(chosen,missing,known,installed,automatic,migrate);
+            if (!migrate && next.active.equals(packages(prefs.optJSONArray("excluded"))) &&
                 next.seen.equals(known) && next.dormant.equals(missing)) return;
             JSONObject updated=new JSONObject(prefs.toString());
             updated.put("excluded",new JSONArray(next.active));
             if(disk.edit().putString("prefs",updated.toString()).putStringSet("seenAutomatic",next.seen)
-                    .putStringSet("missingExclusions",next.dormant).commit()){
+                    .putStringSet("missingExclusions",next.dormant).putBoolean("appDefaultsV2",true).commit()){
                 prefs=updated;
                 if(local!=null)syncSystem(c);
             }
@@ -139,14 +141,19 @@ final class Engine {
         byte[] encrypted=cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
         if(!disk.edit().putString("iv",Base64.getEncoder().encodeToString(cipher.getIV())).putString("encrypted",Base64.getEncoder().encodeToString(encrypted)).commit())throw new IllegalStateException();
     }
-    private static Routes loadRoutes(Context c, JSONObject prefs) throws Exception {
+    private Routes loadRoutes(Context c, JSONObject prefs) throws Exception {
+        if (geo == null) {
+            try (var index = c.getAssets().open("routing.bin")) {
+                geo = new GeoRules(index);
+            }
+        }
         try (var names = c.getAssets().open("direct-domains.json");
              var local = c.getAssets().open("local-hosts.txt")) {
             JSONArray list = new JSONArray(new String(Routes.read(names, 1000000), StandardCharsets.UTF_8));
             List<String> domains = new ArrayList<>();
             for (int i = 0; i < list.length(); i++) domains.add(list.getString(i));
             return new Routes(domains, new String(Routes.read(local, 4096), StandardCharsets.US_ASCII),
-                    prefs.optString("direct"));
+                    prefs.optString("direct"), geo);
         }
     }
     synchronized void configure(Context c,JSONObject req)throws Exception{

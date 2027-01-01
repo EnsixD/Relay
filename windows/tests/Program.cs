@@ -130,9 +130,11 @@ try
             "xn--e1afmkfd.com", "пример.com", "client.riotcdn.net", "blzddist1-a.akamaihd.net",
             "api.minecraft-services.net", "epicgames-download1.akamaized.net"
         ];
-        string[] russian = ["news.ya.ru", "vk.com", "ya.ru", "test.su", "xn--e1afmkfd.xn--p1ai", "yastatic.net",
+        string[] russian = ["2.16.20.0", "2.16.21.255", "2001:470:5:5c::1", "77.88.8.8",
+                            "cdn.1440.space", "kp-config-smart-tv.akamaized.net", "epicgames-download1-12.file.myqcloud.com",
+                            "news.ya.ru", "vk.com", "ya.ru", "test.su", "xn--e1afmkfd.xn--p1ai", "yastatic.net",
                             "Yandex.Cloud.", "img.wildberries.com", "x.tatar", "cdn.ozon.global", "static.vk.company"];
-        string[] rest = ["tanki.su.example.com", "notsteamcommunity.com", "notlesta.games", "vkplay.com.example",
+        string[] rest = ["sub.kp-config-smart-tv.akamaized.net", "1440.space.example", "tanki.su.example.com", "notsteamcommunity.com", "notlesta.games", "vkplay.com.example",
                          "yandex.cloud.example", "notriotcdn.net", "other.akamaized.net", "googleapis.com",
                          "random.akamaihd.net", "example.com", "1.1.1.1", "2606:4700:4700::1111"];
         var cases = new Dictionary<string, bool>();

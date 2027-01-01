@@ -66,12 +66,13 @@ internal static class WindowsRouting
                         name = name.substring(pos + 1);
                     }
                 }
+                /*relay-geo*/
                 return "{{via}}";
             }
             """;
         return JsonSerializer.Serialize(new
         {
-            port, proxy, rules, pac, gameBypass = true,
+            port, proxy, rules, pac, gameBypass = true, geoProfile = true,
             final = "proxy", strategy = "AsIs"
         });
     }

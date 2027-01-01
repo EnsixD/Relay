@@ -54,6 +54,7 @@ data class Screen(
 }
 
 class RelayModel(private val app: Application) : AndroidViewModel(app) {
+    internal val catalog = AppCatalog(app)
     private val engine = Engine.instance
     private val ui = app.getSharedPreferences("appearance",Context.MODE_PRIVATE)
     private val state = MutableStateFlow(Screen(ui.getBoolean("ru",Locale.getDefault().language=="ru"),ui.getBoolean("light",false),

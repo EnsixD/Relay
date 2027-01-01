@@ -2,6 +2,7 @@
 import base64
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -52,14 +53,16 @@ class Endpoint(socketserver.StreamRequestHandler):
 class RoutingTests(unittest.TestCase):
     def test_core_and_pac_agree(self):
         cases = {
-            'direct': ['localhost', 'host.lan', '10.0.0.1', '192.168.3.8', '::1', 'fc01::3',
+            'direct': ['2.16.20.0', '2.16.21.255', '2001:470:5:5c::1', '77.88.8.8',
+                       'cdn.1440.space', 'kp-config-smart-tv.akamaized.net', 'epicgames-download1-12.file.myqcloud.com',
+                       'localhost', 'host.lan', '10.0.0.1', '192.168.3.8', '::1', 'fc01::3',
                        'ya.ru', 'поддомен.рф', 'xn--e1afmkfd.xn--p1ai', 'static.yastatic.net', '[::1]',
                        'Yandex。Cloud.', 'img.wildberries.com', 'x.tatar', 'cdn.ozon.global', 'static.vk.company',
                        'client.riotcdn.net', 'blzddist1-a.akamaihd.net', 'api.minecraft-services.net',
                        'LGc.LESTA.RU.', 'cdn.lesta.games', 'auth.lestagames.com', 'login.p1.tanki.su',
                        'update.korabli.su', 'tanksblitz.ru', 'store.steampowered.com', 'steamuserimages-a.akamaihd.net',
                        'account-public-service-prod03.ol.epicgames.com', 'cdn.vkplay.live', 'vkplay.ru', 'www.mine.example'],
-            'proxy': ['notsteamcommunity.com', 'another.akamaihd.net', 'vk.com.example.org', 'tanki.su.example',
+            'proxy': ['sub.kp-config-smart-tv.akamaized.net', '1440.space.example', 'notsteamcommunity.com', 'another.akamaihd.net', 'vk.com.example.org', 'tanki.su.example',
                       'notlesta.games', 'notvkplay.live', 'lesta.games.example', 'ya.ru.example', 'api.openai.com',
                       'yandex.cloud.example', 'notriotcdn.net', 'example。org', 'other.akamaized.net', 'googleapis.com',
                       '1.1.1.1', '2606:4700:4700::1111', 'example.org', 'static.unknown.example',
@@ -67,15 +70,25 @@ class RoutingTests(unittest.TestCase):
                       'www.messenger.com', 'static.xx.fbcdn.net', 'lookaside.fbsbx.com',
                       '57.144.244.1', '157.240.0.6', '2a03:2880:f11c:8083:face:b00c:0:25de']
         }
-        config = r.config(None, 41321, {'direct': 'mine.example, facebook.com, fbcdn.net'})
+        config = r.config(None, r.free_port(), {'direct': 'mine.example, facebook.com, fbcdn.net'})
         hosts = cases['direct'] + cases['proxy']
         expected = [action for action, names in cases.items() for _ in names]
         result = sp.check_output([r.HERE / 'relay-net', 'test', *hosts], input=json.dumps(config), text=True)
         self.assertEqual(result.splitlines(), expected)
         if shutil.which('node'):
-            script = 'function dnsDomainIs(h,d){return h.endsWith(d)}\n' + config['pac'] + '\n' + (
-                'for(const h of process.argv.slice(1)) console.log(FindProxyForURL("",h)==="DIRECT"?"direct":"proxy")')
-            self.assertEqual(sp.check_output(['node', '-e', script, *hosts], text=True).splitlines(), expected)
+            # The core inserts the shared GeoIP/GeoSite index when serving the PAC.
+            with sp.Popen([r.HERE / 'relay-net', 'managed'], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as core:
+                core.stdin.write(json.dumps(config) + '\n')
+                core.stdin.flush()
+                self.assertEqual(core.stdout.readline().strip(), f"READY {config['port']}")
+                client = http.client.HTTPConnection('127.0.0.1', config['port'], timeout=5)
+                try:
+                    client.request('GET', '/proxy.pac')
+                    pac = client.getresponse().read().decode()
+                finally:
+                    client.close()
+            script = pac + '\nfor(const h of process.argv.slice(2)) console.log(FindProxyForURL("",h)==="DIRECT"?"direct":"proxy")'
+            self.assertEqual(sp.check_output(['node', '-', *hosts], input=script, text=True).splitlines(), expected)
 
     def test_direct_policy_survives_old_modes(self):
         old = dict(direct='example.net', force='steamcommunity.com', selective=True,
@@ -308,7 +321,7 @@ class Test(unittest.TestCase):
         self.assertFalse(st_rt['paused'])
 
     def test_reload_keeps_port_and_core_and_updates_pac(self):
-        proxy = r.parse('127.0.0.1:9')
+        proxy = r.parse('http://relay-test-user:relay-test-secret@127.0.0.1:9')
         port = r.free_port()
         r.write(r.SETTINGS, json.dumps(dict(proxy=proxy, port=port)))
         r.start(proxy, port)
@@ -317,7 +330,12 @@ class Test(unittest.TestCase):
         self.assertEqual(r.live(), before)
         pac = sp.check_output(['curl', '-qsSf', '--noproxy', '*', r.local(port) + '/proxy.pac'])
         self.assertIn(b'custom-local.example', pac)
-        self.assertNotIn(b'password', pac)
+        # A domain in GeoSite (icqpassword.com) contains the word "password".
+        # Check the credential fields and their actual values instead.
+        for key in ('username', 'password'):
+            self.assertNotIn(json.dumps(key).encode(), pac)
+            self.assertTrue(proxy[key])
+            self.assertNotIn(proxy[key].encode(), pac)
 
     def test_desktop_drops_only_inherited_relay_endpoint(self):
         with patch.dict(os.environ, HTTPS_PROXY=r.local(43123), https_proxy=r.local(43123),

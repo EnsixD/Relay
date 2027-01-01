@@ -1,5 +1,5 @@
 pkgname=relay-ai
-pkgver=1.2.3
+pkgver=1.2.4
 pkgrel=1
 pkgdesc="Relay — system and per-app proxy for Linux"
 arch=('x86_64')
@@ -28,7 +28,7 @@ package() {
   install -Dm644 typography/raw/inter_tight_license.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 icons/* -t "$app/icons/"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 docs/Go-LICENSE docs/Go-dependencies.txt NOTICE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+  install -Dm644 docs/Go-LICENSE docs/Go-dependencies.txt routing/*.txt NOTICE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 README.md docs/linux-ru.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 packaging/relay-ai.desktop "$pkgdir/usr/share/applications/relay-ai.desktop"
   install -Dm644 relay.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/relay-ai.svg"

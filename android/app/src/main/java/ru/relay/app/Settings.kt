@@ -97,7 +97,10 @@ internal fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Un
         if(it.resultCode==android.app.Activity.RESULT_OK) m.apply(draft,close)
         else m.notice(s.t("Для исключений разрешите локальный профиль Android.","Allow the local profile to use app exclusions."))
     }
-    if(showApps) AppExclusions(s,apps,{showApps=false}) { selected ->
+    if (tab == 1 && s.vpnSupported) {
+        LaunchedEffect(m, s.rules.excluded) { m.catalog.refresh() }
+    }
+    if(showApps) AppExclusions(s,m.catalog,apps,{showApps=false}) { selected ->
         apps=ArrayList(selected)
         m.notice("")
         showApps=false
@@ -216,13 +219,15 @@ private fun RoutingSection(s: Screen,r: Rules,input: String,type:(String)->Unit,
             focus.clearFocus()
         }
     }
-    SettingTitle(s.t("Всегда напрямую","Always direct"))
+    SettingTitle(s.t("Общий профиль","Default profile"),"GeoIP + GeoSite")
     SettingGroup {
-        SettingRow(R.drawable.vad_globe,s.t("Российские сайты","Russian sites")) {
+        SettingRow(R.drawable.vad_globe,s.t("Россия и локальная сеть","Russia and local network"),
+            s.t("Напрямую по доменам и IP-адресам","Direct by domain and IP address")) {
             Glyph(R.drawable.vad_check,null,18,p.accent)
         }
         RowDivider()
-        SettingRow(R.drawable.vad_layout_grid,s.t("Игры и лаунчеры","Games and launchers")) {
+        SettingRow(R.drawable.vad_layout_grid,s.t("Игры и лаунчеры","Games and launchers"),
+            s.t("Напрямую по доменам","Direct by domain")) {
             Glyph(R.drawable.vad_check,null,18,p.accent)
         }
     }

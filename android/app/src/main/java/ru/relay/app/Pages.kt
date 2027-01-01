@@ -82,8 +82,8 @@ fun Help(s: Screen,close: ()->Unit) {
                 "Connect and choose an app or website. Use the pencil by Quick access to change favorites. Missing apps open on the web."))
         }
         Answer(2,R.drawable.vad_route,s.t("Что работает напрямую?","What connects directly?")) {
-            Note(s.t("Российские сайты и игры работают напрямую. В разделе «Правила» можно добавить приложения и домены. Поддомены тоже учитываются.",
-                "Russian sites and games connect directly. Add apps and domains in Routing. Subdomains are included."))
+            Note(s.t("Российские сети и сайты, а также игровые домены работают напрямую. В разделе «Правила» можно добавить приложения и домены. Поддомены тоже учитываются.",
+                "Russian networks, sites and game domains connect directly. Add apps and domains in Routing. Subdomains are included."))
         }
         Answer(3,R.drawable.vad_cable,s.t("Зачем значок VPN?","Why is there a VPN icon?")) {
             Note(s.t("Локальный профиль Android задаёт прокси для совместимых приложений без общего туннелирования и отдельно направляет трафик Facebook и Messenger через прокси.",

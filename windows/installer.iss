@@ -1,5 +1,5 @@
 #define MyAppName "Relay"
-#define MyAppVersion "1.2.3"
+#define MyAppVersion "1.2.4"
 #define MyAppPublisher "Relay"
 #define MyAppExeName "Relay.exe"
 
@@ -31,6 +31,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+Source: "..\routing\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\NOTICE.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\icons\Vadivam-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\typography\raw\inter_tight_license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

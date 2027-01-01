@@ -1,0 +1,10 @@
+Loyalsoldier/v2ray-rules-dat (GPL-3.0, see Loyalsoldier-LICENSE.txt)
+https://github.com/Loyalsoldier/v2ray-rules-dat
+Includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com/
+Domain data includes https://github.com/v2fly/domain-list-community
+Converted by routing/compile_geo.py into an offline index of GeoIP RU, PRIVATE
+and GeoSite CATEGORY-RU, TLD-RU, PRIVATE, CATEGORY-GAMES, excluding example/test/invalid TLDs.
+https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geoip.dat
+SHA256 3886f20a9b8bc0f3e0eddac56b400f6d2a8ea1b31a2537d59e9872ae7826070d
+https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geosite.dat
+SHA256 908330c5c5a0febb2049a21e38399638171241d2f8ddd8b8b71f42acad227243

@@ -5,12 +5,14 @@ import java.net.IDN;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Only the local list and user exclusions are direct. Everything else uses the upstream. */
+/** Single direct policy for local, bundled, GeoIP, GeoSite and user rules. */
 final class Routes {
     private final Set<String> direct = new HashSet<>();
     private final Pattern local;
+    private final GeoRules geo;
 
-    Routes(Collection<String> domains, String localPattern, String custom) {
+    Routes(Collection<String> domains, String localPattern, String custom, GeoRules geo) {
+        this.geo = geo;
         local = Pattern.compile(localPattern.trim());
         direct.addAll(domains);
         for (String part : custom.toLowerCase(Locale.ROOT).split("[,;\\s]+")) {
@@ -27,9 +29,11 @@ final class Routes {
         if (host.indexOf(':') < 0) host = IDN.toASCII(host);
         else if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1,host.length()-1);
         if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
-        if (local.matcher(host).matches()) return "direct";
+        byte[] address = GeoRules.literal(host);
+        if (address != null ? MetaRoutes.contains(address) : MetaRoutes.isMetaDomain(host)) return "proxy";
+        if (local.matcher(host).matches() || geo.matchesHost(host, address)) return "direct";
         for (;;) {
-            if (direct.contains(host)) return "direct";
+            if (direct.contains(host) || geo.matchesSuffix(host)) return "direct";
             int dot = host.indexOf('.');
             if (dot < 0) return "proxy";
             host = host.substring(dot + 1);

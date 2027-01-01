@@ -1,10 +1,15 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.3/Relay-Setup-1.2.3.exe"><b>Windows</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.3/Relay-1.2.3-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.3/relay-ai-1.2.3-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases">Release notes</a>
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/Relay-Setup-1.2.4.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/Relay-1.2.4-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/relay-ai-1.2.4-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/Relay-1.2.4-linux.tar.gz"><b>Linux archive</b></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/EnsixD/Relay/releases/tag/v1.2.4">Release notes for 1.2.4</a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/SHA256SUMS.txt">SHA-256 checksums</a>
 </p>
 
 # Relay
@@ -19,6 +24,12 @@ Use one HTTP, HTTPS or SOCKS5 proxy for compatible apps and sites. Windows, Linu
 
 Use the desktop sidebar or the Android bottom bar to switch between Home, Apps, Web and Settings. Home shows your connection and up to five shortcuts. Select the pencil beside Quick access to change them. Open **Settings → Appearance** to change the theme, accent and language. Blue, mint, lavender, rose, amber and teal each have a light and a dark variant. These choices take effect immediately and stay on this device.
 
+## What's new in 1.2.4
+
+- **One routing profile across Windows, Linux and Android.** The bundled [GeoIP and GeoSite rules](#routing) work offline. No profile import or database download is required.
+- **Faster Android app exclusions.** Relay prepares the list when you open Routing and loads icons as you scroll. Checking an app pins it at the top without moving your view. Unchecking it restores its original position.
+- **More precise Android defaults.** Relay uses package names for automatic exclusions. The update removes obsolete automatic selections based on game categories and NFC service declarations. Review your selection under **Settings → Routing → Apps**.
+
 ## Connections
 
 The Windows, Android and Linux releases use the same Go core for pinned Relay profiles. Update the server and clients together. Existing short `relay://v1/` links still work with the same server credentials. The new transport uses XTLS REALITY and four persistent WSS-MUX connections on TCP 443 by default. A short outage can be recovered while the server still has the session and both replay buffers fit. Longer outages and server restarts may interrupt downloads.
@@ -29,7 +40,7 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.2.3.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.2.4.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
 
 Relay sets the Windows system proxy, PAC and user proxy environment while connected. This lets compatible apps and CLI backends start from Explorer or a new terminal. Fully restart Codex, Antigravity and other apps after switching connections if they cache their environment. On disconnect Relay restores values it still owns.
 
@@ -44,23 +55,37 @@ Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the
 Download the Arch package from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-sudo pacman -U relay-ai-1.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U relay-ai-1.2.4-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from the application menu or run `relay-ai`. Enable **Settings → Connection → TCP redirection** in the Arch package to cover new TCP connections from open apps that ignore desktop settings. This requires nftables and polkit. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
+
+### Linux archive · x86-64 and ARM64
+
+The archive includes both network cores. Install the desktop dependencies listed in [PKGBUILD](packaging/PKGBUILD), including Electron 43, then run the launcher from the extracted directory.
+
+```sh
+tar -xzf Relay-1.2.4-linux.tar.gz
+cd Relay-1.2.4-linux
+./Relay
+```
+
+See the [Linux guide in Russian](docs/linux-ru.md) for desktop integration and troubleshooting.
 
 ### Android · 9 and newer
 
 Install the signed APK over the previous version. Android 10+ uses a local proxy profile (`setHttpProxy`) paired with scoped Meta-only routing (verified Meta IPv4/IPv6 ranges + QUIC UDP 443 fallback, with no `0.0.0.0/0` full-device tunnel) so both proxy-aware apps and native Facebook/Messenger messaging always work through Relay. Android 9 requires the optional ADB permission.
 
 ```sh
-adb install -r Relay-1.2.3-android.apk
+adb install -r Relay-1.2.4-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
 The optional ADB permission enables the global proxy when no apps are excluded. Android 10+ requires consent for the local profile when app exclusions are in use. The profile uses Android’s VPN slot and displays its icon.
 
-**Settings → Routing → Apps** lists installed packages in your Android profile, including system components. Relay uses QUERY_ALL_PACKAGES for local discovery. Relay selects newly detected games, launchers and payment apps automatically. A manual opt-out survives restarts and reinstalls of the excluded app. New selections move to the top without moving the current view. Tap **Done** and **Save changes**. Explicit proxies configured inside other apps, including Telegram SOCKS5, must be disabled there separately.
+**Settings → Routing → Apps** lists the packages installed in your Android profile, including system components. Relay uses `QUERY_ALL_PACKAGES` locally. Selected apps bypass the Android proxy profile.
+
+Relay selects supported wallets and the following installed apps — DNS-SHOP, VTB, SberBank, Wildberries, Ozon, GitHub, Steam, t2, MTS, Beeline, TikTok, VK, Avito and Gosuslugi. You can uncheck any default. Tap **Done** and **Save changes**. Your choice survives restarts and reinstalls of the excluded app. Disable explicit proxy settings inside other apps, such as Telegram SOCKS5, separately.
 
 On Home, tap **Paste from clipboard** or **Enter manually**. You can also use **Import file** in the editor. Tap **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 
@@ -96,7 +121,20 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Routing
 
-Relay sends compatible traffic through the proxy by default. Russian domain zones, listed Russian services, game and launcher domains, and your own exclusions go direct. Facebook and Messenger domains and verified Meta IP ranges always route through the proxy and are never bypassed by game rules. Add extra domains in **Settings → Rules** on desktop or **Settings → Routing → Websites** on Android. Subdomains are included. No external routing profile is needed. A shared suffix list and local-address rules cover all three clients. Only full domain labels match. Steam, Epic Games, VK Play and Lesta Games are among the game exclusions. Unknown domains use the proxy. Encrypted or missing server names can limit domain detection for redirected connections.
+All three clients use one offline profile. For traffic handled by Relay, the first matching rule applies.
+
+| Destination | Route |
+| --- | --- |
+| Facebook and Messenger domains, verified Meta IP ranges | Proxy |
+| Local networks and Russian IPv4 or IPv6 addresses | Direct |
+| Russian sites, game and launcher domains, and your domain exclusions | Direct |
+| Other destinations | Proxy |
+
+Add domains under **Settings → Rules** on desktop or **Settings → Routing → Websites** on Android. A custom domain includes its subdomains. For example, `example.org` matches `cdn.example.org` and leaves `example.org.net` unchanged. On desktop, recognized game processes can also connect directly. Meta rules take priority.
+
+**GeoIP** checks IP addresses against the `RU` and `PRIVATE` ranges. **GeoSite** checks exact names, suffixes and patterns from `CATEGORY-RU`, `TLD-RU`, `PRIVATE` and `CATEGORY-GAMES`. Relay makes no additional DNS lookup to classify a hostname. If redirected traffic hides its hostname, Relay can still use the destination IP.
+
+The index is compiled from [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat). The [source manifest](routing/routing-sources.txt) lists the inputs, SHA-256 digests and excluded test zones. Windows and Linux generate the system PAC from the same tables. Updates ship with the app.
 
 ### Your own VPS · Linux only
 
@@ -131,6 +169,8 @@ cd Relay
 ./packaging/build.sh
 ```
 
+The compiled index is checked in. To refresh it, verify both upstream SHA-256 files, update the digests in [the compiler](routing/compile_geo.py), run `python3 routing/compile_geo.py` from the repository root and rebuild all clients.
+
 For Android, install JDK 21, Android SDK platform 36 and Build Tools 36. Set ANDROID_HOME and provide a signing key with alias relay. The application, Compose components and networking code live in separate app, design and network modules.
 
 ```sh
@@ -145,13 +185,16 @@ unset RELAY_STORE_PASSWORD
 
 The build produces `android/app/build/outputs/apk/release/app-release.apk`. The release must include librelaynet.so for arm64-v8a, armeabi-v7a and x86_64. The Java fallback alone cannot connect to a REALITY server. A locally signed APK cannot update an installation signed by a different key.
 
-### Check Android link compatibility
+### Check Android routing, exclusions and links
 
 Run the standalone checks from the repository root with a JDK.
 
-~~~sh
-javac -d android/build/checks android/network/src/main/java/ru/relay/app/ProxyLink.java android/checks/LinkCheck.java
-java -cp android/build/checks ru.relay.app.LinkCheck
+~~~bash
+src=android/network/src/main/java/ru/relay/app
+javac -encoding UTF-8 -d android/build/checks "$src"/{ProxyLink,GeoRules,Routes,MetaRoutes,Exclusions}.java android/checks/{LinkCheck,RoutesCheck,ExclusionsCheck}.java
+for check in LinkCheck RoutesCheck ExclusionsCheck; do
+  java -cp android/build/checks "ru.relay.app.$check"
+done
 ~~~
 
 ## License and credits

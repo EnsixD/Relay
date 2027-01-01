@@ -484,11 +484,11 @@ def config(proxy, port, pref=None):
         'if(/' + LOCAL_HOSTS + '/.test(host))return "DIRECT";'
         'var cur=host;while(cur){if(Object.prototype.hasOwnProperty.call(meta,cur))return "PROXY 127.0.0.1:' + str(port) + '";'
         'var mp=cur.indexOf(".");if(mp<0)break;cur=cur.substring(mp+1);}'
-        'while(host){if(Object.prototype.hasOwnProperty.call(direct,host))return "DIRECT";'
+        '/*relay-geo*/while(host){if(Object.prototype.hasOwnProperty.call(direct,host))return "DIRECT";'
         'var pos=host.indexOf(".");if(pos<0)break;host=host.substring(pos+1);}'
         'return "PROXY 127.0.0.1:' + str(port) + '";}'
     )
-    return dict(port=port, proxy=proxy, rules=rules, pac=pac, gameBypass=True, strategy='AsIs', final='proxy')
+    return dict(port=port, proxy=proxy, rules=rules, pac=pac, gameBypass=True, geoProfile=True, strategy='AsIs', final='proxy')
 
 
 def local(port):

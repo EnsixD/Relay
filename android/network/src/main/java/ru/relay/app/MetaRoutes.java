@@ -89,6 +89,19 @@ final class MetaRoutes {
         "com.facebook.appmanager"
     ));
 
+    private static final Set<String> META_DOMAINS = new HashSet<>(Arrays.asList(
+        "facebook.com", "messenger.com", "fbcdn.net", "fbsbx.com", "fb.com", "fb.me",
+        "facebook.net", "meta.com", "m.me", "tfbnw.net", "workplace.com", "accountkit.com"));
+
+    static boolean isMetaDomain(String host) {
+        while (!META_DOMAINS.contains(host)) {
+            int dot = host.indexOf('.');
+            if (dot < 0) return false;
+            host = host.substring(dot + 1);
+        }
+        return true;
+    }
+
     static boolean isMetaPackage(String pkg) {
         return pkg != null && META_PACKAGES.contains(pkg);
     }

@@ -811,7 +811,7 @@ public partial class MainWindow : Window
                 b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 Add(list,b,10);
             }
-            Explain("Relay   ·   Windows   ·   1.2.3");
+            Explain("Relay   ·   Windows   ·   1.2.4");
             return;
         }
         if (_page == "look")
@@ -878,9 +878,9 @@ public partial class MainWindow : Window
         bool rules=_page=="rules";
         if (rules)
         {
-            Heading(T("Прямое подключение","Direct connection"));
-            Explain(T("Российские сайты, игры и лаунчеры (Steam, Epic Games, Lesta Games, VK Play) уже открываются напрямую. Facebook и Messenger всегда идут через прокси. Укажите дополнительные домены по одному на строке.",
-                "Russian sites, games and launchers (Steam, Epic Games, Lesta Games, VK Play) already connect directly. Facebook and Messenger always use the proxy. Add extra domains, one per line."));
+            Heading(T("Общий профиль · GeoIP + GeoSite","Default profile · GeoIP + GeoSite"));
+            Explain(T("Российские и локальные IP-адреса, российские сайты, игры и лаунчеры открываются напрямую. Facebook и Messenger всегда идут через прокси. Укажите дополнительные домены по одному на строке.",
+                "Russian and local IP addresses, Russian sites, games and launchers connect directly. Facebook and Messenger always use the proxy. Add extra domains, one per line."));
             domains.Height=170; domains.AcceptsReturn=true; domains.TextWrapping=TextWrapping.Wrap;
             domains.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
             domains.Padding=new Thickness(12,10,12,10);

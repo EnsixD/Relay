@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent if HERE.name == "packaging" else HERE.parent / "Relay"
 DIST = REPO.parent / "dist"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 RELEASE = f"Relay-{VERSION}"
 LINUX_EXEC_NAMES = {"Relay", "relay-net", "relay-net-arm64", "discord-voice-zapret.sh", "build.sh"}
 
@@ -24,6 +24,13 @@ LINUX_FILES = [
     "go.mod",
     "go.sum",
     "net.go",
+    "geo.go",
+    "geo_test.go",
+    "routing/routing.bin",
+    "routing/compile_geo.py",
+    "routing/routing-sources.txt",
+    "routing/Loyalsoldier-LICENSE.txt",
+    "routing/pac.js",
     "meta.go",
     "meta_test.go",
     "games.go",
@@ -70,7 +77,7 @@ def add_to_tar(tf: tarfile.TarFile, rel_path: str, prefix: str):
     data = src.read_bytes()
     name = src.name
     # Normalize text/script files to Unix LF line endings
-    if name not in {'relay-net', 'relay-net-arm64'} and src.suffix.lower() not in {'.png', '.ico', '.webp', '.ttf'}:
+    if name not in {'relay-net', 'relay-net-arm64'} and src.suffix.lower() not in {'.png', '.ico', '.webp', '.ttf', '.bin'}:
         data = data.replace(b"\r\n", b"\n")
     info = tarfile.TarInfo(name=f"{prefix}/{rel_path}")
     info.size = len(data)
@@ -91,6 +98,8 @@ def verify_apk(apk):
             name = f"{abi}/librelaynet.so"
             if z.read(f"lib/{name}") != (REPO / "android/app/src/main/jniLibs" / name).read_bytes():
                 raise ValueError(f"Stale Android core for {abi}")
+        if z.read("assets/routing.bin") != (REPO / "routing/routing.bin").read_bytes():
+            raise ValueError("Stale Android routing index")
         for name in ("direct-domains.json", "Go-dependencies.txt", "Go-LICENSE", "LICENSE", "NOTICE.md", "local-hosts.txt"):
             if f"assets/{name}" not in z.namelist():
                 raise ValueError(f"Missing Android asset {name}")
