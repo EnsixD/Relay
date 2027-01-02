@@ -1,15 +1,15 @@
 ![Relay — Proxy for Windows, Linux and Android](docs/banner.png)
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/Relay-Setup-1.2.4.exe"><b>Windows</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/Relay-1.2.4-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/relay-ai-1.2.4-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/Relay-1.2.4-linux.tar.gz"><b>Linux archive</b></a>
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.6/Relay-Setup-1.2.6.exe"><b>Windows</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.6/Relay-1.2.6-android.apk"><b>Android APK</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.6/relay-ai-1.2.6-1-x86_64.pkg.tar.zst"><b>Arch Linux</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.6/Relay-1.2.6-linux.tar.gz"><b>Linux archive</b></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/EnsixD/Relay/releases/tag/v1.2.4">Release notes for 1.2.4</a> &nbsp; · &nbsp;
-  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.4/SHA256SUMS.txt">SHA-256 checksums</a>
+  <a href="https://github.com/EnsixD/Relay/releases/tag/v1.2.6">Release notes for 1.2.6</a> &nbsp; · &nbsp;
+  <a href="https://github.com/EnsixD/Relay/releases/download/v1.2.6/SHA256SUMS.txt">SHA-256 checksums</a>
 </p>
 
 # Relay
@@ -24,15 +24,15 @@ Use one HTTP, HTTPS or SOCKS5 proxy for compatible apps and sites. Windows, Linu
 
 Use the desktop sidebar or the Android bottom bar to switch between Home, Apps, Web and Settings. Home shows your connection and up to five shortcuts. Select the pencil beside Quick access to change them. Open **Settings → Appearance** to change the theme, accent and language. Blue, mint, lavender, rose, amber and teal each have a light and a dark variant. These choices take effect immediately and stay on this device.
 
-## What's new in 1.2.4
+## What's new in 1.2.6
 
-- **One routing profile across Windows, Linux and Android.** The bundled [GeoIP and GeoSite rules](#routing) work offline. No profile import or database download is required.
-- **Faster Android app exclusions.** Relay prepares the list when you open Routing and loads icons as you scroll. Checking an app pins it at the top without moving your view. Unchecking it restores its original position.
-- **More precise Android defaults.** Relay uses package names for automatic exclusions. The update removes obsolete automatic selections based on game categories and NFC service declarations. Review your selection under **Settings → Routing → Apps**.
+- **Reload after disconnecting.** Firefox and other apps may remember the local proxy address. After a manual disconnect restores direct access, Relay can serve cached HTTP and HTTPS requests to public sites on the same local port. Leave Relay in the tray on desktop. On Android this works while the app process stays alive.
+- **More responsive browsing during transfers.** Relay accounts for queued uploads when choosing a connection for a new page. Network changes trigger a check that preserves healthy streams and recovers stalled ones.
+- **Faster app lists and checks.** Relay reuses icons, reads GNOME proxy settings in one operation and accepts the first valid connectivity result.
 
 ## Connections
 
-The Windows, Android and Linux releases use the same Go core for pinned Relay profiles. Update the server and clients together. Existing short `relay://v1/` links still work with the same server credentials. The new transport uses XTLS REALITY and four persistent WSS-MUX connections on TCP 443 by default. A short outage can be recovered while the server still has the session and both replay buffers fit. Longer outages and server restarts may interrupt downloads.
+The Windows, Android and Linux clients use the same Go core for pinned Relay profiles. Existing short `relay://v1/` links still work. Relay keeps two WSS-MUX connections ready and can use up to four under load. A network change triggers a liveness check on each connection. A short outage can be recovered while the server still has the session and both replay buffers fit. Longer outages and server restarts may interrupt downloads.
 
 The connection check measures a real request via the proxy. Its latency includes the destination service and can vary by network. Apps that ignore the system proxy can still connect directly.
 
@@ -40,9 +40,11 @@ The connection check measures a real request via the proxy. Its latency includes
 
 ### Windows · x86-64
 
-Run `Relay-Setup-1.2.4.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
+Run `Relay-Setup-1.2.6.exe` and import your proxy. The installer includes the native Windows app and its network core. The optional Discord Voice setting is independent of the proxy transport.
 
-Relay sets the Windows system proxy, PAC and user proxy environment while connected. This lets compatible apps and CLI backends start from Explorer or a new terminal. Fully restart Codex, Antigravity and other apps after switching connections if they cache their environment. On disconnect Relay restores values it still owns.
+Relay sets one local HTTP proxy in Windows. The core applies the routing rules to each new connection. Windows receives a settings notification both on connect and on restore. Relay restores the previous proxy, automatic configuration URL and environment variables on disconnect if they still belong to Relay.
+
+In Firefox, choose **Use system proxy settings**. After disconnecting, keep Relay in the tray and reload the tab. Firefox and command-line clients can retain the HTTP proxy address they inherited at startup. When a manual disconnect restores a direct connection, Relay closes the upstream connections and serves those cached HTTP and HTTPS requests directly on the same loopback port. This listener only connects to public destinations and rejects SOCKS. It stops on reconnect, profile removal or exit. A network failure never turns it on.
 
 For **Facebook and Messenger**, Relay keeps all Meta domains and verified Meta IP ranges on the proxy at all times (never bypassed by game rules or exclusions). With **Settings → Connection → Facebook & Messenger (all apps)** enabled (on by default), the elevated WinDivert helper also grants AppContainer loopback exemption to installed Microsoft Store Facebook/Messenger apps and intercepts raw outbound Meta TCP and QUIC UDP 443 traffic (no full-device tunnel) so native messaging always routes through Relay.
 
@@ -55,7 +57,7 @@ Build the Windows core with `go build -o windows/publish/relay-net.exe .` so the
 Download the Arch package from [Releases](https://github.com/EnsixD/Relay/releases) and install it with `pacman`:
 
 ```sh
-sudo pacman -U relay-ai-1.2.4-1-x86_64.pkg.tar.zst
+sudo pacman -U relay-ai-1.2.6-1-x86_64.pkg.tar.zst
 ```
 
 Open **Relay** from the application menu or run `relay-ai`. Enable **Settings → Connection → TCP redirection** in the Arch package to cover new TCP connections from open apps that ignore desktop settings. This requires nftables and polkit. The desktop app uses Electron 43, Python, GTK, dconf and Ayatana AppIndicator and bundles both x86-64 and ARM64 network cores.
@@ -65,8 +67,8 @@ Open **Relay** from the application menu or run `relay-ai`. Enable **Settings �
 The archive includes both network cores. Install the desktop dependencies listed in [PKGBUILD](packaging/PKGBUILD), including Electron 43, then run the launcher from the extracted directory.
 
 ```sh
-tar -xzf Relay-1.2.4-linux.tar.gz
-cd Relay-1.2.4-linux
+tar -xzf Relay-1.2.6-linux.tar.gz
+cd Relay-1.2.6-linux
 ./Relay
 ```
 
@@ -74,10 +76,10 @@ See the [Linux guide in Russian](docs/linux-ru.md) for desktop integration and t
 
 ### Android · 9 and newer
 
-Install the signed APK over the previous version. Android 10+ uses a local proxy profile (`setHttpProxy`) paired with scoped Meta-only routing (verified Meta IPv4/IPv6 ranges + QUIC UDP 443 fallback, with no `0.0.0.0/0` full-device tunnel) so both proxy-aware apps and native Facebook/Messenger messaging always work through Relay. Android 9 requires the optional ADB permission.
+Install the signed APK over the previous version. With ADB permission and an empty app exclusion list, Relay uses the global HTTP proxy without taking the Android VPN slot. Apps that ignore the proxy may connect directly. Otherwise Android 10+ uses a local proxy profile (`setHttpProxy`) with scoped Meta routes for native Facebook and Messenger messaging. There is no full-device default route. Android 9 requires ADB permission.
 
 ```sh
-adb install -r Relay-1.2.4-android.apk
+adb install -r Relay-1.2.6-android.apk
 adb shell pm grant ru.relay.app android.permission.WRITE_SECURE_SETTINGS
 ```
 
@@ -89,7 +91,7 @@ Relay selects supported wallets and the following installed apps — DNS-SHOP, V
 
 On Home, tap **Paste from clipboard** or **Enter manually**. You can also use **Import file** in the editor. Tap **Check and save**. The **Android proxy** indicator appears when the system has accepted Relay. Existing proxy settings can prevent activation. **Apps** opens installed clients or Google Play. **Web** prefers Firefox and falls back to the system browser. Telegram opens a SOCKS5 confirmation when launched from Relay. Disable it in Telegram after disconnecting.
 
-Disconnect before uninstalling or force-stopping the app. If the device still points to a stopped Relay instance, check the address with `adb shell settings get global http_proxy`. Only if that address belongs to Relay, clear it with `adb shell settings put global http_proxy :0`. Apps that ignore the Android proxy, including some UDP clients, keep their own networking.
+After a manual disconnect, Android can keep the local HTTP listener available to browsers while the Relay process is alive. It has no upstream profile and rejects SOCKS requests. Disconnect before uninstalling or force-stopping the app. If the device still points to a stopped Relay instance, check the address with `adb shell settings get global http_proxy`. Only if that address belongs to Relay, clear it with `adb shell settings put global http_proxy :0`. Apps that ignore the Android proxy, including some UDP clients, keep their own networking.
 
 Tap the proxy name on Home, then **Share saved profile** to copy or share a link. The Relay format packs a compatible IPv4 HTTPS profile into 105 characters, including the full certificate fingerprint. On another Android device, choose **Paste from clipboard** in Relay. The URL option works with previous versions. Other proxy types use their native URL. Both formats contain credentials and should be treated as passwords.
 
@@ -109,7 +111,7 @@ Use percent encoding for special characters in URL credentials. An IP check conf
 
 ### Linux behavior
 
-- **System proxy** applies Relay to GNOME, KDE and Firefox, fills unset systemd user proxy variables and maintains the Fish shell hook. New processes can inherit the proxy. Restart apps that cache the environment after connecting or disconnecting.
+- **System proxy** applies Relay to GNOME, KDE and Firefox, fills unset systemd user proxy variables and maintains the Fish shell hook. After disconnecting, leave Relay in the tray and reload the tab. When the desktop returns to direct access, the local HTTP listener handles requests from apps that still have Relay in their environment. Reconnecting closes these direct sessions. Fully quitting Relay closes the listener.
 - **TCP redirection** uses a temporary nftables table scoped to the current user. This mode avoids adding static proxy environment variables. A separate systemd slice keeps Relay connections outside the redirect. It leaves local networks, TCP port 53 and non-Meta UDP alone, while rejecting UDP 443 exclusively for verified Meta IPv4/IPv6 prefixes (`icmpx port-unreachable`) so Facebook and Messenger QUIC traffic immediately falls back to proxied TCP. Existing direct streams keep their original path. Disconnect closes Relay streams and removes the redirect.
 - **Apps & Terminal** auto-detects installed desktop clients (including `/opt` and Flatpak) and terminal CLI tools (`Codex CLI`, `Claude Code`, `Antigravity CLI`, `Gemini CLI`) live and launches them directly with the local proxy. **Telegram** receives the local SOCKS5 link when **Telegram** is enabled in **Settings → Connection**.
 - **Web** opens chosen services or any custom URL in Firefox (falling back to `xdg-open`). Closing the window leaves the supervised `relay-net` core and tray icon running.
