@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent if HERE.name == "packaging" else HERE.parent / "Relay"
 DIST = REPO.parent / "dist"
-VERSION = "1.2.4"
+VERSION = "1.2.6"
 RELEASE = f"Relay-{VERSION}"
 LINUX_EXEC_NAMES = {"Relay", "relay-net", "relay-net-arm64", "discord-voice-zapret.sh", "build.sh"}
 
@@ -145,7 +145,7 @@ def build(stage):
     (arch / "PKGBUILD").write_bytes(pkg.encode())
     (release / "README.txt").write_bytes(f"""Relay {VERSION}
 
-Update both endpoints together. Keep the existing private relay://v1/ link.
+Keep the existing private relay://v1/ link.
 
 Windows x64
   Run {exe.name}.
@@ -162,9 +162,13 @@ Portable Linux with the dependencies in packaging/PKGBUILD
   cd {RELEASE}-linux
   ./Relay
 
-Windows, Android and Linux use a proxy with scoped Meta/Facebook routing and
-QUIC-to-TCP fallback (no full-device 0.0.0.0/0 tunnel). Applications that ignore
-system proxy settings may require their own configuration or the platform helper.
+In Firefox, select Use system proxy settings. After disconnecting, leave Relay
+in the tray and reload the tab. When the system returns to direct access,
+cached HTTP and HTTPS requests to public sites go directly while Relay is open.
+Telegram's explicit SOCKS proxy must be disabled inside Telegram.
+On Android, global HTTP proxy mode requires ADB permission
+and an empty app exclusion list. The local profile uses the Android VPN slot
+for exclusions and scoped Meta routing. Relay adds no full-device default route.
 """.encode())
     archive = stage / f"{RELEASE}-all-platforms.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
