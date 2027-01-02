@@ -76,6 +76,14 @@ final class SystemProxy {
         store.edit().putString("owner",ours).commit();
         return false;
     }
+    static boolean isDirect(Context c,int releasedPort){
+        try{
+            // Removing a local proxy profile can reach ConnectivityService
+            // slightly later than closing its interface.
+            for(int i=0;i<20&&globalActive(c,releasedPort);i++)android.os.SystemClock.sleep(20);
+            return empty(raw(c))&&c.getSystemService(ConnectivityManager.class).getDefaultProxy()==null;
+        }catch(SecurityException denied){return false;}
+    }
     static synchronized boolean release(Context c){
         ProxyVpnService.stop(c);
         SharedPreferences store=lease(c);

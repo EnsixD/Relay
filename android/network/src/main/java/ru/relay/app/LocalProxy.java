@@ -19,6 +19,7 @@ final class LocalProxy implements Closeable {
     private static final String LOCAL="127.0.0.1";
     private static final ConcurrentHashMap<String,SSLContext> TLS_CACHE=new ConcurrentHashMap<>();
     private final ServerSocket server;
+    private final boolean cachedHttp;
     private final File executable;
     private NativeCore core;
     private final Set<Socket> sockets=ConcurrentHashMap.newKeySet();
@@ -220,6 +221,16 @@ final class LocalProxy implements Closeable {
     int port(){return server.getLocalPort();}
 
     LocalProxy(JSONObject p,Routes rules,int port,String token,String nativeLibraryDir)throws IOException {
+        this(p,rules,port,token,nativeLibraryDir,false);
+    }
+
+    static LocalProxy forCachedHttp(int port)throws IOException {
+        if(port<1||port>65535)throw new IllegalArgumentException("Invalid cached port");
+        return new LocalProxy(null,null,port,"",null,true);
+    }
+
+    private LocalProxy(JSONObject p,Routes rules,int port,String token,String nativeLibraryDir,boolean cached)throws IOException {
+        cachedHttp=cached;
         executable=nativeLibraryDir==null?null:new File(nativeLibraryDir,"librelaynet.so");
         proxy=p;routes=rules;secret=token;
         server=new ServerSocket();
@@ -281,6 +292,7 @@ final class LocalProxy implements Closeable {
             OutputStream out=client.getOutputStream();
             int first=in.read();
             boolean socks=first==5;
+            if(cachedHttp&&socks)return;
             String host;int port;
             String httpRequest=null;
             if(socks){
@@ -329,7 +341,7 @@ final class LocalProxy implements Closeable {
             }
             if(port<1||port>65535||host.length()>253||!host.matches("[A-Za-z0-9._:-]+"))return;
             if(port==port()&&(host.equals(LOCAL)||host.equalsIgnoreCase("localhost")||host.equals("::1")))return;
-            try{peer=connect(host,port);}
+            try{peer=cachedHttp?connectPublic(host,port):connect(host,port);}
             catch(Exception unavailable){
                 if(socks)out.write(new byte[]{5,5,0,1,0,0,0,0,0,0});
                 else send(out,"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -427,6 +439,29 @@ final class LocalProxy implements Closeable {
         }
         return false;
     }
+    static boolean publicAddress(InetAddress address){
+        if(address.isAnyLocalAddress()||address.isLoopbackAddress()||address.isLinkLocalAddress()||
+                address.isSiteLocalAddress()||address.isMulticastAddress())return false;
+        byte[] ip=address.getAddress();
+        if(ip.length==16)return (ip[0]&0xe0)==0x20;
+        int first=ip[0]&255,second=ip[1]&255;
+        return first!=0&&first<224&&!(first==100&&second>=64&&second<128);
+    }
+
+    // Use Android's resolver and connect to the validated literal. The static
+    // native child does not have access to Android's per-network DNS service.
+    private Socket connectPublic(String host,int port)throws IOException{
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
+        for(InetAddress address:InetAddress.getAllByName(host)){
+            if(!publicAddress(address))continue;
+            long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
+            if(left<=0||server.isClosed())break;
+            try{return openRaw(address.getHostAddress(),port,(int)Math.min(left,2000),9000,false,null);}
+            catch(IOException unavailable){/* Try the next public address within the same budget. */}
+        }
+        throw new ConnectException("No reachable public address");
+    }
+
     private Socket openRaw(String host,int port,int connectMs,int readMs,boolean isCheck,Set<Socket> raceTrack)throws IOException{
         if(isCheck&&checkAborted)throw new IOException("aborted");
         Socket s=new Socket(Proxy.NO_PROXY);
@@ -434,6 +469,7 @@ final class LocalProxy implements Closeable {
         if(isCheck)checkSockets.add(s);
         if(raceTrack!=null)raceTrack.add(s);
         try{
+            if(server.isClosed())throw new SocketException("Listener closed");
             s.setTcpNoDelay(true);
             s.setKeepAlive(true);
             try{s.setSendBufferSize(131072);s.setReceiveBufferSize(131072);}catch(SocketException ignored){}

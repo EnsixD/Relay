@@ -18,6 +18,7 @@ final class Engine {
     private volatile Routes routes;
     private GeoRules geo;
     private volatile LocalProxy local;
+    private LocalProxy cachedHttp;
     private volatile LocalProxy checking;
     private volatile int port;
     private volatile String lastIp="";
@@ -204,6 +205,7 @@ final class Engine {
         if(proxy==null||paused())throw new IllegalStateException();
         if(routes==null)routes=loadRoutes(c,prefs);
         if(local==null){
+            closeCachedHttp();
             try{local=new LocalProxy(proxy,routes,port,secret,c.getApplicationInfo().nativeLibraryDir);}
             catch(BindException occupied){
                 if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
@@ -260,13 +262,27 @@ final class Engine {
         if(proxy==null)throw new IllegalStateException();
         disk.edit().putBoolean("paused",false).apply();
         try{return check(c,null);}
-        catch(Exception e){disconnect(c);throw e;}
+        catch(Exception e){disconnect(c,false);throw e;}
     }
-    synchronized void disconnect(Context c){
+    void disconnect(Context c){disconnect(c,true);}
+    private synchronized void disconnect(Context c,boolean manual){
+        if(paused()&&local==null&&cachedHttp!=null)return;
+        boolean keepHttp=manual&&systemActive(c);
         if(!SystemProxy.release(c))throw new IllegalStateException("proxy-release");
+        keepHttp=keepHttp&&SystemProxy.isDirect(c,port);
         if(!disk.edit().putBoolean("paused",true).commit())throw new IllegalStateException("pause");
         stop();
+        if(keepHttp){
+            // While the app process lives, handle cached browser addresses
+            // without a foreground service, upstream profile or VPN interface.
+            try{cachedHttp=LocalProxy.forCachedHttp(port);}
+            catch(java.io.IOException unavailable){/* Android has already restored the system proxy. */}
+        }
         c.stopService(new Intent(c,ProxyService.class));
+    }
+    private void closeCachedHttp(){
+        if(cachedHttp!=null)cachedHttp.close();
+        cachedHttp=null;
     }
     void networkChanged(Context c){
         LocalProxy current=local;
@@ -276,6 +292,7 @@ final class Engine {
     }
     synchronized void stop(){
         abortCheck();
+        closeCachedHttp();
         if(local!=null)local.close();
         local=null;
         lastIp="";
