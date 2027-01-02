@@ -323,6 +323,36 @@ class Test(unittest.TestCase):
         self.assertFalse(st_rt['running'])
         self.assertFalse(st_rt['paused'])
 
+    def test_cached_http_disconnect_reconnect_and_exit(self):
+        server = self.enterContext(socketserver.ThreadingTCPServer((r.LOCAL, 0), Endpoint))
+        server.socks = False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        tray = self.enterContext((r.ROOT / 'tray.lock').open('a'))
+        fcntl.flock(tray, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r.write(r.ROOT / 'routes.json', json.dumps(dict(force='relay.invalid')))
+        r.save(r.parse(f'http://u:p@127.0.0.1:{server.server_address[1]}'), None)
+        port = r.read(r.SETTINGS)['port']
+        for _ in range(2):
+            pl._save_lease(r.ROOT / 'proxy-lease.json', dict(port=port, previous={}, applied={}))
+            with patch.object(pl, '_snapshot_systemd_env', return_value={}):
+                result = r.handle(dict(action='disconnect'))
+            self.assertTrue(result['paused'])
+            self.assertFalse(result['running'] or r.live())
+            cached = r.read(r.PID)
+            self.assertTrue(cached['cached_http'])
+            self.assertEqual(port, cached['port'])
+            conn = http.client.HTTPConnection(r.LOCAL, port, timeout=3)
+            try:
+                conn.request('GET', '/proxy.pac')
+                self.assertIn(b"return 'DIRECT'", conn.getresponse().read())
+            finally:
+                conn.close()
+            self.assertEqual(r.handle(dict(action='connect'))['port'], port)
+            self.assertFalse(r.matches(cached['children'][0]))
+        r.handle(dict(action='stop-runtime'))
+        self.assertFalse(r.PID.exists())
+
     def test_reload_keeps_port_and_core_and_updates_pac(self):
         proxy = r.parse('http://relay-test-user:relay-test-secret@127.0.0.1:9')
         port = r.free_port()
@@ -619,6 +649,24 @@ class ProxyLeaseTests(unittest.TestCase):
         self.assertEqual(failed, {'https/port', 'httpsProxy', 'ProxyType'})
         self.assertEqual(previous, {'dconf': gn, 'kde': kde})
         self.assertFalse(path.exists())
+
+    def test_cached_http_respects_other_desktop_proxies(self):
+        lease = dict(port=41123, applied={'dconf': {}, 'kde': {}, 'systemd': ['HTTP_PROXY']})
+        with patch.object(pl, '_snapshot_dconf', return_value={'mode': "'none'"}) as gnome, \
+             patch.object(pl, '_snapshot_kde', return_value={'ProxyType': '0'}) as kde, \
+             patch.object(pl, '_snapshot_systemd_env', return_value={}) as env:
+            self.assertTrue(pl.restored_direct(self.config, lease, 41123))
+            self.assertFalse(pl.restored_direct(self.config, lease, 41124))
+            gnome.return_value = {'mode': "'auto'"}
+            self.assertFalse(pl.restored_direct(self.config, lease, 41123))
+            gnome.return_value = {'mode': None}
+            kde.return_value = {'ProxyType': '1'}
+            self.assertFalse(pl.restored_direct(self.config, lease, 41123))
+            kde.return_value = {'ProxyType': None}
+            env.return_value = {'ALL_PROXY': 'http://other:3128'}
+            self.assertFalse(pl.restored_direct(self.config, lease, 41123))
+            env.return_value = None
+            self.assertFalse(pl.restored_direct(self.config, lease, 41123))
 
     def test_failed_disconnect_keeps_listener_and_lease(self):
         path = self.root / 'proxy-lease.json'

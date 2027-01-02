@@ -246,7 +246,7 @@ def _snapshot_systemd_env():
             if '=' in line:
                 k, v = line.split('=', 1)
                 parsed[k] = v
-        return {k: parsed.get(k) for k in ENV_KEYS}
+        return {k: parsed.get(k) for k in (*ENV_KEYS, 'ALL_PROXY', 'all_proxy')}
     except (OSError, sp.SubprocessError):
         return None
 
@@ -697,6 +697,25 @@ def release(root: Path, config_dir: Path, extra_port: int = 0, firefox_running: 
     else:
         lease_path.unlink(missing_ok=True)
     return restored and not (pending - {'firefox'})
+
+
+def restored_direct(config_dir: Path, lease: dict, port: int) -> bool:
+    """Only serve cached HTTP clients after restoring our own direct desktop."""
+    if not port or not lease or lease.get('port') != port or lease.get('pending'):
+        return False
+    applied = lease.get('applied') or {}
+    if 'dconf' in applied:
+        current = _snapshot_dconf()
+        if current is None or current.get('mode') not in (None, "'none'"):
+            return False
+    if 'kde' in applied:
+        current = _snapshot_kde(config_dir)
+        if current is None or current.get('ProxyType') not in (None, '', '0'):
+            return False
+    env = _snapshot_systemd_env()
+    if env is None:
+        return not applied.get('systemd')
+    return not any(v for k, v in env.items() if k.lower() != 'no_proxy')
 
 
 def restore_system(root: Path, config_dir: Path, **options):

@@ -521,7 +521,7 @@ def matches(entry):
 
 def live():
     record = read(PID)
-    if not record:
+    if not record or record.get('cached_http'):
         return None
     sup = record.get('supervisor')
     if sup and _matches_entry(sup):
@@ -565,9 +565,12 @@ def apply_system_proxy(port, extra_port=0):
             raise Problem('Не удалось восстановить системный прокси. Повторите отключение.') from exc
 
 
-def stop():
+def stop(keep_http=False):
     record = read(PID) or {}
+    if keep_http and record.get('cached_http'):
+        return
     rec_port = int(record.get('port') or 0)
+    lease = read(ROOT / 'proxy-lease.json') if keep_http and live() and _any_owner_alive(ROOT) else None
     apply_system_proxy(None, extra_port=rec_port)
     sup = record.get('supervisor')
     if sup:
@@ -576,6 +579,12 @@ def stop():
         _kill_entry(entry, {str(HERE / 'relay-net')}, wait_sec=1.5)
     PID.unlink(missing_ok=True)
     STATUS.unlink(missing_ok=True)
+    if lease and proxy_lease.restored_direct(CONFIG, lease, rec_port):
+        try:
+            start(None, rec_port, watch_owners=True, cached_http=True)
+        except (Problem, OSError):
+            # Desktop restoration already succeeded. Never re-enable the upstream.
+            pass
 
 
 def _is_tray_alive(root):
@@ -612,15 +621,15 @@ def _any_owner_alive(root):
     return _is_tray_alive(root) or _is_ui_alive(root)
 
 
-def _spawn_managed_core(core_bin, payload, log_path, scoped=False):
-    """Spawn `relay-net managed`, keep stdin open as a lease, and wait for `READY <port>`."""
+def _spawn_managed_core(core_bin, payload, log_path, scoped=False, cached_http=False):
+    """Keep stdin open as a lease and wait for a verified port."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_file = os.fdopen(
         os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600),
         'wb',
     )
     try:
-        cmd = [str(core_bin), 'managed']
+        cmd = [str(core_bin), 'cached-http' if cached_http else 'managed']
         if scoped:
             cmd = ['systemd-run', '--user', '--scope', '--quiet', '--slice=relayai.slice', *cmd]
         proc = sp.Popen(
@@ -735,6 +744,7 @@ def _run_supervisor():
         os._exit(0)
 
     payload = spec['payload']
+    cached_http = bool(spec.get('cached_http'))
     root = Path(spec['root'])
     config_dir = Path(spec['config'])
     pid_path = Path(spec['pid_file'])
@@ -767,12 +777,13 @@ def _run_supervisor():
         control_path.unlink(missing_ok=True)
         control.bind(str(control_path))
         control.listen(1)
-        core = _spawn_managed_core(core_bin, payload, log_path)
+        core = _spawn_managed_core(core_bin, payload, log_path, cached_http=cached_http)
         if payload.get('transparent'):
             redirect = _redirect(port)
         write(
             pid_path,
-            json.dumps(dict(port=port, supervisor=process(os.getpid()), children=[process(core.pid)])),
+            json.dumps(dict(port=port, supervisor=process(os.getpid()), children=[process(core.pid)],
+                            cached_http=cached_http)),
         )
         sys.stdout.write(f'READY {port}\n')
         sys.stdout.flush()
@@ -810,7 +821,7 @@ def _run_supervisor():
                         owner_lost_at = now
                     elif now - owner_lost_at >= owner_grace:
                         break
-            if network_refresh:
+            if network_refresh and not cached_http:
                 network_refresh = False
                 if core and core.poll() is None and core.stdin:
                     try:
@@ -819,7 +830,7 @@ def _run_supervisor():
                     except OSError:
                         pass
             if core.poll() is not None:
-                if shutting_down:
+                if shutting_down or cached_http:
                     break
                 now = time.monotonic()
                 while restart_times and now - restart_times[0] > 60.0:
@@ -842,7 +853,7 @@ def _run_supervisor():
                 conn, _ = control.accept()
                 with conn:
                     try:
-                        conn.sendall(b'1' if _reload_routes(core, payload) else b'0')
+                        conn.sendall(b'1' if not cached_http and _reload_routes(core, payload) else b'0')
                     except (OSError, ValueError, Problem):
                         pass
     finally:
@@ -860,14 +871,15 @@ def _run_supervisor():
                 control_path.unlink(missing_ok=True)
                 pid_path.unlink(missing_ok=True)
                 status_path.unlink(missing_ok=True)
-                proxy_lease.restore_system(root, config_dir, extra_port=port, firefox_running=running('firefox'))
+                if not cached_http:
+                    proxy_lease.restore_system(root, config_dir, extra_port=port, firefox_running=running('firefox'))
         except Exception:
             pass
 
 
-def start(proxy, port, watch_owners=None, owner_grace=1.2):
+def start(proxy, port, watch_owners=None, owner_grace=1.2, *, cached_http=False):
     """Start supervised `relay-net managed` and wait for verified `READY <port>`."""
-    if proxy['server'] in ('localhost', LOCAL) and proxy['server_port'] == port:
+    if not cached_http and proxy['server'] in ('localhost', LOCAL) and proxy['server_port'] == port:
         raise Problem('Адрес совпадает с локальным портом Relay.')
     core_bin = HERE / 'relay-net'
     if not core_bin.is_file():
@@ -875,7 +887,8 @@ def start(proxy, port, watch_owners=None, owner_grace=1.2):
     if watch_owners is None:
         watch_owners = _any_owner_alive(ROOT)
     spec = dict(
-        payload=config(proxy, port),
+        payload=dict(port=port) if cached_http else config(proxy, port),
+        cached_http=cached_http,
         root=str(ROOT),
         config=str(CONFIG),
         pid_file=str(PID),
@@ -885,7 +898,7 @@ def start(proxy, port, watch_owners=None, owner_grace=1.2):
         owner_grace=float(owner_grace),
     )
     cmd = [sys.executable, str(HERE / 'relay.py'), 'supervise']
-    capture = redirect_enabled(preferences())
+    capture = not cached_http and redirect_enabled(preferences())
     if capture:
         if not redirect_available():
             raise Problem('Установите пакет Relay для Arch, nftables и polkit.')
@@ -1366,7 +1379,7 @@ def handle(req, lock=None):
         stop()
         return state()
     if action in ('stop', 'disconnect'):
-        stop()
+        stop(keep_http=True)
         if settings:
             write(SETTINGS, json.dumps(settings | {'paused': True}))
         return state()
