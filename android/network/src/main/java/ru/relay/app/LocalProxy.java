@@ -104,8 +104,13 @@ final class LocalProxy implements Closeable {
         for(Socket s:sockets)drop(s);
     }
     synchronized void networkChanged(){
-        // Keep local application sockets alive while the Go core replaces the WAN lanes.
-        if(core==null||!core.networkChanged())resetConnections();
+        // A network notification is not proof of failure. Keep active direct
+        // and proxied streams, and only discard unused preconnected sockets.
+        if(core!=null&&!core.networkChanged()){
+            core.close();
+            core=null;
+        }
+        clearWarmPool();
     }
     private void closeMux(){
         List<MuxClient> old;
@@ -270,7 +275,9 @@ final class LocalProxy implements Closeable {
         try{
             client.setTcpNoDelay(true);
             client.setSoTimeout(15000);
-            DataInputStream in=new DataInputStream(client.getInputStream());
+            // Read headers in blocks. Keep this same reader for pipelined
+            // request bodies and TLS bytes already read after CONNECT.
+            DataInputStream in=new DataInputStream(new BufferedInputStream(client.getInputStream(),8192));
             OutputStream out=client.getOutputStream();
             int first=in.read();
             boolean socks=first==5;
@@ -333,16 +340,16 @@ final class LocalProxy implements Closeable {
             else send(out,"HTTP/1.1 200 Connection Established\r\n\r\n");
             client.setSoTimeout(0);peer.setSoTimeout(0);
             final Socket dest=peer;
-            pool.execute(()->copy(client,dest));
-            copy(peer,client);
+            pool.execute(()->copy(in,dest));
+            copy(peer.getInputStream(),client);
         }catch(Exception ignored){
             // No fallback to a direct connection when the configured proxy fails.
         }finally{drop(client);drop(peer);slots.release();}
     }
-    static void copy(Socket from,Socket to){
+    private static void copy(InputStream in,Socket to){
         try{
-            byte[] buf=new byte[65536];
-            InputStream in=from.getInputStream(); OutputStream out=to.getOutputStream();
+            byte[] buf=new byte[32768];
+            OutputStream out=to.getOutputStream();
             int count;while((count=in.read(buf))!=-1)out.write(buf,0,count);
             to.shutdownOutput();
         }catch(IOException e){try{to.close();}catch(IOException ignored){}}
@@ -963,15 +970,7 @@ final class LocalProxy implements Closeable {
         int remote=p.getInt("server_port");
         if("https".equals(scheme)){
             NativeCore active=coreFor(p);
-            if(active!=null){
-                CheckResult first=checkCore(active,host,16000);
-                if(first.ms<=550)return first;
-                try{return checkCore(active,host,4000);}
-                catch(IOException failure){
-                    if(checkAborted||!active.alive())throw failure;
-                    return first;
-                }
-            }
+            if(active!=null)return checkCore(active,host,9000);
             // Legacy Java client for builds without the native library.
             if(!muxUnsupported){
                 MuxClient mc=getMuxClient(p,server,remote,true);
