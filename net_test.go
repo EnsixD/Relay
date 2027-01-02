@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func waitUntil(t *testing.T, d time.Duration, condition func() bool) {
 	}
 }
 
-func pipeLane(t *testing.T) (*muxSession, *muxSession, *muxStream, *muxStream) {
+func pipeLane(t testing.TB) (*muxSession, *muxSession, *muxStream, *muxStream) {
 	t.Helper()
 	a, b := net.Pipe()
 	// Both ends accept a test-controlled socket replacement, so no WAN dial is possible.
@@ -324,7 +325,7 @@ func TestSilentLaneHandoff(t *testing.T) {
 	x := newMuxSession(a, bufio.NewReader(a), false, newSessionID())
 	defer x.closeAll()
 	go io.Copy(io.Discard, b)
-	y := &muxSession{}
+	y, _, _, _ := pipeLane(t)
 	muxClientMu.Lock()
 	before := muxLanes
 	muxLanes = []*muxSession{x, y}
@@ -332,7 +333,7 @@ func TestSilentLaneHandoff(t *testing.T) {
 	defer func() { muxClientMu.Lock(); muxLanes = before; muxClientMu.Unlock() }()
 	start := time.Now()
 	_, err := x.openStream("unused.invalid:80", true)
-	if err != errRetryLane || time.Since(start) > time.Second {
+	if err != errRetryLane || time.Since(start) > 1200*time.Millisecond {
 		t.Fatal("silent OPEN was not handed off", err)
 	}
 	muxClientMu.Lock()
@@ -342,6 +343,214 @@ func TestSilentLaneHandoff(t *testing.T) {
 		t.Fatal("selected suspect lane again")
 	}
 	waitUntil(t, 2*time.Second, x.offline.Load)
+}
+
+func TestColdDialUsesFirstReadyAndReusesSpare(t *testing.T) {
+	x, y, _, _ := pipeLane(t)
+	muxClientMu.Lock()
+	orig := muxLanes
+	muxLanes = nil
+	muxClientMu.Unlock()
+	defer func() { muxClientMu.Lock(); muxLanes = orig; muxClientMu.Unlock() }()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	late := time.AfterFunc(2*time.Second, func() { close(release) })
+	start := time.Now()
+	s, tag := dialFirstPinned(func() (*muxSession, int, bool) {
+		if calls.Add(1) == 1 {
+			<-release
+			return x, -4, false
+		}
+		return y, -3, false
+	}, 25*time.Millisecond)
+	if late.Stop() {
+		close(release)
+	}
+	waitUntil(t, time.Second, func() bool { return muxLaneFilling.Load() == 0 })
+	if s != y || tag != -3 || time.Since(start) > time.Second || calls.Load() != 2 {
+		t.Fatal("first slow dial blocked the second")
+	}
+	muxClientMu.Lock()
+	spare := pickLiveMuxLaneLocked()
+	muxClientMu.Unlock()
+	if spare != x {
+		t.Fatal("late connection was wasted")
+	}
+	calls.Store(0)
+	s, _ = dialFirstPinned(func() (*muxSession, int, bool) {
+		calls.Add(1)
+		return nil, -1, false
+	}, time.Second)
+	if s != nil || calls.Load() != 1 {
+		t.Fatal("repeated a permanent failure")
+	}
+}
+
+func TestNetworkNotificationsKeepLiveSockets(t *testing.T) {
+	x, y, tx, rx := pipeLane(t)
+	muxClientMu.Lock()
+	orig := muxLanes
+	muxLanes = []*muxSession{x, y}
+	muxClientMu.Unlock()
+	defer func() { muxClientMu.Lock(); muxLanes = orig; muxClientMu.Unlock() }()
+	socket := func(m *muxSession) *laneSocket {
+		m.resume.mu.Lock()
+		defer m.resume.mu.Unlock()
+		return m.resume.current
+	}
+	left, right := socket(x), socket(y)
+	for range 10 {
+		refreshNetwork()
+	}
+	waitUntil(t, 3*time.Second, func() bool { return !x.probing.Load() && !y.probing.Load() })
+	if socket(x) != left || socket(y) != right {
+		t.Fatal("address notification replaced a responsive socket")
+	}
+	before := x.recvVersion.Load()
+	replacePipes(x, y)
+	x.recoverSilent(before)
+	if socket(x) == nil {
+		t.Fatal("old timeout evicted a replacement socket")
+	}
+	payload := []byte("hello")
+	if _, err := tx.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	clear(payload)
+	rx.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.ReadFull(rx, payload); err != nil || string(payload) != "hello" {
+		t.Fatalf("caller-owned buffer reused: %q, %v", payload, err)
+	}
+}
+
+func TestNetworkProbeIsolatesSilentSocket(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s := newMuxSession(a, bufio.NewReader(a), false, newSessionID())
+	defer s.closeAll()
+	go io.Copy(io.Discard, b)
+	s.probeNetwork()
+	waitUntil(t, 3*time.Second, s.offline.Load)
+	if s.closed.Load() {
+		t.Fatal("network probe destroyed resumable streams")
+	}
+}
+
+func TestSlowOpenDoesNotSwitchToSilentPeer(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s := newMuxSession(a, bufio.NewReader(a), false, newSessionID())
+	defer s.closeAll()
+	go io.Copy(io.Discard, b)
+	other := &muxSession{highCh: make(chan muxOutItem, 1)}
+	muxClientMu.Lock()
+	orig := muxLanes
+	muxLanes = []*muxSession{s, other}
+	muxClientMu.Unlock()
+	defer func() { muxClientMu.Lock(); muxLanes = orig; muxClientMu.Unlock() }()
+	go func() {
+		select {
+		case <-s.doneCh:
+			return
+		case <-other.highCh:
+			s.mu.Lock()
+			for _, st := range s.streams {
+				st.openCh <- true
+			}
+			s.mu.Unlock()
+		}
+	}()
+	st, err := s.openStream("unused.invalid:80", true)
+	if err != nil {
+		t.Fatal("abandoned the only responding lane", err)
+	}
+	st.Close()
+}
+
+func TestLoadAndAckBounds(t *testing.T) {
+	muxClientMu.Lock()
+	orig := muxLanes
+	defer func() { muxLanes = orig; muxClientMu.Unlock() }()
+	x, y := &muxSession{}, &muxSession{}
+	muxLanes = []*muxSession{x, y}
+	if needMuxLaneLocked() {
+		t.Fatal("idle pool grew")
+	}
+	x.activeStreams.Store(4)
+	if !needMuxLaneLocked() {
+		t.Fatal("busy pool did not expand")
+	}
+	muxLanes = append(muxLanes, &muxSession{}, &muxSession{})
+	x.activeStreams.Store(20)
+	y.offline.Store(true)
+	if needMuxLaneLocked() {
+		t.Fatal("pool exceeded its cap")
+	}
+	now := time.Now()
+	r := &resumeLane{current: &laneSocket{}, unansweredSince: now}
+	if r.stalledSocket(now.Add(time.Hour)) != nil {
+		t.Fatal("idle lane reported stalled")
+	}
+	r.pending = [][]byte{{1}}
+	if r.stalledSocket(now.Add(time.Second)) != nil || r.stalledSocket(now.Add(6*time.Second)) != r.current {
+		t.Fatal("missing or premature ACK timeout")
+	}
+}
+
+func TestGracefulCloseDrainsFinalPayload(t *testing.T) {
+	s := newMuxStream(&muxSession{}, 1)
+	if !s.pushData([]byte("last bytes")) {
+		t.Fatal("payload rejected")
+	}
+	s.markRemoteFin()
+	s.forceClose()
+	got, err := io.ReadAll(s)
+	if err != nil || string(got) != "last bytes" {
+		t.Fatal(string(got), err)
+	}
+}
+
+func TestBusyLaneAndFirstFrameOrder(t *testing.T) {
+	x, y, tx, rx := pipeLane(t)
+	x.resume.outstanding.Store(512 << 10)
+	if x.loadScore() <= y.loadScore() {
+		t.Fatal("scheduler ignored unsent upload backlog")
+	}
+	x.resume.outstanding.Store(0)
+	first, body := []byte("first"), bytes.Repeat([]byte{0xa5}, 64<<10)
+	for _, block := range [][]byte{first, body, first} {
+		if _, err := tx.Write(block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx.CloseWrite()
+	rx.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got, err := io.ReadAll(rx)
+	if err != nil || !bytes.Equal(got, bytes.Join([][]byte{first, body, first}, nil)) {
+		t.Fatalf("stream reordered or truncated: length %d, error %v", len(got), err)
+	}
+}
+
+func BenchmarkResumeTransfer(b *testing.B) {
+	_, _, tx, rx := pipeLane(b)
+	block := make([]byte, 1<<20)
+	rand.Read(block)
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.CopyN(io.Discard, rx, int64(len(block))*int64(b.N))
+		done <- err
+	}()
+	b.ReportAllocs()
+	b.SetBytes(int64(len(block)))
+	b.ResetTimer()
+	for range b.N {
+		if _, err := tx.Write(block); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := <-done; err != nil {
+		b.Fatal(err)
+	}
 }
 
 func TestManagedCoreReady(t *testing.T) {

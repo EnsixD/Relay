@@ -66,7 +66,7 @@ type options struct {
 
 var cfg options
 var clientSessions = tls.NewLRUClientSessionCache(128)
-var copyBufPool = sync.Pool{New: func() any { b := make([]byte, 128*1024); return &b }}
+var copyBufPool = sync.Pool{New: func() any { b := make([]byte, muxMaxChunk); return &b }}
 var preferredTier atomic.Int32
 var tierLocked atomic.Bool
 var raceMu sync.Mutex
@@ -1098,7 +1098,7 @@ func dialRoute(host string, port int, action string) (net.Conn, io.Reader) {
 		}
 	}
 
-	// Share four long-lived authenticated WebSockets across application streams.
+	// Share long-lived authenticated WebSockets across application streams.
 	if !muxUnsupported.Load() && os.Getenv("RELAY_NO_MUX") == "" {
 		for attempt := 0; attempt < 2; attempt++ {
 			sess := getClientMux(p, canCoverSNI)
@@ -1246,10 +1246,11 @@ const (
 	muxPong        = 7
 	muxWindow      = 8
 	muxInitWin     = 2 * 1024 * 1024
-	muxWindowBatch = 256 * 1024
+	muxWindowBatch = 64 * 1024
 	muxMaxChunk    = 32 * 1024
 	muxMaxFrame    = 131072 + 64
-	muxPoolSize    = 2
+	muxWarmLanes   = 2
+	muxPoolSize    = 4
 	nginx404Body   = "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
 )
 
@@ -1444,9 +1445,7 @@ func (a muxAddr) String() string  { return string(a) }
 
 type muxOutItem struct {
 	wsOpcode byte
-	ftype    byte
-	id       uint32
-	data     []byte
+	frame    []byte
 	frameNum uint32
 }
 
@@ -1511,8 +1510,12 @@ func (s *muxStream) forceClose() {
 	}
 	s.recvMu.Lock()
 	s.recvClosed = true
-	s.recvBuf = nil
-	s.recvBytes = 0
+	// A FIN may be followed immediately by CLOSE. The reader still owns
+	// the bytes received before FIN, even if it hasn't been scheduled yet.
+	if !s.recvEOF {
+		s.recvBuf = nil
+		s.recvBytes = 0
+	}
 	s.recvCond.Broadcast()
 	s.recvMu.Unlock()
 	s.sendMu.Lock()
@@ -1603,9 +1606,7 @@ func (s *muxStream) Write(p []byte) (int, error) {
 		fnum := s.frameCount
 		s.sendMu.Unlock()
 
-		cp := make([]byte, n)
-		copy(cp, p[:n])
-		if err := s.sess.sendFrame(muxData, s.id, cp, fnum); err != nil {
+		if err := s.sess.sendFrame(muxData, s.id, p[:n], fnum); err != nil {
 			return written, err
 		}
 		written += n
@@ -1631,8 +1632,16 @@ func (s *muxStream) Close() error {
 		return nil
 	}
 	s.sess.removeStream(s.id)
+	s.sendMu.Lock()
+	sentFin := s.sendClosed
+	s.sendMu.Unlock()
+	s.recvMu.Lock()
+	complete := sentFin && s.recvEOF
+	s.recvMu.Unlock()
 	s.forceClose()
-	_ = s.sess.sendFrame(muxClose, s.id, nil, 0)
+	if !complete {
+		_ = s.sess.sendFrame(muxClose, s.id, nil, 0)
+	}
 	return nil
 }
 
@@ -1653,6 +1662,8 @@ func (s *muxStream) SetWriteDeadline(t time.Time) error { return nil }
 type muxSession struct {
 	resume        *resumeLane
 	offline       atomic.Bool
+	probing       atomic.Bool
+	lastProbe     atomic.Int64
 	suspectUntil  atomic.Int64
 	conn          net.Conn
 	br            *bufio.Reader
@@ -1694,47 +1705,50 @@ func newMuxSession(conn net.Conn, br *bufio.Reader, isClient bool, sessionID str
 	return s
 }
 
+func (m *muxSession) accountTraffic(n int, now int64) {
+	// Reset on the next transfer, even if nobody asked for a score while idle.
+	if now-m.lastActivity.Swap(now) > int64(time.Second) {
+		m.recentBytes.Store(0)
+	}
+	m.recentBytes.Add(int64(n))
+}
+
 func (m *muxSession) loadScore() int64 {
 	active := int64(m.activeStreams.Load())
-	if active == 0 {
-		return 0
+	// A file upload can fill the replay queue after leaving bulkCh. Prefer
+	// another socket for fresh page loads until the peer catches up.
+	queued := int64(len(m.bulkCh)) * 2
+	if m.resume != nil {
+		queued += m.resume.outstanding.Load() / (32 << 10)
 	}
-	// Decay bulk penalty when lane was quiet for >500ms so interactive traffic spreads smoothly.
+	if active == 0 {
+		return queued
+	}
 	bytes := m.recentBytes.Load()
-	if time.Now().UnixNano()-m.lastActivity.Load() > int64(500*time.Millisecond) {
-		m.recentBytes.Store(0)
+	if time.Now().UnixNano()-m.lastActivity.Load() > int64(time.Second) {
 		bytes = 0
 	}
 	bulkPenalty := bytes / (128 * 1024)
 	if bulkPenalty > 64 {
 		bulkPenalty = 64
 	}
-	return active*4 + bulkPenalty + int64(len(m.bulkCh))*2
+	return active*4 + bulkPenalty + queued
 }
 
 func (m *muxSession) writeLoop() {
 	rng := newFastRng()
-	var payloadBuf []byte
 	var frameBuf []byte
 	writeOne := func(item muxOutItem) error {
+		buf := item.frame
 		if item.wsOpcode != 0x02 {
-			return wsWriteFrameFast(m.bw, &rng, item.wsOpcode, item.data, m.isClient, &frameBuf)
+			return wsWriteFrameFast(m.bw, &rng, item.wsOpcode, buf, m.isClient, &frameBuf)
 		}
-		padLen := muxPadLen(&rng, item.ftype, len(item.data), item.frameNum)
-		need := 10 + len(item.data) + int(padLen)
-		if cap(payloadBuf) < need {
-			payloadBuf = make([]byte, need)
-		}
-		buf := payloadBuf[:need]
-		buf[0] = item.ftype
-		binary.BigEndian.PutUint32(buf[1:5], item.id)
-		binary.BigEndian.PutUint32(buf[5:9], uint32(len(item.data)))
+		padLen := muxPadLen(&rng, buf[0], len(buf)-10, item.frameNum)
 		buf[9] = padLen
-		if len(item.data) > 0 {
-			copy(buf[10:], item.data)
-		}
 		if padLen > 0 {
-			rng.fill(buf[10+len(item.data):])
+			end := len(buf)
+			buf = append(buf, make([]byte, padLen)...)
+			rng.fill(buf[end:])
 		}
 		if m.resume != nil {
 			return m.resume.enqueue(buf)
@@ -1743,17 +1757,30 @@ func (m *muxSession) writeLoop() {
 	}
 
 	batch := 0
+	var pendingBulk muxOutItem
 	for {
 		var item muxOutItem
-		// Always prioritize highCh (control frames, WINDOW credits, small interactive packets).
+		// A select may choose bulk even when both queues have become ready.
+		// Recheck highCh before sending it so the first small frame for a new
+		// stream always precedes its subsequent data and FIN.
 		select {
 		case item = <-m.highCh:
 		default:
-			select {
-			case item = <-m.highCh:
-			case item = <-m.bulkCh:
-			case <-m.doneCh:
-				return
+			if pendingBulk.frame != nil {
+				item, pendingBulk = pendingBulk, muxOutItem{}
+			} else {
+				select {
+				case item = <-m.highCh:
+				case bulk := <-m.bulkCh:
+					select {
+					case item = <-m.highCh:
+						pendingBulk = bulk
+					default:
+						item = bulk
+					}
+				case <-m.doneCh:
+					return
+				}
 			}
 		}
 		if err := writeOne(item); err != nil {
@@ -1764,7 +1791,7 @@ func (m *muxSession) writeLoop() {
 			continue
 		}
 		batch++
-		if batch >= 4 || (len(m.highCh) == 0 && len(m.bulkCh) == 0) {
+		if batch >= 4 || (pendingBulk.frame == nil && len(m.highCh) == 0 && len(m.bulkCh) == 0) {
 			if err := m.bw.Flush(); err != nil {
 				m.closeAll()
 				return
@@ -1774,17 +1801,32 @@ func (m *muxSession) writeLoop() {
 	}
 }
 
+func newMuxItem(ftype byte, id uint32, data []byte, frameNum uint32) muxOutItem {
+	// Copy the caller's bytes once. The writer transfers this allocation to
+	// the replay queue, where it stays immutable until acknowledged.
+	frame := make([]byte, 10+len(data))
+	frame[0] = ftype
+	binary.BigEndian.PutUint32(frame[1:5], id)
+	binary.BigEndian.PutUint32(frame[5:9], uint32(len(data)))
+	copy(frame[10:], data)
+	return muxOutItem{wsOpcode: 0x02, frame: frame, frameNum: frameNum}
+}
+
 func (m *muxSession) sendFrame(ftype byte, id uint32, data []byte, frameNum uint32) error {
 	if m.closed.Load() {
 		return io.ErrClosedPipe
 	}
-	item := muxOutItem{wsOpcode: 0x02, ftype: ftype, id: id, data: data, frameNum: frameNum}
-	// Only out-of-band control frames (no byte-order dependency with stream data)
-	// bypass dataCh; all muxData and muxFin frames stay strictly ordered in dataCh.
+	item := newMuxItem(ftype, id, data, frameNum)
+	// Only abortive CLOSE bypasses bulk traffic. Graceful shutdown uses
+	// ordered FIN in each direction and needs no extra CLOSE.
 	isControl := ftype == muxOpen || ftype == muxOpenOK || ftype == muxWindow || ftype == muxPing || ftype == muxPong || ftype == muxClose
 	if ftype == muxData && len(data) > 0 {
-		m.recentBytes.Add(int64(len(data)))
-		m.lastActivity.Store(time.Now().UnixNano())
+		m.accountTraffic(len(data), time.Now().UnixNano())
+		// Only the first small frame (typically a TLS ClientHello) has no
+		// preceding stream data it could overtake.
+		if frameNum == 1 && len(data) <= 4096 {
+			isControl = true
+		}
 	}
 	if !isControl {
 		select {
@@ -1809,7 +1851,7 @@ func (m *muxSession) sendWsPong(data []byte) {
 	cp := make([]byte, len(data))
 	copy(cp, data)
 	select {
-	case m.highCh <- muxOutItem{wsOpcode: 0x0A, data: cp}:
+	case m.highCh <- muxOutItem{wsOpcode: 0x0A, frame: cp}:
 	case <-m.doneCh:
 	}
 }
@@ -1851,6 +1893,31 @@ func (m *muxSession) closeAll() {
 
 var errRetryLane = errors.New("retry on a responsive lane")
 
+// Do not abandon a slow OPEN in favour of another equally silent lane.
+// The first OPEN to hit this path asks idle alternatives for proof of life.
+// Subsequent streams in the same burst share those probes.
+func (m *muxSession) responsiveAlternate(since int64) bool {
+	muxClientMu.Lock()
+	defer muxClientMu.Unlock()
+	now := time.Now().UnixNano()
+	for _, other := range muxLanes {
+		if other == m || other.closed.Load() || other.offline.Load() || other.suspectUntil.Load() > now {
+			continue
+		}
+		if other.lastRecv.Load() >= since {
+			return true
+		}
+		if now-other.lastProbe.Load() >= int64(time.Second) {
+			other.lastProbe.Store(now)
+			select {
+			case other.highCh <- newMuxItem(muxPing, 0, nil, 0):
+			default:
+			}
+		}
+	}
+	return false
+}
+
 func (m *muxSession) openStream(dst string, canRetry bool) (*muxStream, error) {
 	if m.closed.Load() || m.offline.Load() {
 		return nil, io.ErrClosedPipe
@@ -1866,6 +1933,7 @@ func (m *muxSession) openStream(dst string, canRetry bool) (*muxStream, error) {
 	m.activeStreams.Add(1)
 	m.mu.Unlock()
 
+	started := time.Now()
 	before := m.recvVersion.Load()
 	if err := m.sendFrame(muxOpen, id, []byte(dst), 0); err != nil {
 		m.removeStream(id)
@@ -1887,26 +1955,18 @@ func (m *muxSession) openStream(dst string, canRetry bool) (*muxStream, error) {
 			if m.recvVersion.Load() != before {
 				continue
 			}
-			muxClientMu.Lock()
-			hasAlternate := false
-			for _, other := range muxLanes {
-				if other != m && !other.closed.Load() && !other.offline.Load() && other.suspectUntil.Load() <= time.Now().UnixNano() {
-					hasAlternate = true
-					break
+			if !m.responsiveAlternate(started.UnixNano()) {
+				if time.Since(started) < 2500*time.Millisecond {
+					early = time.After(200 * time.Millisecond)
 				}
-			}
-			if hasAlternate {
-				m.suspectUntil.Store(time.Now().Add(5 * time.Second).UnixNano())
-			}
-			muxClientMu.Unlock()
-			if !hasAlternate {
 				continue
 			}
-			time.AfterFunc(900*time.Millisecond, func() {
-				if !m.closed.Load() && !m.offline.Load() && m.recvVersion.Load() == before {
-					m.recoverLane()
-				}
-			})
+			if m.recvVersion.Load() != before {
+				continue
+			}
+			if m.suspectUntil.Swap(time.Now().Add(5*time.Second).UnixNano()) < started.UnixNano() {
+				time.AfterFunc(900*time.Millisecond, func() { m.recoverSilent(before) })
+			}
 			m.removeStream(id)
 			st.forceClose()
 			_ = m.sendFrame(muxClose, id, nil, 0)
@@ -1922,12 +1982,13 @@ func (m *muxSession) openStream(dst string, canRetry bool) (*muxStream, error) {
 			m.removeStream(id)
 			st.forceClose()
 			// Evict the physical socket. Preserve established streams on resumable lanes.
+			version := m.recvVersion.Load()
 			if time.Since(time.Unix(0, m.lastRecv.Load())) > 4*time.Second {
 				diagLog("wss-mux lane unresponsive on openStream; evicting zombie lane")
 				if m.activeStreams.Load() == 0 {
 					m.closeAll()
 				} else {
-					m.recoverLane()
+					m.recoverSilent(version)
 				}
 			}
 			_ = m.sendFrame(muxClose, id, nil, 0)
@@ -1945,6 +2006,9 @@ func (m *muxSession) readLoop() {
 			raw, err = m.resume.read()
 		} else {
 			raw, err = wsReadBinary(m.br, m.sendWsPong)
+			if err == nil {
+				m.recvVersion.Add(1)
+			}
 		}
 		if err != nil {
 			return
@@ -1999,8 +2063,7 @@ func (m *muxSession) readLoop() {
 			}
 		case muxData:
 			if dlen > 0 {
-				m.recentBytes.Add(int64(dlen))
-				m.lastActivity.Store(now)
+				m.accountTraffic(dlen, now)
 			}
 			m.mu.Lock()
 			st := m.streams[id]
@@ -2041,7 +2104,12 @@ func (m *muxSession) readLoop() {
 }
 
 func (m *muxSession) keepaliveLoop() {
-	ticker := time.NewTicker(12 * time.Second)
+	const interval = 12 * time.Second
+	tick := interval
+	if m.isClient && m.resume != nil {
+		tick = 2 * time.Second
+	}
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	for {
 		select {
@@ -2055,7 +2123,17 @@ func (m *muxSession) keepaliveLoop() {
 		if m.offline.Load() {
 			continue
 		}
-		sentAt := time.Now().UnixNano()
+		if m.isClient && m.resume != nil {
+			if w := m.resume.stalledSocket(time.Now()); w != nil {
+				diagLog("mux acknowledgements stalled; resuming lane")
+				m.resume.detach(w)
+				continue
+			}
+			if time.Since(time.Unix(0, m.lastRecv.Load())) < interval {
+				continue
+			}
+		}
+		before := m.recvVersion.Load()
 		if err := m.sendFrame(muxPing, 0, nil, 0); err != nil {
 			return
 		}
@@ -2066,9 +2144,9 @@ func (m *muxSession) keepaliveLoop() {
 			return
 		case <-t.C:
 		}
-		if !m.closed.Load() && !m.offline.Load() && m.lastRecv.Load() < sentAt {
+		if !m.closed.Load() && !m.offline.Load() && m.recvVersion.Load() == before {
 			diagLog("wss-mux keepalive timeout; closing stale lane")
-			m.recoverLane()
+			m.recoverSilent(before)
 		}
 	}
 }
@@ -2328,36 +2406,80 @@ func usesReality(p upstream) bool {
 	return p.Scheme == "https" && len(pinnedSHA256) == 32 && len(p.Password) >= 24 && os.Getenv("RELAY_NO_REALITY") == ""
 }
 
-func dialRealityMux(p upstream) (*muxSession, int) {
-	if !usesReality(p) {
-		return nil, -1
+func tryPinnedMux(p upstream) (*muxSession, int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, hostHdr, usedReality, err := dialPinnedMuxTLS(ctx, p)
+	cancel()
+	if err != nil {
+		diagLog("pinned-mux dial failed: %v", err)
+		return nil, -1, !strings.Contains(err.Error(), "non-reality server certificate")
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		c, hostHdr, usedReality, err := dialPinnedMuxTLS(ctx, p)
-		cancel()
-		if err != nil {
-			diagLog("pinned-mux attempt %d failed: %v", attempt+1, err)
-			if strings.Contains(err.Error(), "non-reality server certificate") {
-				return nil, -1
-			}
-			continue
-		}
-		sess, code, uerr := upgradeClientMux(c, p, hostHdr)
-		if uerr != nil {
-			c.Close()
-			diagLog("pinned-mux upgrade failed (%d): %v", code, uerr)
-			if code == 400 || code == 404 || code == 405 || code == 501 || code == 502 {
-				return nil, -1
-			}
-			continue
-		}
-		if usedReality {
-			return sess, -3
-		}
-		return sess, -4
+	sess, code, err := upgradeClientMux(c, p, hostHdr)
+	if err != nil {
+		c.Close()
+		diagLog("pinned-mux upgrade failed (%d): %v", code, err)
+		return nil, -1, code == 0 || code >= 500 && code != 501 && code != 502
 	}
-	return nil, -1
+	tierLocked.Store(true)
+	if usedReality {
+		return sess, -3, false
+	}
+	return sess, -4, false
+}
+
+// A slow first handshake should not hold up every new browser request. Use
+// the second normal attempt as a staggered spare; never race application data.
+func dialFirstPinned(attempt func() (*muxSession, int, bool), delay time.Duration) (*muxSession, int) {
+	type result struct {
+		session *muxSession
+		tag     int
+		retry   bool
+	}
+	results := make(chan result, 2)
+	run := func() {
+		s, tag, retry := attempt()
+		results <- result{s, tag, retry}
+	}
+	go run()
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case first := <-results:
+		if first.session != nil || !first.retry {
+			return first.session, first.tag
+		}
+		s, tag, _ := attempt()
+		return s, tag
+	case <-timer.C:
+	}
+	// Count the slower handshake as the background refill. Keep its result
+	// if the pool still needs a spare when it finishes.
+	muxLaneFilling.Add(1)
+	go run()
+	first := <-results
+	if first.session == nil {
+		second := <-results
+		muxLaneFilling.Add(-1)
+		return second.session, second.tag
+	}
+	go func() {
+		defer muxLaneFilling.Add(-1)
+		spare := (<-results).session
+		if spare == nil {
+			return
+		}
+		muxClientMu.Lock()
+		pickLiveMuxLaneLocked()
+		if !spare.closed.Load() && needMuxLaneLocked() {
+			muxLanes = append(muxLanes, spare)
+			muxClientMu.Unlock()
+			notifyMuxChange()
+			return
+		}
+		muxClientMu.Unlock()
+		spare.closeAll()
+	}()
+	return first.session, first.tag
 }
 
 func requestMuxUpgrade(c net.Conn, p upstream, sniHost, resumeID string) (*bufio.Reader, string, int, error) {
@@ -2430,16 +2552,10 @@ func upgradeClientMux(c net.Conn, p upstream, sniHost string) (*muxSession, int,
 }
 
 func dialOneMuxLane(p upstream, canCoverSNI bool) (*muxSession, int) {
-	// Primary: 1-packet X25519 TLS 1.3 (ALPN http/1.1, strict leaf pin) with automatic
-	// XTLS-REALITY fallback, carrying resumable WSS-MUX lanes.
-	if sess, tag := dialRealityMux(p); sess != nil {
-		tierLocked.Store(true)
-		return sess, tag
-	}
-	// A pinned Relay profile must authenticate the REALITY peer on every attempt.
-	// A transient redirect must never permanently downgrade the transport.
+	// Never downgrade a pinned profile to a different transport.
 	if usesReality(p) {
-		return nil, -1
+		sess, tag, _ := tryPinnedMux(p)
+		return sess, tag
 	}
 	var c net.Conn
 	winIdx := -1
@@ -2506,6 +2622,23 @@ func pickLiveMuxLaneLocked() *muxSession {
 	return best
 }
 
+// Keep two lanes for ordinary browsing. Extra sockets are useful when a page
+// opens many streams or a download shares the same TCP congestion window.
+// Count recovering lanes against the hard cap, but not against spare capacity.
+func needMuxLaneLocked() bool {
+	if len(muxLanes) >= muxPoolSize {
+		return false
+	}
+	live, streams := 0, 0
+	for _, s := range muxLanes {
+		if !s.offline.Load() && !s.closed.Load() {
+			live++
+			streams += int(s.activeStreams.Load())
+		}
+	}
+	return live < muxWarmLanes || streams >= live*2
+}
+
 func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 	if muxUnsupported.Load() || !tierLocked.Load() {
 		return
@@ -2518,14 +2651,22 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 		defer muxLaneFilling.Add(-1)
 		muxClientMu.Lock()
 		pickLiveMuxLaneLocked()
+		needed := needMuxLaneLocked()
 		have := len(muxLanes)
 		muxClientMu.Unlock()
-		if have >= muxPoolSize {
+		if !needed {
 			return
 		}
 		// Gently stagger additional lanes to avoid TLS handshake bursts on mobile carriers.
-		if have >= 2 {
+		if have >= muxWarmLanes {
 			time.Sleep(250 * time.Millisecond)
+			muxClientMu.Lock()
+			pickLiveMuxLaneLocked()
+			needed = needMuxLaneLocked()
+			muxClientMu.Unlock()
+			if !needed {
+				return
+			}
 		}
 		sess, winIdx := dialOneMuxLane(p, canCoverSNI)
 		if sess == nil {
@@ -2536,7 +2677,9 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 		if len(muxLanes) < muxPoolSize {
 			muxLanes = append(muxLanes, sess)
 			cnt := len(muxLanes)
+			more := needMuxLaneLocked()
 			muxClientMu.Unlock()
+			notifyMuxChange()
 			if winIdx == -4 {
 				diagLog("tls-mux lane %d/%d ready (1-pkt X25519 -> %s)", cnt, muxPoolSize, compactCoverSNI())
 			} else if winIdx == -3 {
@@ -2544,7 +2687,7 @@ func scheduleMuxLaneWarm(p upstream, canCoverSNI bool) {
 			} else if winIdx >= 0 && winIdx < len(allTiers) {
 				diagLog("wss-mux lane %d/%d ready via %s", cnt, muxPoolSize, allTiers[winIdx].name)
 			}
-			if cnt < muxPoolSize {
+			if more {
 				go func() {
 					time.Sleep(300 * time.Millisecond)
 					scheduleMuxLaneWarm(p, canCoverSNI)
@@ -2567,16 +2710,21 @@ func notifyMuxChange() {
 func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 	muxClientMu.Lock()
 	best := pickLiveMuxLaneLocked()
-	if best == nil && len(muxLanes) >= muxPoolSize {
-		// During an interface handoff, wait for the first successful resume.
-		// Never add an unbounded fifth lane if all four already have streams.
+	// A recovering lane may become ready before a concurrent cold dial does.
+	// Wake all waiters on either event, without spinning up more dialers.
+	if best == nil && (len(muxLanes) >= muxPoolSize || muxDialWait != nil) {
 		wait := time.NewTimer(12 * time.Second)
 		defer wait.Stop()
-		for best == nil && len(muxLanes) >= muxPoolSize {
-			changed := muxChanged
+		for best == nil && (len(muxLanes) >= muxPoolSize || muxDialWait != nil) {
+			changed, dialing := muxChanged, muxDialWait
 			muxClientMu.Unlock()
 			select {
 			case <-changed:
+			case <-dialing:
+				muxClientMu.Lock()
+				s := pickLiveMuxLaneLocked()
+				muxClientMu.Unlock()
+				return s
 			case <-wait.C:
 				return nil
 			}
@@ -2584,22 +2732,13 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 			best = pickLiveMuxLaneLocked()
 		}
 	}
-	liveCount := len(muxLanes)
 	if best != nil {
+		warm := needMuxLaneLocked()
 		muxClientMu.Unlock()
-		if liveCount < muxPoolSize {
+		if warm {
 			scheduleMuxLaneWarm(p, canCoverSNI)
 		}
 		return best
-	}
-	if muxDialWait != nil {
-		w := muxDialWait
-		muxClientMu.Unlock()
-		<-w
-		muxClientMu.Lock()
-		s := pickLiveMuxLaneLocked()
-		muxClientMu.Unlock()
-		return s
 	}
 	myWait := make(chan struct{})
 	muxDialWait = myWait
@@ -2614,9 +2753,20 @@ func getClientMux(p upstream, canCoverSNI bool) *muxSession {
 		close(myWait)
 	}()
 
-	sess, winIdx := dialOneMuxLane(p, canCoverSNI)
+	var sess *muxSession
+	var winIdx int
+	if usesReality(p) {
+		sess, winIdx = dialFirstPinned(func() (*muxSession, int, bool) {
+			return tryPinnedMux(p)
+		}, 600*time.Millisecond)
+	} else {
+		sess, winIdx = dialOneMuxLane(p, canCoverSNI)
+	}
 	if sess == nil {
-		return nil
+		muxClientMu.Lock()
+		existing := pickLiveMuxLaneLocked()
+		muxClientMu.Unlock()
+		return existing
 	}
 	if winIdx == -4 {
 		diagLog("tls-mux active (1-pkt X25519 -> %s)", compactCoverSNI())
@@ -2646,7 +2796,9 @@ func handle(c net.Conn) {
 		return
 	}
 	limit := &io.LimitedReader{R: c, N: 65536}
-	br := bufio.NewReaderSize(limit, 64*1024)
+	// The LimitedReader enforces the header limit. Most CONNECT requests fit
+	// in one page, and the reader stays alive for the lifetime of the client.
+	br := bufio.NewReader(limit)
 	prefix, e := br.Peek(1)
 	if e != nil {
 		return

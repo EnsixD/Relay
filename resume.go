@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,6 +76,8 @@ type resumeLane struct {
 	acked, received uint64
 	pending         [][]byte
 	buffered        int
+	outstanding     atomic.Int64 // byte count for scheduling without taking the lane lock
+	unansweredSince time.Time
 	ackTimer        *time.Timer
 	ackBytes        int
 }
@@ -102,6 +105,9 @@ func (r *resumeLane) attach(c net.Conn, br *bufio.Reader) *laneSocket {
 		r.expires = nil
 	}
 	r.current = w
+	if len(r.pending) > 0 {
+		r.unansweredSince = time.Now()
+	}
 	r.owner.lastRecv.Store(time.Now().UnixNano())
 	r.owner.recvVersion.Add(1)
 	r.owner.suspectUntil.Store(0)
@@ -131,6 +137,7 @@ func (r *resumeLane) close() {
 	}
 	r.pending = nil
 	r.buffered = 0
+	r.outstanding.Store(0)
 	r.ready.Broadcast()
 	r.mu.Unlock()
 	if !r.owner.isClient {
@@ -221,8 +228,7 @@ func (r *resumeLane) redial() {
 	r.owner.closeAll()
 }
 
-// Limit retained unacknowledged bytes AND frame count. A slow peer applies
-// backpressure instead of allowing an unbounded replay buffer.
+// enqueue takes ownership of frame. Bound both retained bytes and packet count.
 func (r *resumeLane) enqueue(frame []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -232,8 +238,12 @@ func (r *resumeLane) enqueue(frame []byte) error {
 	if r.closed {
 		return io.ErrClosedPipe
 	}
-	r.pending = append(r.pending, append([]byte(nil), frame...))
+	if len(r.pending) == 0 {
+		r.unansweredSince = time.Now()
+	}
+	r.pending = append(r.pending, frame)
 	r.buffered += len(frame)
+	r.outstanding.Store(int64(r.buffered))
 	if r.current != nil {
 		r.current.notify()
 	}
@@ -374,7 +384,11 @@ func (r *resumeLane) read() ([]byte, error) {
 				r.pending[i] = nil
 			}
 			r.pending = r.pending[consumed:]
+			r.outstanding.Store(int64(r.buffered))
 			r.acked = ack
+			if len(r.pending) > 0 {
+				r.unansweredSince = time.Now()
+			}
 			r.ready.Broadcast()
 		}
 		r.owner.lastRecv.Store(time.Now().UnixNano())
@@ -395,21 +409,71 @@ func (r *resumeLane) read() ([]byte, error) {
 	}
 }
 
-func (m *muxSession) recoverLane() {
-	if m.resume == nil {
-		m.closeAll()
-		return
+// A stalled upload or established HTTP/2 session may have no new OPENs.
+// Track unacknowledged frames, not the age of an idle connection.
+func (r *resumeLane) stalledSocket(now time.Time) *laneSocket {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.pending) != 0 && now.Sub(r.unansweredSince) >= 5*time.Second {
+		return r.current
 	}
-	m.resume.detach(nil)
+	return nil
 }
 
-// Called from Android's default-network callback. The listener and existing
-// local sockets stay open while cellular/Wi-Fi sockets are replaced.
+// Check progress and capture the socket together. A delayed timeout from a
+// previous network must never tear down a newly attached socket.
+func (m *muxSession) recoverSilent(version uint64) {
+	if m.resume == nil {
+		if m.recvVersion.Load() == version {
+			m.closeAll()
+		}
+		return
+	}
+	r := m.resume
+	r.mu.Lock()
+	w := r.current
+	stale := w != nil && m.recvVersion.Load() == version
+	r.mu.Unlock()
+	if stale {
+		r.detach(w)
+	}
+}
+
+// OS address notifications also fire for unrelated adapter changes. Probe each
+// lane independently, coalescing bursts. Any ACK or payload proves liveness.
+func (m *muxSession) probeNetwork() {
+	if m.closed.Load() || m.offline.Load() || !m.probing.CompareAndSwap(false, true) {
+		return
+	}
+	version := m.recvVersion.Load()
+	go func() {
+		defer m.probing.Store(false)
+		for _, delay := range []time.Duration{900 * time.Millisecond, 1100 * time.Millisecond} {
+			if m.sendFrame(muxPing, 0, nil, 0) != nil {
+				return
+			}
+			select {
+			case <-m.doneCh:
+				return
+			case <-time.After(delay):
+			}
+			if m.offline.Load() || m.recvVersion.Load() != version {
+				return
+			}
+		}
+		// A legacy session cannot replay streams. Leave it to the regular
+		// keepalive instead of forcing an early, destructive reset.
+		if m.resume != nil {
+			m.recoverSilent(version)
+		}
+	}()
+}
+
 func refreshNetwork() {
 	muxClientMu.Lock()
 	lanes := append([]*muxSession(nil), muxLanes...)
 	muxClientMu.Unlock()
 	for _, m := range lanes {
-		m.recoverLane()
+		m.probeNetwork()
 	}
 }
