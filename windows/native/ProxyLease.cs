@@ -126,8 +126,11 @@ internal sealed class ProxyLease
         }
     }
 
-    internal static bool Release(string path, RegistryKey? root = null)
+    internal static bool Release(string path, RegistryKey? root = null) => Release(path, out _, root);
+
+    internal static bool Release(string path, out int directPort, RegistryKey? root = null)
     {
+        directPort = 0;
         root ??= Registry.CurrentUser;
         var lease = Load(path);
         if (lease is null) return false;
@@ -167,6 +170,14 @@ internal sealed class ProxyLease
                 throw new IOException("Windows has not released the Relay proxy.");
         }
         File.Delete(path);
+        // Only offer the old port when we actually owned the enabled system
+        // proxy and restored a direct configuration. Respect external takeovers.
+        if (lease.PacUrl == "" && lease.Owns("AutoConfigURL", current) &&
+            current["ProxyEnable"]?.Value == "1" &&
+            after["ProxyEnable"]?.Value is null or "0" &&
+            string.IsNullOrEmpty(after["AutoConfigURL"]?.Value) &&
+            EnvironmentNames.All(name => name == "NO_PROXY" || string.IsNullOrEmpty(after[name]?.Value)))
+            directPort = lease.Port;
         return true;
     }
 }

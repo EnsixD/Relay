@@ -1,5 +1,5 @@
 #define MyAppName "Relay"
-#define MyAppVersion "1.2.4"
+#define MyAppVersion "1.2.6"
 #define MyAppPublisher "Relay"
 #define MyAppExeName "Relay.exe"
 

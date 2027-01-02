@@ -833,7 +833,7 @@ public partial class MainWindow : Window
                 b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 Add(list,b,10);
             }
-            Explain("Relay   ·   Windows   ·   1.2.5");
+        Explain("Relay   ·   Windows   ·   1.2.6");
             return;
         }
         if (_page == "look")
@@ -885,8 +885,8 @@ public partial class MainWindow : Window
             Explain(T("Откройте раздел «Приложения». Если программы нет на компьютере, Relay откроет страницу загрузки. Ярлыки на главной можно менять карандашом.",
                 "Open Apps. For missing apps, Relay opens the download page. Use the pencil on Home to choose shortcuts."));
             Heading(T("Сайт не открывается?","Site not loading?"));
-            Explain(T("Проверьте системный прокси в разделе «Подключение». В Firefox выберите «Использовать системные настройки прокси» и обновите вкладку. Уже открытые соединения могут сохранять прежний маршрут.",
-                "Check System proxy under Connection. In Firefox, select Use system proxy settings and reload the tab. Existing connections may retain the previous route."));
+            Explain(T("В Firefox выберите «Использовать системные настройки прокси». После отключения оставьте Relay в трее и обновите вкладку. Если Firefox запомнил адрес Relay, запросы к сайтам пойдут напрямую, когда Windows вернётся к прямому подключению.",
+                "In Firefox, select Use system proxy settings. After disconnecting, leave Relay in the tray and reload the tab. If Firefox remembers the Relay address, public sites will open directly once Windows returns to a direct connection."));
             return;
         }
         var routes=_engine.Routes;

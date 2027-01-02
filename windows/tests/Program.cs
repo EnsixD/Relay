@@ -119,14 +119,16 @@ try
     }
     ManualOnly();
     ManualOnly();
-    ProxyLease.Release(snapshot, root);
+    ProxyLease.Release(snapshot, out var directPort, root);
+    if (directPort != 0) throw new Exception("Direct HTTP enabled over the previous PAC");
     if (web.GetValue("AutoConfigURL") as string != "https://previous.example/proxy.pac" ||
         web.GetValue("ProxyEnable") is not 0 || web.GetValue("ProxyServer") as string != "old:81" ||
         blobs.GetValue("DefaultConnectionSettings") is not byte[] original || !original.SequenceEqual(new byte[] { 9, 8, 7 }))
         throw new Exception("Prior PAC lost after manual mode");
     ManualOnly();
     web.SetValue("AutoConfigURL", "https://external.example/proxy.pac");
-    ProxyLease.Release(snapshot, root);
+    ProxyLease.Release(snapshot, out directPort, root);
+    if (directPort != 0) throw new Exception("Direct HTTP enabled over an external PAC");
     if (web.GetValue("AutoConfigURL") as string != "https://external.example/proxy.pac")
         throw new Exception("Manual mode overwrote external PAC");
     web.SetValue("AutoConfigURL", "https://previous.example/proxy.pac");
@@ -136,7 +138,22 @@ try
     if (web.GetValue("ProxyServer") as string != "other:3128" || web.GetValue("ProxyEnable") is not 1 ||
         web.GetValue("AutoConfigURL") as string != "https://previous.example/proxy.pac")
         throw new Exception("External manual takeover");
-    Console.WriteLine("PASS isolated registry disconnect, port switch, restore, takeover and repeated release");
+    web.DeleteValue("AutoConfigURL");
+    ManualOnly();
+    ProxyLease.Release(snapshot, out directPort, root);
+    if (directPort != 0) throw new Exception("Direct HTTP enabled over the previous manual proxy");
+    web.SetValue("ProxyEnable", 0);
+    web.DeleteValue("ProxyServer");
+    ManualOnly();
+    ProxyLease.Release(snapshot, out directPort, root);
+    if (directPort != 0) throw new Exception("Direct HTTP enabled over another proxy environment");
+    foreach (string name in ProxyLease.EnvironmentNames) env.DeleteValue(name, false);
+    ManualOnly();
+    ProxyLease.Release(snapshot, out directPort, root);
+    if (directPort != 44113 || web.GetValue("ProxyEnable") is not 0 ||
+        ProxyLease.Release(snapshot, out directPort, root) || directPort != 0)
+        throw new Exception("Direct HTTP must require exactly one owned release");
+    Console.WriteLine("PASS isolated registry disconnect, port switch, restore, takeover and cached HTTP eligibility");
 }
 finally
 {
@@ -224,6 +241,75 @@ finally
 {
     core.StandardInput.Close();
     if (!core.WaitForExit(3000)) core.Kill();
+}
+
+// Exercise the actual Windows handoff on one port. No system proxy changes or
+// public network calls. Check that the old connections cannot cross modes.
+using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+{
+    Process? worker = null;
+    var config = WindowsRouting.Build(prefs, port, upstream);
+    void Switch(bool connected)
+    {
+        var old = worker;
+        worker = ProxyEngine.StartLocalProcess(exe, port, connected ? config : null,
+            old is null ? null : () => ProxyEngine.StopLocalProcess(old), _ => { });
+    }
+    async Task<TcpClient> Open()
+    {
+        var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, port, budget.Token);
+        return client;
+    }
+    async Task<string> Exchange(byte[] bytes)
+    {
+        using var req = await Open();
+        await req.GetStream().WriteAsync(bytes, budget.Token);
+        using var reader = new StreamReader(req.GetStream());
+        return await reader.ReadToEndAsync(budget.Token);
+    }
+    async Task ExpectClosed(TcpClient previous)
+    {
+        try
+        {
+            if (await previous.GetStream().ReadAsync(new byte[1], budget.Token) != 0)
+                throw new Exception("Old connection survived proxy switch");
+        }
+        catch (IOException e) when (e.InnerException is SocketException) { }
+    }
+    try
+    {
+        Switch(true);
+        for (int i = 0; i < 3; i++)
+        {
+            using var oldProxy = await Open();
+            await oldProxy.GetStream().WriteAsync("CON"u8.ToArray(), budget.Token);
+            Switch(false);
+            await ExpectClosed(oldProxy);
+            if (Pac.Resolve($"http://127.0.0.1:{port}/proxy.pac?off={i}", "github.com") != "DIRECT")
+                throw new Exception("Cached PAC still uses Relay");
+            string loop = $"CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n";
+            if (!(await Exchange(Encoding.ASCII.GetBytes(loop))).StartsWith("HTTP/1.1 502"))
+                throw new Exception("Cached HTTP accepted a private destination");
+            if (await Exchange([5, 1, 0]) != "" ||
+                await Exchange("GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Relay-Probe: 1\r\n\r\n"u8.ToArray()) != "")
+                throw new Exception("SOCKS or a probe used direct HTTP");
+            using var oldDirect = await Open();
+            await oldDirect.GetStream().WriteAsync("GET "u8.ToArray(), budget.Token);
+            Switch(true);
+            await ExpectClosed(oldDirect);
+            if (Pac.Resolve($"http://127.0.0.1:{port}/proxy.pac?on={i}", "github.com") != $"127.0.0.1:{port}")
+                throw new Exception("Proxy did not resume on the same address");
+        }
+        Switch(false);
+        worker!.StandardInput.Close();
+        if (!worker.WaitForExit(3000) || worker.ExitCode != 0) throw new Exception("Orphaned direct listener");
+        using var released = new TcpListener(IPAddress.Loopback, port);
+        released.Start();
+        released.Stop();
+        Console.WriteLine("PASS three on/off cycles, same port, stale sockets, PAC, no SOCKS, private hosts or orphan");
+    }
+    finally { ProxyEngine.StopLocalProcess(worker); }
 }
 
 // Verify MetaRoutes, WinDivert 2.2 ABI/filter compilation, and full MetaPacketBridge TCP/QUIC state machine.

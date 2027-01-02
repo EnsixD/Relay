@@ -172,6 +172,7 @@ public sealed class ProxyEngine
     private readonly Queue<string> _coreLogs = new();
 
     private volatile Process? _core;
+    private Process? _cachedHttp;
     private Process? _winws;
     private MetaDivert? _metaDivert;
     private string? _winwsStopFile;
@@ -549,12 +550,19 @@ public sealed class ProxyEngine
         catch { }
     }
 
-    private Process StartCoreProcess(ProxyConfig proxy, int port)
+    private Process StartCoreProcess(ProxyConfig proxy, int port, Action? releasePort = null)
     {
-        if (!File.Exists(_relayNetPath))
-            throw new FileNotFoundException("relay-net.exe not found next to Relay.exe.");
         ClearCoreLog();
-        var psi = new ProcessStartInfo(_relayNetPath)
+        return StartLocalProcess(_relayNetPath, port, WindowsRouting.Build(_routes, port, proxy),
+            releasePort, AppendCoreLog, OnCoreExited);
+    }
+
+    internal static Process StartLocalProcess(string path, int port, string? config, Action? releasePort,
+        Action<string?> log, Action<Process>? exited = null)
+    {
+        if (!File.Exists(path))
+            throw new FileNotFoundException("relay-net.exe not found next to Relay.exe.");
+        var psi = new ProcessStartInfo(path)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -563,27 +571,41 @@ public sealed class ProxyEngine
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        psi.ArgumentList.Add("managed");
+        psi.ArgumentList.Add(config is null ? "cached-http" : "managed");
+        if (releasePort != null) psi.ArgumentList.Add("handoff");
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start relay-net.exe.");
         try
         {
             // A TCP probe can succeed against a different application that won the port race.
             // Accept readiness only from this child after bind, and keep stdin open as a lease.
-            proc.ErrorDataReceived += (_, e) => AppendCoreLog(e.Data);
+            void Expect(string status)
+            {
+                var line = proc.StandardOutput.ReadLineAsync();
+                if (!line.Wait(TimeSpan.FromSeconds(4)) || line.Result != $"{status} {port}" || proc.HasExited)
+                    throw new InvalidOperationException("Local proxy failed to bind.");
+            }
+            proc.ErrorDataReceived += (_, e) => log(e.Data);
             proc.BeginErrorReadLine();
-            proc.StandardInput.WriteLine(WindowsRouting.Build(_routes, port, proxy));
+            proc.StandardInput.WriteLine(config ?? JsonSerializer.Serialize(new { port }));
             proc.StandardInput.Flush();
-            var ready = proc.StandardOutput.ReadLineAsync();
-            if (!ready.Wait(TimeSpan.FromSeconds(4)) || ready.Result != $"READY {port}" || proc.HasExited)
-                throw new InvalidOperationException("Local proxy failed to bind.");
-            proc.Exited += (_, _) => OnCoreExited(proc);
-            proc.EnableRaisingEvents = true;
+            if (releasePort != null)
+            {
+                Expect("BIND");
+                releasePort();
+                proc.StandardInput.WriteLine(port);
+                proc.StandardInput.Flush();
+            }
+            Expect("READY");
+            if (exited != null)
+            {
+                proc.Exited += (_, _) => exited(proc);
+                proc.EnableRaisingEvents = true;
+            }
             return proc;
         }
         catch
         {
-            try { if (!proc.HasExited) proc.Kill(); } catch { }
-            proc.Dispose();
+            StopLocalProcess(proc);
             throw;
         }
     }
@@ -672,6 +694,7 @@ public sealed class ProxyEngine
                     throw;
                 }
                 StopCoreUnsafe();
+                StopCachedHttpUnsafe();
                 _proxy = proposed;
                 _port = trialPort;
                 _paused = false;
@@ -719,9 +742,9 @@ public sealed class ProxyEngine
                     {
                         try
                         {
-                            _core = StartCoreProcess(proxySnap, _port);
+                            _core = StartCoreProcess(proxySnap, _port, _cachedHttp is null ? null : StopCachedHttpUnsafe);
                         }
-                        catch (InvalidOperationException)
+                        catch (InvalidOperationException) when (_cachedHttp is null)
                         {
                             _port = GetFreePort();
                             _core = StartCoreProcess(proxySnap, _port);
@@ -759,7 +782,7 @@ public sealed class ProxyEngine
             {
                 if (existingSession || _shuttingDown || !ReferenceEquals(_proxy, proxySnap) ||
                     !ReferenceEquals(_activeCheckCts, cts)) throw;
-                if (persistPauseOnFailure) Disconnect();
+                if (persistPauseOnFailure) Disconnect(manual: false);
                 else
                 {
                     SetSystemProxy(null);
@@ -810,15 +833,28 @@ public sealed class ProxyEngine
         throw lastErr ?? new TimeoutException("Proxy server did not respond on boot.");
     }
 
-    public void Disconnect()
+    public void Disconnect() => Disconnect(manual: true);
+
+    private void Disconnect(bool manual)
     {
         lock (_gate)
         {
             CancelCheck();
-            SetSystemProxy(null, requireRelease: true);
+            int restoredPort = SetSystemProxy(null, requireRelease: true);
+            bool keepHttp = manual && !_shuttingDown && !_paused && _routes.SystemProxy &&
+                            restoredPort > 0 && restoredPort == _port && _core is { HasExited: false };
             _paused = true;
-            StopCoreUnsafe();
             StopWinwsUnsafe();
+            // Firefox can retain the environment it inherited at startup. Drop
+            // every old connection, including upstream sessions, before serving
+            // a new request on the remembered address. Never do this on a drop.
+            try
+            {
+                if (keepHttp && WindowsUsesDirectConnection(restoredPort))
+                    _cachedHttp = StartLocalProcess(_relayNetPath, _port, null, StopCoreUnsafe, AppendCoreLog);
+            }
+            catch (Exception ex) { AppendCoreLog("Cannot serve cached HTTP clients: " + ex.GetType().Name); }
+            finally { if (_core != null) StopCoreUnsafe(); }
             LastIp = "";
             LastMs = 0;
             Persist();
@@ -832,6 +868,7 @@ public sealed class ProxyEngine
             CancelCheck();
             SetSystemProxy(null, requireRelease: true);
             StopCoreUnsafe();
+            StopCachedHttpUnsafe();
             StopWinwsUnsafe();
             _proxy = null;
             _port = 0;
@@ -970,14 +1007,25 @@ public sealed class ProxyEngine
     private void StopCoreUnsafe()
     {
         ++_coreGeneration;
-        if (_core is not null)
-        {
-            var proc = _core;
-            _core = null;
-            try { if (!proc.HasExited) proc.Kill(); } catch { }
-            try { proc.WaitForExit(1500); } catch { }
-            proc.Dispose();
-        }
+        var proc = _core;
+        _core = null;
+        StopLocalProcess(proc);
+    }
+
+    private void StopCachedHttpUnsafe()
+    {
+        var proc = _cachedHttp;
+        _cachedHttp = null;
+        StopLocalProcess(proc);
+    }
+
+    internal static void StopLocalProcess(Process? proc)
+    {
+        if (proc is null) return;
+        try { if (!proc.HasExited) proc.Kill(); }
+        catch { try { proc.StandardInput.Close(); } catch { } }
+        try { proc.WaitForExit(1500); } catch { }
+        proc.Dispose();
     }
 
     private static bool IsElevated()
@@ -1397,8 +1445,41 @@ public sealed class ProxyEngine
         }
     }
 
-    private void SetSystemProxy(int? port, bool requireRelease = false)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct InternetProxyConfig
     {
+        public int AutoDetect;
+        public IntPtr AutoConfigUrl, Proxy, Bypass;
+    }
+
+    [DllImport("winhttp.dll")]
+    private static extern bool WinHttpGetIEProxyConfigForCurrentUser(out InternetProxyConfig info);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalFree(IntPtr pointer);
+
+    private static bool WindowsUsesDirectConnection(int releasedPort)
+    {
+        if (!WinHttpGetIEProxyConfigForCurrentUser(out var info)) return false;
+        try
+        {
+            // Release has already verified the registry and environment. WinHTTP
+            // can still report the endpoint we just removed until its cache refreshes.
+            string? server = Marshal.PtrToStringUni(info.Proxy);
+            return info.AutoDetect == 0 && (string.IsNullOrEmpty(server) || server == $"127.0.0.1:{releasedPort}") &&
+                string.IsNullOrEmpty(Marshal.PtrToStringUni(info.AutoConfigUrl));
+        }
+        finally
+        {
+            GlobalFree(info.AutoConfigUrl);
+            GlobalFree(info.Proxy);
+            GlobalFree(info.Bypass);
+        }
+    }
+
+    private int SetSystemProxy(int? port, bool requireRelease = false)
+    {
+        int directPort = 0;
         string lease = Path.Combine(_root, "native-system-lease.dat");
         try
         {
@@ -1430,7 +1511,7 @@ public sealed class ProxyEngine
                 {
                     for (int attempt = 0; ; attempt++)
                     {
-                        try { ProxyLease.Release(lease); break; }
+                        try { ProxyLease.Release(lease, out directPort); break; }
                         catch (Exception e) when (attempt < 2 && e is IOException or UnauthorizedAccessException)
                         {
                             Thread.Sleep(60 * (attempt + 1));
@@ -1447,7 +1528,7 @@ public sealed class ProxyEngine
                 if (key?.GetValue("ProxyServer") as string != $"127.0.0.1:{_port}" ||
                     key.GetValue("ProxyEnable") is not 1 ||
                     key.GetValue("ProxyOverride") as string != LocalBypass ||
-                    !string.IsNullOrEmpty(key.GetValue("AutoConfigURL") as string)) return;
+                    !string.IsNullOrEmpty(key.GetValue("AutoConfigURL") as string)) return 0;
                 if (!ApplyWinInetPerConnectionProxy(null)) throw new IOException("Cannot clear the legacy Windows proxy.");
                 using var env = Registry.CurrentUser.OpenSubKey("Environment", writable: true);
                 foreach (var name in ProxyLease.EnvironmentNames)
@@ -1462,6 +1543,7 @@ public sealed class ProxyEngine
             if (port is > 0) throw new IOException("Windows proxy configuration failed.", ex);
             if (requireRelease) throw new ProxyReleaseException(ex);
         }
+        return directPort;
     }
 
     internal sealed class ProxyReleaseException(Exception inner) : IOException("Could not restore the Windows proxy.", inner);
@@ -1476,6 +1558,7 @@ public sealed class ProxyEngine
         {
             SetSystemProxy(null);
             StopCoreUnsafe();
+            StopCachedHttpUnsafe();
             StopWinwsUnsafe();
         }
     }

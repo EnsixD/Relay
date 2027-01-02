@@ -62,6 +62,7 @@ type options struct {
 	GameBypass           bool
 	GeoProfile           bool
 	Transparent          bool
+	cachedHTTP           bool // Process mode only. Never accepted from a profile or route update.
 }
 
 var cfg options
@@ -1012,7 +1013,7 @@ func dial(host string, port int, client net.Conn, probe bool) (net.Conn, io.Read
 	if len(host) == 0 || len(host) > 253 || port < 1 || port > 65535 || strings.ContainsAny(host, "\r\n\t /@?#%\\") {
 		return nil, nil
 	}
-	if cfg.Remote {
+	if cfg.Remote || cfg.cachedHTTP {
 		c := dialPublic(context.Background(), host, port)
 		return c, c
 	}
@@ -2804,8 +2805,8 @@ func handle(c net.Conn) {
 		return
 	}
 	isSocks := !cfg.Remote && prefix[0] == 5
-	if isSocks && cfg.LocalToken != "" {
-		return // Only the Android parent may use its private HTTP bridge.
+	if isSocks && (cfg.LocalToken != "" || cfg.cachedHTTP) {
+		return // A deliberately configured SOCKS client must never silently go direct.
 	}
 	var host string
 	var port int
@@ -2920,6 +2921,9 @@ func handle(c net.Conn) {
 	}
 	limit.N = 1 << 62
 	probe := req != nil && req.Header.Get("X-Relay-Probe") == "1"
+	if probe && cfg.cachedHTTP {
+		return // Never report a direct browser request as a successful upstream probe.
+	}
 	if probe {
 		req.Header.Del("X-Relay-Probe")
 	}
@@ -3108,10 +3112,15 @@ func main() {
 	check(decoder.Decode(&cfg))
 	child := len(os.Args) > 1 && os.Args[1] == "child"
 	managed := len(os.Args) > 1 && os.Args[1] == "managed"
+	if len(os.Args) > 1 && os.Args[1] == "cached-http" {
+		// After a manual disconnect some processes retain HTTP(S)_PROXY until
+		// exit. Keep just a loopback HTTP listener with no upstream or rules.
+		cfg = options{Port: cfg.Port, cachedHTTP: true, PAC: "function FindProxyForURL(url, host) { return 'DIRECT'; }"}
+	}
 	if cfg.Transparent && (!managed || redirectedTCP == nil) {
 		os.Exit(1)
 	}
-	if managed && (cfg.Remote || cfg.Port < 1 || cfg.Port > 65535) {
+	if (managed || cfg.cachedHTTP) && (cfg.Remote || cfg.Port < 1 || cfg.Port > 65535) {
 		os.Exit(1)
 	}
 	if child && (cfg.Remote || cfg.Port != 0 || len(cfg.LocalToken) < 32) {
@@ -3188,6 +3197,15 @@ func main() {
 			go serveDualConn(c, tlsCfg, realityCfg)
 		}
 	}
+	if (managed || cfg.cachedHTTP) && len(os.Args) == 3 && os.Args[2] == "handoff" {
+		// Let the previous process serve until this one has parsed the rules.
+		// Only the parent can release its port and authorize the replacement.
+		fmt.Printf("BIND %d\n", cfg.Port)
+		var bind int
+		if decoder.Decode(&bind) != nil || bind != cfg.Port {
+			return
+		}
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	check(err)
 	if cfg.Transparent {
@@ -3196,7 +3214,7 @@ func main() {
 		defer v6.Close()
 		go acceptClients(v6)
 	}
-	if child || managed {
+	if child || managed || cfg.cachedHTTP {
 		// The parent keeps stdin open. EOF also covers abrupt process death.
 		// READY is written only once the real listener owns the requested port.
 		cfg.Port = l.Addr().(*net.TCPAddr).Port
@@ -3213,7 +3231,7 @@ func main() {
 					}
 					continue
 				}
-				if cmd.Text() == "network" {
+				if !cfg.cachedHTTP && cmd.Text() == "network" {
 					refreshNetwork()
 				}
 			}
