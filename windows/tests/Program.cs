@@ -29,6 +29,43 @@ foreach (string bad in new[] {"", "file:///C:/test", "custom://host", "https://u
 }
 Console.WriteLine("PASS ownership, Firefox and URL checks");
 
+// Keep both IP services local, including the case where the first is silent.
+using (var probe = new TcpListener(IPAddress.Loopback, 0))
+using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(6)))
+{
+    probe.Start();
+    int localPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+    async Task<TcpClient> AcceptProbe(string expected)
+    {
+        var client = await probe.AcceptTcpClientAsync(budget.Token);
+        using var request = new StreamReader(client.GetStream(), Encoding.ASCII, leaveOpen:true);
+        if (await request.ReadLineAsync(budget.Token) != $"GET http://{expected}/ HTTP/1.1")
+            throw new Exception("Probe did not use configured loopback proxy");
+        bool marker = false;
+        while (await request.ReadLineAsync(budget.Token) is { Length: >0 } line)
+            marker |= line.Equals("X-Relay-Probe: 1", StringComparison.OrdinalIgnoreCase);
+        if (!marker) throw new Exception("Missing probe marker");
+        return client;
+    }
+    var pending = ProxyEngine.ProbeLocalPortAsync(localPort, budget.Token);
+    using var slow = await AcceptProbe("api.ipify.org");
+    using var backup = await AcceptProbe("checkip.amazonaws.com");
+    await backup.GetStream().WriteAsync("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n192.0.2.1\r\n0\r\n\r\n"u8.ToArray());
+    if ((await pending).Ip != "192.0.2.1") throw new Exception("Backup check failed");
+    pending = ProxyEngine.ProbeLocalPortAsync(localPort, budget.Token);
+    using var warm = await AcceptProbe("api.ipify.org");
+    await Task.Delay(600, budget.Token);
+    await warm.GetStream().WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n192.0.2.2"u8.ToArray());
+    if ((await pending).Ip != "192.0.2.2" || probe.Pending()) throw new Exception("Repeated successful probe");
+    using var abort = new CancellationTokenSource();
+    pending = ProxyEngine.ProbeLocalPortAsync(localPort, abort.Token);
+    using var cancelled = await AcceptProbe("api.ipify.org");
+    abort.Cancel();
+    try { await pending; throw new Exception("Cancellation ignored"); }
+    catch (OperationCanceledException) { }
+    Console.WriteLine("PASS loopback IP check, stalled primary, chunked response and cancellation");
+}
+
 // Test against a unique throwaway tree. No calls to WinINet setters, real
 // Internet Settings, user environment or Relay's actual DPAPI lease.
 var sandbox = @"Software\RelayLeaseTest-" + Guid.NewGuid().ToString("N");
@@ -70,6 +107,29 @@ try
         blobs.GetValue("DefaultConnectionSettings") is not byte[] previous || !previous.SequenceEqual(new byte[] { 9, 8, 7 }) ||
         ProxyLease.Entry.Read(env, "HTTP_PROXY") != new ProxyLease.Entry(RegistryValueKind.ExpandString, "%TEST_HOST%:128") ||
         env.GetValue("HTTPS_PROXY") as string != "http://other:3128") throw new Exception("Previous settings lost");
+    void ManualOnly()
+    {
+        ProxyLease.Apply(snapshot, 44113, "", () =>
+        {
+            web.DeleteValue("AutoConfigURL", false);
+            web.SetValue("ProxyServer", "127.0.0.1:44113");
+            web.SetValue("ProxyEnable", 1);
+            blobs.SetValue("DefaultConnectionSettings", new byte[] { 1, 2, 3 });
+        }, root);
+    }
+    ManualOnly();
+    ManualOnly();
+    ProxyLease.Release(snapshot, root);
+    if (web.GetValue("AutoConfigURL") as string != "https://previous.example/proxy.pac" ||
+        web.GetValue("ProxyEnable") is not 0 || web.GetValue("ProxyServer") as string != "old:81" ||
+        blobs.GetValue("DefaultConnectionSettings") is not byte[] original || !original.SequenceEqual(new byte[] { 9, 8, 7 }))
+        throw new Exception("Prior PAC lost after manual mode");
+    ManualOnly();
+    web.SetValue("AutoConfigURL", "https://external.example/proxy.pac");
+    ProxyLease.Release(snapshot, root);
+    if (web.GetValue("AutoConfigURL") as string != "https://external.example/proxy.pac")
+        throw new Exception("Manual mode overwrote external PAC");
+    web.SetValue("AutoConfigURL", "https://previous.example/proxy.pac");
     ApplyTest(44111);
     web.SetValue("ProxyServer", "other:3128");
     ProxyLease.Release(snapshot, root);

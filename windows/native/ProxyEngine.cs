@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -273,7 +274,6 @@ public sealed class ProxyEngine
     private const uint INTERNET_PER_CONN_PROXY_BYPASS = 3;
     private const uint PROXY_TYPE_DIRECT = 0x00000001;
     private const uint PROXY_TYPE_PROXY = 0x00000002;
-    private const uint PROXY_TYPE_AUTO_PROXY_URL = 0x00000004;
     private const string LocalBypass = "<local>;localhost;127.*;[::1];*.local;*.ru;*.su;*.xn--p1ai";
     private const uint INTERNET_PER_CONN_AUTOCONFIG_URL = 4;
 
@@ -588,79 +588,54 @@ public sealed class ProxyEngine
         }
     }
 
-    private async Task<CheckResult> ProbeLocalPortAsync(int port, CancellationToken ct)
+    internal static async Task<CheckResult> ProbeLocalPortAsync(int port, CancellationToken ct)
     {
-        string[] hosts = ["api.ipify.org", "checkip.amazonaws.com"];
-        Exception? lastErr = null;
-        foreach (var host in hosts)
+        // Use the first valid result. A down IP service must not hold up the
+        // working proxy, and a successful cold request needs no second sample.
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lifetime.CancelAfter(TimeSpan.FromSeconds(18));
+        var token = lifetime.Token;
+        using var http = new HttpClient(new SocketsHttpHandler
+        {
+            Proxy = new WebProxy(IPAddress.Loopback.ToString(), port),
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            MaxResponseHeadersLength = 16
+        }) { MaxResponseContentBufferSize = 128 };
+        async Task<CheckResult?> Query(string host)
         {
             try
             {
-                using var tcp = new TcpClient();
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(18));
-                await tcp.ConnectAsync(IPAddress.Loopback, port, timeoutCts.Token).ConfigureAwait(false);
-                tcp.NoDelay = true;
-                var stream = tcp.GetStream();
-                var req = $"GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nX-Relay-Probe: 1\r\nConnection: close\r\n\r\n";
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{host}/");
+                request.Headers.Add("X-Relay-Probe", "1");
+                request.Headers.ConnectionClose = true;
                 var sw = Stopwatch.StartNew();
-                await stream.WriteAsync(Encoding.ASCII.GetBytes(req), timeoutCts.Token).ConfigureAwait(false);
-                using var reader = new StreamReader(stream, Encoding.ASCII, false, 4096, leaveOpen: true);
-                var status = await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false);
-                long ms = Math.Max(1, sw.ElapsedMilliseconds);
-                if (status is null || !status.Contains(" 200 "))
-                    throw new IOException("Proxy returned error: " + (status ?? "empty"));
-                while (true)
-                {
-                    var line = await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false);
-                    if (string.IsNullOrEmpty(line)) break;
-                }
-                var ip = (await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false))?.Trim() ?? "";
-                if (!IPAddress.TryParse(ip, out var parsed))
-                    throw new IOException("Invalid IP response.");
-                // First request after start includes cold TLS + WebSocket bootstrap.
-                // Take one fast follow-up sample on the now-warm WSS-MUX pool so the UI shows real latency.
-                if (ms > 550)
-                {
-                    try
-                    {
-                        using var tcp2 = new TcpClient();
-                        using var warmCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        warmCts.CancelAfter(TimeSpan.FromSeconds(4));
-                        await tcp2.ConnectAsync(IPAddress.Loopback, port, warmCts.Token).ConfigureAwait(false);
-                        tcp2.NoDelay = true;
-                        var s2 = tcp2.GetStream();
-                        var sw2 = Stopwatch.StartNew();
-                        await s2.WriteAsync(Encoding.ASCII.GetBytes(req), warmCts.Token).ConfigureAwait(false);
-                        using var r2 = new StreamReader(s2, Encoding.ASCII, false, 4096, leaveOpen: true);
-                        var st2 = await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false);
-                        long ms2 = Math.Max(1, sw2.ElapsedMilliseconds);
-                        if (st2 is not null && st2.Contains(" 200 "))
-                        {
-                            while (await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false) is { Length: > 0 }) { }
-                            var warmIp = (await r2.ReadLineAsync(warmCts.Token).ConfigureAwait(false))?.Trim();
-                            if (IPAddress.TryParse(warmIp, out var warmAddress))
-                            {
-                                parsed = warmAddress;
-                                ms = ms2;
-                            }
-                        }
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                    catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
-                }
-                return new CheckResult { Ip = parsed.ToString(), Ms = ms };
+                using var response = await http.SendAsync(request, token).ConfigureAwait(false);
+                if (response.StatusCode != HttpStatusCode.OK) return null;
+                var ip = (await response.Content.ReadAsStringAsync(token).ConfigureAwait(false)).Trim();
+                if ((!ip.Contains('.') && !ip.Contains(':')) || !IPAddress.TryParse(ip, out var address)) return null;
+                return new CheckResult { Ip = address.ToString(), Ms = Math.Max(1, sw.ElapsedMilliseconds) };
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
             {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                lastErr = ex;
+                return null;
             }
         }
-        throw lastErr ?? new TimeoutException("Proxy did not respond.");
+
+        try
+        {
+            var primary = Query("api.ipify.org");
+            if (await Task.WhenAny(primary, Task.Delay(1200, token)).ConfigureAwait(false) == primary &&
+                await primary.ConfigureAwait(false) is { } result) return result;
+            token.ThrowIfCancellationRequested();
+            var backup = Query("checkip.amazonaws.com");
+            var first = await Task.WhenAny(primary, backup).ConfigureAwait(false);
+            var second = first == primary ? backup : primary;
+            var valid = await first.ConfigureAwait(false) ?? await second.ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return valid ?? throw new IOException("No valid response from the IP check services.");
+        }
+        finally { lifetime.Cancel(); }
     }
 
     public void CancelCheck()
@@ -685,7 +660,7 @@ public sealed class ProxyEngine
                 cts.Token.ThrowIfCancellationRequested();
                 if (_shuttingDown || !ReferenceEquals(_activeCheckCts, cts) || trial.HasExited)
                     throw new OperationCanceledException();
-                // Keep the working session until PAC and storage both succeed.
+                // Keep the working session until the system settings and storage both succeed.
                 try
                 {
                     SetSystemProxy(_routes.SystemProxy ? trialPort : null);
@@ -887,7 +862,7 @@ public sealed class ProxyEngine
             try
             {
                 if (live && policyChanged) SendRoutes(_core!, payload);
-                if (live && (previous.SystemProxy != routes.SystemProxy || (policyChanged && routes.SystemProxy)))
+                if (live && previous.SystemProxy != routes.SystemProxy)
                     SetSystemProxy(routes.SystemProxy ? _port : null, requireRelease: true);
                 File.Move(temp, _routesPath, overwrite: true);
                 _routes = routes;
@@ -1347,19 +1322,31 @@ public sealed class ProxyEngine
         }
     }
 
-    private static void NotifySystemProxy()
+    private static int _notificationRevision;
+    private static void RefreshWinInet()
     {
         InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, IntPtr.Zero, 0);
         InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
         InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+    }
+
+    private static void NotifySystemProxy()
+    {
+        int revision = Interlocked.Increment(ref _notificationRevision);
+        RefreshWinInet();
+        // Settings and environment consumers watch different topics. Broadcast
+        // off the UI/engine locks, after the complete lease has been written.
         _ = Task.Run(() =>
         {
-            try { SendMessageTimeoutW(new IntPtr(0xFFFF), 0x001A, UIntPtr.Zero, "Environment", 0x0002, 1000, out _); }
-            catch { }
+            foreach (string topic in new[] { InternetSettingsKey, "Environment" })
+            {
+                if (revision != Volatile.Read(ref _notificationRevision)) return;
+                SendMessageTimeoutW(new IntPtr(0xFFFF), 0x001A, UIntPtr.Zero, topic, 0x0002, 200, out _);
+            }
         });
     }
 
-    private static bool ApplyWinInetPerConnectionProxy(string? pacUrl, string server = "")
+    private static bool ApplyWinInetPerConnectionProxy(string? server)
     {
         IntPtr serverPtr = IntPtr.Zero;
         IntPtr bypassPtr = IntPtr.Zero;
@@ -1368,17 +1355,14 @@ public sealed class ProxyEngine
         IntPtr listPtr = IntPtr.Zero;
         try
         {
-            serverPtr = Marshal.StringToHGlobalUni(server);
-            bypassPtr = Marshal.StringToHGlobalUni(pacUrl is null ? "" : LocalBypass);
-            pacPtr = Marshal.StringToHGlobalUni(pacUrl ?? "");
-            var options = new InternetPerConnOption[pacUrl is null ? 3 : 4];
+            serverPtr = Marshal.StringToHGlobalUni(server ?? "");
+            bypassPtr = Marshal.StringToHGlobalUni(server is null ? "" : LocalBypass);
+            pacPtr = Marshal.StringToHGlobalUni("");
+            var options = new InternetPerConnOption[4];
             options[0].dwOption = INTERNET_PER_CONN_FLAGS;
-            options[0].Value.dwValue = pacUrl is null ? PROXY_TYPE_DIRECT : PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY | PROXY_TYPE_AUTO_PROXY_URL;
-            if (pacUrl is not null)
-            {
-                options[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
-                options[3].Value.pszValue = pacPtr;
-            }
+            options[0].Value.dwValue = server is null ? PROXY_TYPE_DIRECT : PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY;
+            options[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
+            options[3].Value.pszValue = pacPtr;
             options[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
             options[1].Value.pszValue = serverPtr;
             options[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
@@ -1420,17 +1404,17 @@ public sealed class ProxyEngine
         {
             if (port is > 0)
             {
-                // A fresh URL invalidates per-URL PAC caches when the rules change.
-                string url = $"http://127.0.0.1:{port}/proxy.pac?v={Guid.NewGuid():N}";
-                ProxyLease.Apply(lease, port.Value, url, () =>
+                // Use a single live system endpoint. The core applies the same
+                // route policy without a second, browser-cached PAC decision.
+                ProxyLease.Apply(lease, port.Value, "", () =>
                 {
                     string endpoint = $"127.0.0.1:{port}";
-                    if (!ApplyWinInetPerConnectionProxy(url, endpoint)) throw new IOException("Cannot configure Windows proxy.");
+                    if (!ApplyWinInetPerConnectionProxy(endpoint)) throw new IOException("Cannot configure Windows proxy.");
                     using var key = Registry.CurrentUser.CreateSubKey(InternetSettingsKey);
-                    key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                    key.DeleteValue("AutoConfigURL", false);
                     key.SetValue("ProxyServer", endpoint, RegistryValueKind.String);
                     key.SetValue("ProxyOverride", LocalBypass, RegistryValueKind.String);
-                    key.SetValue("AutoConfigURL", url, RegistryValueKind.String);
+                    key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                     // CLI backends do not evaluate PAC. Explorer refreshes its environment
                     // on WM_SETTINGCHANGE, so clients can also start outside Relay.
                     using var env = Registry.CurrentUser.CreateSubKey("Environment");
@@ -1475,7 +1459,7 @@ public sealed class ProxyEngine
         catch (Exception ex)
         {
             AppendCoreLog("System proxy update failed: " + ex.GetType().Name);
-            if (port is > 0) throw new IOException("Windows PAC configuration failed.", ex);
+            if (port is > 0) throw new IOException("Windows proxy configuration failed.", ex);
             if (requireRelease) throw new ProxyReleaseException(ex);
         }
     }
@@ -1496,15 +1480,29 @@ public sealed class ProxyEngine
         }
     }
 
-    private static string? FindMsixAumid(string[] prefixes)
+    private const string PackagesKey = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+
+    internal static DetectedApp[] DetectDesktopApps()
+    {
+        // Snapshot the registry once per refresh, even for absent applications.
+        string[] packages;
+        try
+        {
+            using var root = Registry.CurrentUser.OpenSubKey(PackagesKey);
+            packages = root?.GetSubKeyNames() ?? [];
+        }
+        catch { packages = []; }
+        return DesktopApps.Select(item => DetectDesktopApp(item, packages)).ToArray();
+    }
+
+    private static string? FindMsixAumid(string[] prefixes, string[]? packages)
     {
         if (prefixes.Length == 0) return null;
         try
         {
-            const string regPath = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
-            using var root = Registry.CurrentUser.OpenSubKey(regPath);
+            using var root = Registry.CurrentUser.OpenSubKey(PackagesKey);
             if (root is null) return null;
-            foreach (var subName in root.GetSubKeyNames())
+            foreach (var subName in packages ?? root.GetSubKeyNames())
             {
                 if (!prefixes.Any(p => subName.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
                     continue;
@@ -1541,7 +1539,7 @@ public sealed class ProxyEngine
             .FirstOrDefault(File.Exists);
     }
 
-    public static DetectedApp DetectDesktopApp(DesktopAppItem item)
+    public static DetectedApp DetectDesktopApp(DesktopAppItem item, string[]? packages = null)
     {
         if (item.Title == "Discord")
         {
@@ -1550,7 +1548,7 @@ public sealed class ProxyEngine
         }
         var exe = item.WinPaths.FirstOrDefault(File.Exists);
         if (exe is not null) return new DetectedApp(exe, null);
-        var aumid = FindMsixAumid(item.MsixPrefixes);
+        var aumid = FindMsixAumid(item.MsixPrefixes, packages);
         return new DetectedApp(null, aumid);
     }
 

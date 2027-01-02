@@ -84,7 +84,10 @@ internal sealed class ProxyLease
     internal bool Owns(string name, Dictionary<string, Entry?> current)
     {
         var manual = Port > 0 && current.GetValueOrDefault("ProxyServer")?.Value == $"127.0.0.1:{Port}";
-        var pac = PacUrl != null && current.GetValueOrDefault("AutoConfigURL")?.Value == PacUrl;
+        // Empty marks a manual-only lease. Null identifies pre-PAC versions.
+        // An external PAC or proxy takeover must always win on disconnect.
+        var currentPac = current.GetValueOrDefault("AutoConfigURL")?.Value;
+        var pac = PacUrl == "" ? manual && string.IsNullOrEmpty(currentPac) : PacUrl != null && currentPac == PacUrl;
         return name switch
         {
             "AutoConfigURL" => pac,
