@@ -1009,10 +1009,6 @@ def probe(port):
     urls = [PROBE, 'http://checkip.amazonaws.com/'] if PROBE in ('http://api.ipify.org/', 'https://api.ipify.org') else [PROBE]
     for url in urls:
         result = probe_url(port, url)
-        if result and result['ms'] > 550:
-            warm = probe_url(port, url)
-            if warm:
-                result = warm
         if result:
             return result
     raise Problem('Прокси не ответил. Проверьте адрес, протокол и пароль.')
@@ -1021,7 +1017,7 @@ def probe(port):
 def probe_url(port, url):
     begin = time.monotonic()
     res = sp.run(
-        ['/usr/bin/curl', '-q', '--fail', '--silent', '--connect-timeout', '8', '--max-time', '22',
+        ['/usr/bin/curl', '-q', '--fail', '--silent', '--connect-timeout', '8', '--max-time', '10',
          '--max-filesize', '128', '--noproxy', '', '--proxy', local(port), '--proxy-header', 'X-Relay-Probe: 1',
          '-w', '\n%{time_connect} %{time_starttransfer}', url],
         stdout=sp.PIPE,

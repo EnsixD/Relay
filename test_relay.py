@@ -194,14 +194,17 @@ class Test(unittest.TestCase):
         with self.assertRaises(r.Problem):
             r.parse(link[:-1] + '!')
 
-    def test_warm_latency(self):
+    def test_valid_cold_probe_needs_no_repeat(self):
         cold = {'ip': '192.0.2.1', 'ms': 1300}
         warm = {'ip': '192.0.2.1', 'ms': 150}
         with patch.object(r, 'probe_url', side_effect=[cold, warm]) as query:
+            self.assertEqual(r.probe(3128), cold)
+            self.assertEqual(query.call_count, 1)
+        with patch.object(r, 'PROBE', 'http://api.ipify.org/'), \
+                patch.object(r, 'probe_url', side_effect=[None, warm]) as query:
             self.assertEqual(r.probe(3128), warm)
             self.assertEqual(query.call_count, 2)
-        with patch.object(r, 'probe_url', side_effect=[cold, None]):
-            self.assertEqual(r.probe(3128), cold)
+            self.assertEqual(query.call_args.args[1], 'http://checkip.amazonaws.com/')
 
     def test_failed_probe_preserves_connection(self):
         with patch.object(r, 'ensure', return_value=3128), \
@@ -452,6 +455,20 @@ class ProxyLeaseTests(unittest.TestCase):
         self.root.mkdir(parents=True)
         # Never touch real host systemd --user during unit tests.
         self.enterContext(patch.object(pl, '_snapshot_systemd_env', return_value=None))
+
+    def test_dconf_snapshot_is_atomic(self):
+        dump = (b"[/]\nmode='auto'\nautoconfig-url='https://example.test/a?x=1'\n"
+                b"[http]\nhost='127.0.0.1'\nport=3128\n[other]\nport=1\n")
+        with patch.object(pl.shutil, 'which', return_value='/usr/bin/dconf'), \
+                patch.object(pl.sp, 'run', return_value=sp.CompletedProcess([], 0, stdout=dump)) as query:
+            snapshot = pl._snapshot_dconf()
+            self.assertEqual(query.call_count, 1)
+            self.assertEqual(query.call_args.args[0], ['dconf', 'dump', '/system/proxy/'])
+            self.assertEqual(snapshot['mode'], "'auto'")
+            self.assertEqual(snapshot['autoconfig-url'], "'https://example.test/a?x=1'")
+            self.assertEqual(snapshot['http/port'], '3128')
+            self.assertIsNone(snapshot['https/port'])
+            self.assertNotIn('other/port', snapshot)
 
     def test_lease_preserves_and_restores_previous_dconf_and_firefox(self):
         fake_dconf = {

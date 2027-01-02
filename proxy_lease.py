@@ -70,20 +70,30 @@ def _save_lease(path: Path, lease: dict):
     _write_private(path, json.dumps(lease, indent=2))
 
 
-def _dconf_read(key: str):
-    r = sp.run(['dconf', 'read', '/system/proxy/' + key],
-               stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=3)
-    r.check_returncode()
-    val = r.stdout.decode('utf-8', errors='replace').strip()
-    return val if val else None
-
-
 def _snapshot_dconf():
     if not shutil.which('dconf'):
         return None
     try:
-        return {k: _dconf_read(k) for k in DCONF_KEYS}
-    except (OSError, sp.SubprocessError):
+        # A single snapshot avoids twelve child processes and mixing values
+        # from different revisions while another desktop client is switching.
+        result = sp.run(['dconf', 'dump', '/system/proxy/'],
+                        stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=3, check=True)
+        values = dict.fromkeys(DCONF_KEYS)
+        section = None
+        for line in result.stdout.decode('utf-8').splitlines():
+            if not line.strip() or line.startswith(('#', ';')):
+                continue
+            if line.startswith('[') and line.endswith(']'):
+                section = line[1:-1].strip('/')
+                continue
+            name, sep, value = line.partition('=')
+            if not sep or section is None:
+                return None
+            key = f'{section}/{name}' if section else name
+            if key in values:
+                values[key] = value.strip() or None
+        return values
+    except (OSError, UnicodeError, sp.SubprocessError):
         return None
 
 
