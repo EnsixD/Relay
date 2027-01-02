@@ -110,7 +110,8 @@ internal fun Settings(s: Screen,m: RelayModel,close: ()->Unit,requestVpn: ()->Un
             m.notice(s.t("Проверьте домен. Введите его без протокола и пути.","Enter a domain without protocol or path."))
             return
         }
-        val intent=if(draft.system && s.vpnSupported) ProxyVpnService.prepareIntent(ctx) else null
+        val needsProfile=s.vpnSupported && (!s.permitted || draft.excluded.isNotEmpty())
+        val intent=if(draft.system && needsProfile) ProxyVpnService.prepareIntent(ctx) else null
         if(intent!=null) consent.launch(intent) else m.apply(draft,close)
     }
     val title=when(tab) {
@@ -153,7 +154,7 @@ private fun ConnectionSection(s: Screen, r: Rules,setSystem:(Boolean)->Unit,setT
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             SettingTitle(s.t("Доступ Android","Android access"))
             SettingGroup {
-                val needsProfile=s.vpnSupported
+                val needsProfile=s.vpnSupported && (!s.permitted || r.excluded.isNotEmpty())
                 val text=when {
                     needsProfile && !s.vpnPrepared && !s.running ->
                         s.t("При первом подключении Android запросит разрешение для локального профиля.",
@@ -176,7 +177,7 @@ private fun ConnectionSection(s: Screen, r: Rules,setSystem:(Boolean)->Unit,setT
                     Action(s.t("Разрешить доступ","Allow access"),requestVpn,
                         Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,bottom=14.dp),enabled=!s.busy)
                 }
-                if(s.rules.system && s.running && !s.active && !s.vpnSupported && s.permitted && r.excluded.isEmpty())
+                if(s.rules.system && s.running && !s.active && !needsProfile && s.permitted && r.excluded.isEmpty())
                     Text(s.t("Проверьте, не задан ли другой прокси.","Check for another configured proxy."),
                         Modifier.padding(14.dp),color=Colors.current.muted,fontSize=13.sp)
             }

@@ -66,7 +66,7 @@ private fun Home(s: Screen,m: RelayModel) {
             m.notice(s.t("Разрешите «Прокси Android», чтобы браузер и приложения работали через Relay.","Allow Android proxy so browsers and apps use Relay."))
         }
     }
-    val globalAllowed = !s.vpnSupported && s.permitted && s.rules.excluded.isEmpty()
+    val globalAllowed = s.permitted && s.rules.excluded.isEmpty()
     fun ensureSystemProxy(after: (() -> Unit)? = null) {
         if(s.active) { after?.invoke(); return }
         if(globalAllowed || s.vpnPrepared) {

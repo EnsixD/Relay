@@ -7,17 +7,16 @@ import android.net.ProxyInfo;
 import android.provider.Settings;
 
 /**
- * On Android 10+, advertise 127.0.0.1:<port> via ProxyVpnService (HttpProxy + scoped Meta/Facebook
- * routes without 0.0.0.0/0 tunneling). Fall back to WRITE_SECURE_SETTINGS global HTTP proxy on
- * Android 9 where VpnService.Builder.setHttpProxy is unavailable.
+ * Prefer the Android system HTTP proxy when permitted. Only the local
+ * profile can apply per-app exclusions.
  */
 final class SystemProxy {
     static boolean permitted(Context c){
         return c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")==PackageManager.PERMISSION_GRANTED;
     }
     static boolean canApply(Context c, boolean hasExclusions){
-        if(ProxyVpnService.supported())return ProxyVpnService.prepared(c);
-        return !hasExclusions && permitted(c);
+        return (!hasExclusions && permitted(c)) ||
+                (ProxyVpnService.supported() && ProxyVpnService.prepared(c));
     }
     private static SharedPreferences lease(Context c){
         return c.createDeviceProtectedStorageContext().getSharedPreferences("proxyLease",Context.MODE_PRIVATE);
@@ -34,7 +33,7 @@ final class SystemProxy {
     }
     static boolean active(Context c,int port,org.json.JSONArray excluded){
         if(port<=0)return false;
-        if(ProxyVpnService.supported()||(excluded!=null&&excluded.length()>0)||!permitted(c))
+        if((excluded!=null&&excluded.length()>0)||!permitted(c))
             return empty(raw(c))&&ProxyVpnService.matches(port,excluded);
         String address="127.0.0.1:"+port;
         return address.equals(lease(c).getString("owner",null))&&address.equals(raw(c))&&globalActive(c,port);
@@ -43,10 +42,9 @@ final class SystemProxy {
         if(port<=0||port>65535)return false;
         java.util.ArrayList<String> apps=new java.util.ArrayList<>();
         if(excluded!=null)for(int i=0;i<excluded.length();i++)apps.add(excluded.optString(i));
-        // On Android 10+, always use ProxyVpnService so app exclusions and scoped Facebook/Meta
-        // routing work even when WRITE_SECURE_SETTINGS was granted. A global HTTP proxy outranks
-        // a per-network proxy, so release any previous Relay global lease first.
-        if(ProxyVpnService.supported()||!apps.isEmpty()||!permitted(c)){
+        // A global HTTP proxy outranks the local profile. Release only our
+        // own global setting before switching to per-app exclusions.
+        if(!apps.isEmpty()||!permitted(c)){
             if(!ProxyVpnService.prepared(c))return false;
             if(lease(c).contains("owner")&&!release(c))return false;
             if(!empty(raw(c))){
@@ -55,7 +53,11 @@ final class SystemProxy {
             }
             return ProxyVpnService.start(c,port,apps);
         }
+        boolean switching = ProxyVpnService.isActive(port);
         ProxyVpnService.stop(c);
+        if(switching) {
+            for(int i=0;i<20 && globalActive(c,port);i++) android.os.SystemClock.sleep(20);
+        }
         SharedPreferences store=lease(c);
         String address="127.0.0.1:"+port;
         String ours=store.getString("owner",null);
