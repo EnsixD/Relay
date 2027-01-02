@@ -164,8 +164,8 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
 
     const iconCache = new Map()
     let pending
-    const refresh = () => {
-      iconCache.clear()
+    const refresh = (appsChanged = false) => {
+      if (appsChanged) iconCache.clear()
       clearTimeout(pending)
       pending = setTimeout(() => {
         if (win && !win.isDestroyed()) win.webContents.send('refresh')
@@ -190,7 +190,7 @@ if (!app.requestSingleInstanceLock({quitUI}) || quitUI) {
       try {
         const watcher = fs.watch(dir, (_, file) => {
           if (!file || downloads.has(file) || /^(Telegram|telegram-desktop|antigravity-ide|agy|gemini|vesktop|claude|discord|firefox|cursor|codex|org\.telegram|com\.discordapp|dev\.vencord|org\.mozilla)/i.test(file)) {
-            refresh()
+            refresh(true)
           }
         })
         watcher.on('error', () => watcher.close())

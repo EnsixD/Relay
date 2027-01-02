@@ -57,6 +57,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _checkCts;
     private string? _busyText;
     private bool _refreshingApps;
+    private long _lastAppRefresh;
     private DetectedApp[]? _detectedApps;
 
     public MainWindow(bool startInTray = false)
@@ -175,14 +176,17 @@ public partial class MainWindow : Window
     }
     private async Task RefreshAppsAsync()
     {
-        if (_refreshingApps) return;
+        if (_refreshingApps || (_detectedApps != null && Environment.TickCount64 - _lastAppRefresh < 3000)) return;
         _refreshingApps = true;
         try
         {
-            var apps = await Task.Run(() => ProxyEngine.DesktopApps.Select(ProxyEngine.DetectDesktopApp).ToArray());
+            var apps = await Task.Run(ProxyEngine.DetectDesktopApps);
+            _lastAppRefresh = Environment.TickCount64;
             if (_detectedApps is not null && _detectedApps.SequenceEqual(apps)) return;
             _detectedApps = apps;
-            if (_page=="apps") Catalog(); else if (_page=="home") Home();
+            _nativeIcons = await Task.Run(() => ReadNativeIcons(apps));
+            if (_page is "apps" or "favorites") Catalog();
+            else if (_page=="home") RefreshShortcuts();
         }
         catch (Exception ex) { Debug.WriteLine(ex.Message); }
         finally { _refreshingApps = false; }
@@ -205,7 +209,7 @@ public partial class MainWindow : Window
     {
         if (_checkCts is not null)
         {
-            _busyText = T("Отключаем…", "Disconnecting…");
+            _busyText = T("Отменяем…", "Cancelling…");
             _checkCts.Cancel();
             UpdateHero();
             return;
@@ -219,6 +223,7 @@ public partial class MainWindow : Window
     private async Task RunConnectAsync(bool boot = false)
     {
         if (_busy || _engine.Proxy is null) return;
+        bool checkingLiveSession = Live;
         using var cts = new CancellationTokenSource();
         _checkCts = cts;
         _busy = true; _error = ""; UpdateHero();
@@ -230,7 +235,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { if (!cts.IsCancellationRequested) _error = FriendlyError(ex); }
         finally
         {
-            if (cts.IsCancellationRequested)
+            if (cts.IsCancellationRequested && !checkingLiveSession)
             {
                 try { await Task.Run(_engine.Disconnect); }
                 catch { _error = T("Ошибка отключения.", "Disconnect failed."); }
@@ -388,6 +393,7 @@ public partial class MainWindow : Window
     {
         if (_page == "editor" && _busy) return;
         _elapsed = null;
+        _shortcuts = null;
         _page = page;
         PaintNav(true);
         Body.Children.Clear();
@@ -482,10 +488,20 @@ public partial class MainWindow : Window
         Add(quick,new Border { Height=1, Background = Line });
         Add(quick,Pair(Label(T("Быстрый доступ","Quick access"),16,Ink,true),
             IconButton("pencil",T("Изменить","Edit"),()=>Go("favorites"))),10);
-        var tiles = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Columns = 5 };
+        _shortcuts = new() { Rows = 1, Columns = 5 };
+        Add(quick,_shortcuts,4);
+        RefreshShortcuts();
+    }
+
+    private System.Windows.Controls.Primitives.UniformGrid? _shortcuts;
+    private void RefreshShortcuts()
+    {
+        if (_shortcuts is not { } tiles) return;
+        tiles.Children.Clear();
+        var services = Services().ToArray();
         foreach (var title in Favorites.Take(5))
         {
-            var item = Services().FirstOrDefault(s=>s.Title==title);
+            var item = Array.Find(services, s=>s.Title==title);
             if (item == null) continue;
             var tile = new StackPanel();
             Add(tile,ServiceIcon(item,44),0,true);
@@ -495,7 +511,6 @@ public partial class MainWindow : Window
             tiles.Children.Add(b);
         }
         if (tiles.Children.Count == 0) tiles.Children.Add(IconButton("plus",T("Добавить","Add"),()=>Go("favorites")));
-        Add(quick,tiles,4);
     }
 
     private string Elapsed() => T("Время работы  ","Uptime  ") + _uptime.Elapsed.ToString(@"hh\:mm\:ss");
@@ -549,25 +564,32 @@ public partial class MainWindow : Window
         else if (s.Desktop>=0) TryLaunch(() => _engine.OpenDesktopApp(ProxyEngine.DesktopApps[s.Desktop],Installed(s)));
     }
 
-    private readonly Dictionary<string,BitmapSource> _nativeIcons = new();
-    private Border ServiceIcon(Service s,int size)
+    private Dictionary<string,BitmapSource> _nativeIcons = new();
+    private static Dictionary<string,BitmapSource> ReadNativeIcons(DetectedApp[] apps)
     {
-        BitmapSource? image = LoadLogo(s.Logo,s.Mono);
-        if (_page != "sites" && Installed(s).ExePath is string exe)
+        var icons = new Dictionary<string,BitmapSource>();
+        foreach (var app in apps)
         {
-            if (_nativeIcons.TryGetValue(exe,out var cached)) image = cached;
-            else try
+            if (app.ExePath is not string exe || icons.ContainsKey(exe)) continue;
+            try
             {
                 using var icon = System.Drawing.Icon.ExtractAssociatedIcon(exe);
                 if (icon != null)
                 {
-                    image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+                    var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
                     image.Freeze();
-                    _nativeIcons[exe] = image;
+                    icons[exe] = image;
                 }
             }
             catch (Exception ex) { Debug.WriteLine(ex.Message); }
         }
+        return icons;
+    }
+
+    private Border ServiceIcon(Service s,int size)
+    {
+        BitmapSource? image = _page != "sites" && Installed(s).ExePath is string exe && _nativeIcons.TryGetValue(exe,out var cached)
+            ? cached : LoadLogo(s.Logo,s.Mono);
         var side = size*.79;
         return new Border { Background = _light ? Hex("#FDFEFF") : Hex("#22252D"), BorderThickness = new Thickness(1), BorderBrush = Line,
             Width = size, Height = size, CornerRadius = new CornerRadius(size*.28),
@@ -811,7 +833,7 @@ public partial class MainWindow : Window
                 b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 Add(list,b,10);
             }
-            Explain("Relay   ·   Windows   ·   1.2.4");
+            Explain("Relay   ·   Windows   ·   1.2.5");
             return;
         }
         if (_page == "look")
@@ -863,8 +885,8 @@ public partial class MainWindow : Window
             Explain(T("Откройте раздел «Приложения». Если программы нет на компьютере, Relay откроет страницу загрузки. Ярлыки на главной можно менять карандашом.",
                 "Open Apps. For missing apps, Relay opens the download page. Use the pencil on Home to choose shortcuts."));
             Heading(T("Сайт не открывается?","Site not loading?"));
-            Explain(T("Проверьте подключение кнопкой обновления. В разделе «Подключение» проверьте системный прокси и перезапустите браузер. Для локальных ресурсов используйте прямые правила.",
-                "Refresh your connection, check the system proxy in Connection and restart the browser. Use direct rules for local services."));
+            Explain(T("Проверьте системный прокси в разделе «Подключение». В Firefox выберите «Использовать системные настройки прокси» и обновите вкладку. Уже открытые соединения могут сохранять прежний маршрут.",
+                "Check System proxy under Connection. In Firefox, select Use system proxy settings and reload the tab. Existing connections may retain the previous route."));
             return;
         }
         var routes=_engine.Routes;

@@ -78,9 +78,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val snap = withContext(Dispatchers.IO) {
                 engine.load(app)
-                refreshInstalled()
                 snapshot()
             }
+            launch(Dispatchers.IO) { refreshInstalled() }
             if(snap.hasProxy && !snap.paused && !snap.running) {
                 perform(timeoutMs=25_000L) { engine.check(app,null) }
             }
@@ -93,7 +93,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     }
     // Called on Dispatchers.IO at startup and on return to Relay. Resolve launcher
     // aliases again so changes made by an app are reflected without a restart.
-    private fun refreshInstalled() {
+    @Synchronized private fun refreshInstalled() {
+        val now = SystemClock.elapsedRealtime()
+        if(lastIconScan != 0L && now-lastIconScan < 3000L) return
         val pm=app.packageManager
         val px=(40 * app.resources.displayMetrics.density + .5f).toInt()
         val installed=mutableMapOf<String,String>()
@@ -115,7 +117,9 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             if(bitmap!=null) icons[item.pkg]=bitmap
         }
         state.update { it.copy(installed=installed,launcherIcons=icons) }
+        lastIconScan = now
     }
+    private var lastIconScan = 0L
     private fun snapshot(): Screen {
         val result = engine.state(app,JSONObject())
         val p = result.getJSONObject("prefs")
@@ -153,7 +157,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
     fun resume() {
         if(!current.ready || current.busy) return
         viewModelScope.launch(Dispatchers.IO) {
-            refreshInstalled()
+            launch { refreshInstalled() }
             engine.refreshExclusions(app)
             if(!current.busy) {
                 var latest=snapshot()
@@ -220,7 +224,7 @@ class RelayModel(private val app: Application) : AndroidViewModel(app) {
             }
             state.update { s -> s.copy(busy=false,
                 details=when {
-                    !s.running || failure!=null -> ""
+                    !s.running || s.paused -> ""
                     data?.has("ip")==true -> data.optString("ip")+" · "+data.optLong("ms")+s.t(" мс"," ms")
                     else -> s.details
                 },error=err) }
